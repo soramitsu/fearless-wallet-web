@@ -78,5 +78,7 @@ at any time; claiming twice is impossible because the contract marks the request
 - `tests/unit/hashi-bridge-screen.spec.ts` covers the screen.
 - `FEARLESS_E2E_HASHI_MAINNET=1 vitest run tests/e2e-chains/hashi-mainnet-readonly.spec.ts` runs the service read-only
   against SORA mainnet and Ethereum mainnet (registry, balances, quotes, pinned contracts, claim rebuilds).
+- `node scripts/solana-extension-smoke.mjs --hashi-screenshots [dir]` (on a `NODE_ENV=production` test build) walks
+  the screen in the real popup at 561 x 600 with fixture answers and fails on any horizontal overflow.
 
 Not covered without a funded wallet: a full round trip signed by the wallet itself.

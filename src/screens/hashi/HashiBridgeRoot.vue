@@ -617,6 +617,10 @@ input {
   }
 }
 
+.confirm {
+  border-bottom: 0;
+}
+
 .state {
   padding: 14px 16px;
   border: $default-border;

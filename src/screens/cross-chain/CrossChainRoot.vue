@@ -318,6 +318,8 @@ const crossChainPaused = computed(() => {
 
   const policyRoutes = reviewedRoutes.value.filter(({ providerId }) => providerId !== 'sora-evm-bridge');
   if (policyRoutes.length) return policyRoutes.every((route) => isRoutePausedByCapability(route, actions.value));
+  // Before an asset is chosen, HASHI is a transfer between networks this version does make.
+  if (!selectedAsset.value && hashiAvailable.value) return false;
 
   return (
     providerCapabilities.value.some(({ availability }) => availability === 'action-disabled') &&

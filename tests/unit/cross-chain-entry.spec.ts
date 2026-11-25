@@ -349,10 +349,18 @@ describe('cross-chain entry without dead ends', () => {
     });
 
     it('explains the pause before an asset is chosen, without a send shortcut', () => {
+      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: false } };
       const wrapper = mountRoot();
 
       expect(wrapper.find('[data-testid="crossChainPaused"]').exists()).toBe(true);
       expect(wrapper.find('[data-testid="crossChainSendOnNetwork"]').exists()).toBe(false);
+    });
+
+    it('offers HASHI instead of a blanket pause before an asset is chosen', () => {
+      const wrapper = mountRoot();
+
+      expect(wrapper.find('[data-testid="crossChainPaused"]').exists()).toBe(false);
+      expect(wrapper.find('[data-testid="crossChainHashiEntry"]').exists()).toBe(true);
     });
 
     it('describes a paused reviewed route as paused, not as a reason to pick another destination', async () => {

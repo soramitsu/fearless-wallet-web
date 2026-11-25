@@ -43,8 +43,6 @@ import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { HistoryElement } from '@/interfaces/history';
 import HistoryDetailsForm from '@/screens/wallet&asset/asset/HistoryDetailsForm.vue';
 import NetworkManagementButton from '@/screens/main/NetworkManagementButton.vue';
-import ReceiveForm from '@/screens/wallet&asset/ReceiveForm.vue';
-import SendForm from '@/screens/wallet&asset/SendForm.vue';
 import AssetInfo from '@/screens/wallet&asset/asset/AssetInfo.vue';
 import NetworkManagement from '@/screens/wallet&asset/NetworkManagement.vue';
 import BuyPopup from '@/screens/wallet&asset/BuyPopup.vue';
@@ -67,9 +65,7 @@ export default defineComponent({
   name: 'Asset',
   components: {
     AssetInfo,
-    SendForm,
     BuyPopup,
-    ReceiveForm,
     HistoryDetailsForm,
     NetworkManagementButton,
     NetworkManagement,

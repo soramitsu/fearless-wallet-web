@@ -103,13 +103,14 @@ async function referenceHydrate(service: BalanceService, addresses: string[]): P
 
 /** What a worker saved: every registry balance of every wallet, and the rows a restore must place or leave out. */
 function savedBalances(): Record<string, Record<string, BalanceItem & { chain: string }>> {
-  const writer = startBackground() as unknown as Internals & BalanceService;
+  const writer = startBackground();
+  const keyOf = (chain: string, item: Partial<BalanceItem>) => (writer as unknown as Internals).getStorageAssetKey(chain, item);
   const saved: Record<string, Record<string, BalanceItem & { chain: string }>> = {};
 
   WALLETS.forEach((address, walletIndex) => {
     const rows: Record<string, BalanceItem & { chain: string }> = {};
     const save = (chain: string, item: Partial<BalanceItem>) => {
-      rows[writer.getStorageAssetKey(chain, item)] = { chain, ...item } as BalanceItem & { chain: string };
+      rows[keyOf(chain, item)] = { chain, ...item } as BalanceItem & { chain: string };
     };
 
     writer.balanceMap[address].forEach(({ balances }) =>

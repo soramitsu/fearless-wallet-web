@@ -83,3 +83,14 @@ describe('what a popup start loads before the wallet appears', () => {
     }
   });
 });
+
+describe('what the popup runs before its first paint', () => {
+  it('carries no translation catalog', () => {
+    // The startup surface's four strings brought the English and Russian catalogs (~160 KB) into the popup's first
+    // script; the catalogs load with the wallet (src/locales), after the surface and the launch are on screen.
+    const { files } = staticGraph('extension/entry/popup.ts');
+
+    expect(files).toContain('bootstrap/startup.ts');
+    expect([...files].filter((file) => file.endsWith('translation.json'))).toEqual([]);
+  });
+});

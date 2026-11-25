@@ -55,6 +55,7 @@ vi.mock('@/router/routes', () => ({
   Components: {
     CrossChain: 'CrossChain',
     CrossChainForm: 'CrossChainForm',
+    HashiBridge: 'HashiBridge',
     ReceiveForm: 'ReceiveForm',
     SendForm: 'SendForm',
     SoraSwap: 'SoraSwap',
@@ -194,6 +195,21 @@ describe('cross-chain entry without dead ends', () => {
     mocks.accountsStore.accounts = [];
     mocks.networksStore.allNetworks = [polkadot, assetHub];
     mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS } };
+  });
+
+  describe('HASHI bridge', () => {
+    it('opens SORA ↔ Ethereum in the HASHI screen while the policy allows it', async () => {
+      const wrapper = mountRoot();
+
+      await wrapper.get('[data-testid="crossChainOpenHashi"]').trigger('click');
+      expect(mocks.push).toHaveBeenCalledWith({ name: 'HashiBridge', query: {} });
+    });
+
+    it('hides the HASHI entry when a remote veto switches it off', () => {
+      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: false } };
+
+      expect(mountRoot().find('[data-testid="crossChainHashiEntry"]').exists()).toBe(false);
+    });
   });
 
   describe('asset page', () => {

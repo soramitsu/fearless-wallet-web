@@ -52,6 +52,13 @@
       ]
     },
     {
+      "reason": "Block explorers the HASHI bridge screen (src/screens/hashi/HashiBridgeRoot.vue) links to: a transfer's SORA extrinsic on Subscan and its Ethereum transaction on Etherscan. Opened in a browser tab on the user's request; the wallet requests nothing from them.",
+      "hosts": [
+        "sora.subscan.io",
+        "etherscan.io"
+      ]
+    },
+    {
       "reason": "OP Mainnet's PublicNode JSON-RPC endpoint, which the 4.2.3 migration writes into saved OP Mainnet node preferences that still name the retired Blast API (src/extension/background/extension-base/src/services/network-service/retiredProviders.ts). It serves balance, fee and transaction calls for the wallet's public address; the same node is listed in the remote chain registry.",
       "hosts": [
         "optimism.publicnode.com"

@@ -160,6 +160,7 @@ export * from '@/extension/messaging/pools';
 export * from '@/extension/messaging/polkamarkt';
 export * from '@/extension/messaging/accounts';
 export * from '@/extension/messaging/transfers';
+export * from '@/extension/messaging/hashi';
 export * from '@/extension/messaging/substrate-requests';
 export * from '@/extension/messaging/onboarding';
 export * from '@/extension/messaging/google';

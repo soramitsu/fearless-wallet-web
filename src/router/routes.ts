@@ -74,6 +74,7 @@ const Pools = () => import(/* webpackChunkName: "pools */ '@/screens/pools/Pools
 const PoolDetails = () => import(/* webpackChunkName: "pools */ '@/screens/pools/PoolDetails.vue');
 const DeFi = () => import('@/screens/defi/DeFiHub.vue');
 const CrossChain = () => import('@/screens/cross-chain/CrossChainRoot.vue');
+const HashiBridge = () => import('@/screens/hashi/HashiBridgeRoot.vue');
 const Settings = () => import('@/screens/settings/SettingsPage.vue');
 const NetworksAssetsSettings = () => import('@/screens/settings/NetworksAssetsSettings.vue');
 const AccountAccessRecovery = () => import('@/screens/settings/AccountAccessRecovery.vue');
@@ -136,6 +137,7 @@ export enum Components {
   ReceiveForm = 'ReceiveForm',
   CrossChainForm = 'CrossChainForm',
   CrossChain = 'CrossChain',
+  HashiBridge = 'HashiBridge',
   Staking = 'Staking',
   MyStake = 'MyStake',
   Pools = 'Pools',
@@ -694,6 +696,13 @@ const routes: Array<RouteRecordRaw> = [
           requestedOriginChainId: firstQueryValue(route.query.originChainId),
           requestedAssetKey: firstQueryValue(route.query.assetKey),
         }),
+        meta: { title: 'crossChain', primaryNavigation: 'cross-chain' },
+      },
+      {
+        path: 'cross-chain/hashi',
+        name: Components.HashiBridge,
+        component: HashiBridge,
+        props: (route) => ({ requestedDirection: firstQueryValue(route.query.direction) }),
         meta: { title: 'crossChain', primaryNavigation: 'cross-chain' },
       },
       {

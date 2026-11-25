@@ -22,6 +22,8 @@ const releaseDefaults = {
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
+  // HASHI runs its own multi-step flow with claim recovery; its calls are rebuilt from mainnet transfers.
+  hashiBridge: true,
 };
 
 const allEnabled = Object.fromEntries(Object.keys(releaseDefaults).map((key) => [key, true])) as Record<
@@ -50,7 +52,7 @@ describe('ActionCapabilityService', () => {
     vi.restoreAllMocks();
   });
 
-  it('compiles the 4.2.0 release policy: Swap and Pools on, newer fund-moving capabilities off', () => {
+  it('compiles the release policy: Swap, Pools and HASHI on, the other fund-moving capabilities off', () => {
     expect(RELEASE_DEFAULT_ACTIONS).toEqual(releaseDefaults);
     expect(Object.isFrozen(RELEASE_DEFAULT_ACTIONS)).toBe(true);
   });

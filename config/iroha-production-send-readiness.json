@@ -59,15 +59,15 @@
     {
       "amount": "0.000000001",
       "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
-      "blockHeight": 16925,
+      "blockHeight": 16928,
       "fee": "0.01",
       "network": "taira",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
-      "recipient": "testuﾛ1NﾂｺiﾔFAﾊｵMﾎﾆogYｵﾑhVEjYﾁヰDﾉaｺｷxMﾙBWXﾐtKﾊAM69PF",
-      "recordedAt": "2026-11-28T19:39:51.336Z",
-      "source": "testuﾛ1PﾒXzqcQ6AｵヱYaa8ﾌﾑjNSJBｺgeBｺCﾂRMﾄG5qﾅnﾅﾋ5S839H",
-      "transactionHash": "b5accfa17d958fee67a8f1783d64466ba640a59dcee632212f883808edd0726d",
-      "commit": "cfb083978f42702e793fd0216846d19ddd500963",
+      "recipient": "testuﾛ1PfﾏLHﾋcﾏNQPG8ﾕjﾒD5qﾎﾍgfaｶｦﾎｺUmmqﾙMFｴﾐCｿ1J3RKM",
+      "recordedAt": "2026-11-28T20:28:57.997Z",
+      "source": "testuﾛ1PiXｼvp6q6ｴFKZｿCﾒkXﾏ5ﾉ3ﾛhｲﾇﾏヱﾘｵiuMﾂ4ﾋqgｺCB4WPA",
+      "transactionHash": "0aa367670494e0ac31a9905fa36940a45d7b7e66564e41530340a884787acbdd",
+      "commit": "c654a637024ee710bb99d8eebed5201528990458",
       "operator": "codex (yarn test:smoke:taira)"
     }
   ]

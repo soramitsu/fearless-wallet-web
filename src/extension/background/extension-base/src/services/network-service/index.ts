@@ -22,6 +22,7 @@ import {
   mergeUniversalWalletRegistryNetworks,
 } from '@/util/universalWalletRegistryNetworks';
 import { withoutUntrustedPrices } from '@/portfolio/untrustedAssets';
+import { labelLegacyEthereumXor } from '@/portfolio/legacyEthereumXor';
 import { withDeadline } from '@/bootstrap/boundedAttempts';
 
 export type NetworkMap = Record<string, NetworkJson>;
@@ -198,7 +199,10 @@ export class NetworkService {
       console.warn('Network registry unavailable; using cached and bundled networks', error);
       // Cached custom networks are usable locally but never become an authoritative discovery registry.
       networks = Object.values({ ...networksFromStorage, ...this.networkMap }).filter(usableNetwork)
-        .map((network) => withoutUntrustedPrices(network));
+        .map((network) => withoutUntrustedPrices({
+          ...network,
+          assets: network.assets.map((asset) => labelLegacyEthereumXor(network, asset)),
+        }));
     }
     this.registryAvailable = remote;
 

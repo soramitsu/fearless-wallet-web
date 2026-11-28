@@ -3,7 +3,7 @@
   "scope": "web-bitcoin-testnet-broadcast-readiness",
   "status": "ready",
   "releaseEnabled": true,
-  "lastReviewed": "2026-10-25",
+  "lastReviewed": "2026-11-28",
   "blockers": [],
   "smokeCommand": "yarn test:smoke:bitcoin",
   "readyVerificationCommands": [
@@ -44,14 +44,14 @@
   ],
   "evidence": [
     {
-      "txid": "741a837b51d964634448aa479359787a9e1a90ac754a09cb74291967b53132c9",
-      "sourceAddress": "tb1q77es2gt0mkz32yxser2w3t78r2y20f7s3xqptf",
-      "recipientAddress": "tb1q9x084ta6myvtcy697px3axazyhm6hpkp2dxze9",
-      "amountSat": "10000",
-      "outpoint": "b84ca02e89e73c3d4bfa41a14c63511e4ac9312be39cb4174950ecaab465422d:1",
+      "txid": "5ed369b5ab5bb909bb650c27ac3c7c91b4593fe9dd4c0def71eb8d065f905075",
+      "sourceAddress": "tb1qcs7gd5fmcfun3e7p8n6tt8g0f8ut03rck5kuak",
+      "recipientAddress": "tb1qrguuva3r77pp26cphxv03ft9n9mtrk8xdtjefd",
+      "amountSat": "330",
+      "outpoint": "c1342c7b23ed1375c33bf42619814453d88314a081635c34c726235effad8505:1",
       "indexerUrl": "https://blockstream.info/testnet/api",
-      "timestamp": "2026-10-25T00:31:52Z",
-      "commit": "41bdb41d8d21db0d2c3c7a55b723b91c1c6e809a",
+      "timestamp": "2026-11-28T20:00:03Z",
+      "commit": "bece66d3a137a3435cf999d7dfc8ef9d2ae50293",
       "operator": "codex (yarn test:smoke:bitcoin)"
     }
   ]

@@ -1,8 +1,8 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
-import type { NetworkJson } from '@extension-base/types';
 import { createAssetKey } from '../../src/portfolio/assetKey';
 import { labelLegacyEthereumXor } from '../../src/portfolio/legacyEthereumXor';
+import type { NetworkJson } from '@extension-base/types';
 
 // The Ethereum Hashi bridge's _sidechainTokens mapping for the SORA v2 XOR asset ID (0x02 followed by 31 zeroes).
 const current = '0x1D03EbBd6bE00B805702dDe42313dcF44aC1a6Eb';

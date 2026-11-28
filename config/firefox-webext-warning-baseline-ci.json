@@ -8,20 +8,16 @@
     "UNSAFE_VAR_ASSIGNMENT": 1
   },
   "warningFiles": {
-    "chunks/_plugin-vue_export-helper.js": 1,
     "chunks/background-vendor/assert-Dr2usS2V.js": 8,
     "chunks/background-vendor/bcryptjs-Bs7wnWD7.js": 9,
     "chunks/background-vendor/core-js-pure--MZ3QQlj.js": 1,
     "chunks/background-vendor/emurgo-cardano-serialization-lib-browser-bhnNmS9k.js": 2,
-    "chunks/background-vendor/subwallet-keyring-Dz92pNZA.js": 1,
-    "chunks/mountApp.js": 16
+    "chunks/background-vendor/subwallet-keyring-DPzvz7kR.js": 1,
+    "chunks/mountApp.js": 16,
+    "chunks/SendForm.js": 1
   },
-  "warningSetSha256": "496c5bea7e7a48db6dad2e910cbbf9cced0d15ddd2824f6695e56fb33721cebf",
+  "warningSetSha256": "164d8c0194e73386abb5f9378804eac893bec90b4b362f8d50edd52899d5e9e4",
   "artifacts": [
-    {
-      "file": "chunks/_plugin-vue_export-helper.js",
-      "sha256": "c7be7cf021ba981509cc33ac96156e05fa77a0d935a46db78e820df1e20a9ae5"
-    },
     {
       "file": "chunks/background-vendor/assert-Dr2usS2V.js",
       "sha256": "f307bd27793c5d2b54e233c4c5a8d8c3745b2a34081ece640fd1adc1ef3797ed"
@@ -39,12 +35,16 @@
       "sha256": "e2868af732a86446c1051b49b0dd7e3dbcfdc89492761cee9ee7501b4dc426cb"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-Dz92pNZA.js",
-      "sha256": "f22f60e3e1059079d948585cf223611dda564fe66ff6e5c2acb63bae39e2e689"
+      "file": "chunks/background-vendor/subwallet-keyring-DPzvz7kR.js",
+      "sha256": "e79e10ff3dd89ee34383d2c585bc5b71c06ca92af58429905e7cc19962b9ed75"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "3e0dd6a17bbb1e3b6840ae1bc35cb2d118cce164dfc36f7865596cf95de356ab"
+      "sha256": "1505fcd05449d04af66daac0dd513efcd916c9622fdb9106ba752c49a123b39d"
+    },
+    {
+      "file": "chunks/SendForm.js",
+      "sha256": "7ea3b4efab4e86b8e8c017e9f91c7d490398ee9bf69a79aed11b071ace1113d4"
     }
   ]
 }

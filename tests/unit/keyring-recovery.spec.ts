@@ -243,6 +243,28 @@ describe('recovery with the recovery phrase', SCRYPT_SUITE, () => {
 });
 
 describe('keys left under an earlier master password', SCRYPT_SUITE, () => {
+  it('offers recovery when a JSON backup cannot open a key with the authenticated password', async () => {
+    const previous = storedAccount(MNEMONIC, 'sr25519', P0, { isMasterPassword: true });
+    const before = structuredClone(record(previous));
+    const keyring = unlocked();
+
+    expect(() => keyring.backupAccount(previous.address, 'mistyped')).toThrow();
+    expect((await keyring.getAccessStatus()).issues).toEqual([]);
+    expect(() => keyring.backupAccount(previous.address, P1)).toThrow('previous_password_required');
+    expect((await keyring.getAccessStatus()).issues).toEqual([
+      expect.objectContaining({ address: previous.address, kind: 'previous_master_password' }),
+    ]);
+    expect(record(previous)).toEqual(before);
+    expect(previous.isLocked).toBe(true);
+
+    expect(await keyring.recoverAccountWithPassword({
+      address: previous.address, walletEcosystem: WalletEcosystem.Substrate, password: P0,
+    })).toEqual({ ok: true });
+    const reopened = opensWith(keyring.backupAccount(previous.address, P1)! as KeyringPair$Json, P1);
+    expect(reopened.verify(payload, reopened.sign(payload), previous.publicKey)).toBe(true);
+    expect((await keyring.getAccessStatus()).issues).toEqual([]);
+  });
+
   it('are found when used, and recovered with the password that opens them', async () => {
     const previous = storedAccount(MNEMONIC, 'sr25519', P0, { name: 'Polkadot', isMasterPassword: true });
     const keyring = unlocked();

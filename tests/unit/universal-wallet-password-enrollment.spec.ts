@@ -142,7 +142,9 @@ describe('Universal Wallet password helpers', () => {
     expect(openUniversalWalletPassphrase(sealed, secret, publicKey)).toBe('pässwörd ＦＷ');
     expect(openUniversalWalletPassphrase(sealed, randomAsU8a(64), publicKey)).toBeNull();
     expect(openUniversalWalletPassphrase(sealed, secret, randomAsU8a(32))).toBeNull();
-    expect(openUniversalWalletPassphrase({ ...sealed, sealed: `00${sealed.sealed.slice(2)}` }, secret, publicKey)).toBeNull();
+    const tamperedCiphertext = Buffer.from(sealed.sealed, 'hex');
+    tamperedCiphertext[0] ^= 1;
+    expect(openUniversalWalletPassphrase({ ...sealed, sealed: tamperedCiphertext.toString('hex') }, secret, publicKey)).toBeNull();
     expect(openUniversalWalletPassphrase({ version: 2 }, secret, publicKey)).toBeNull();
     expect(JSON.stringify(sealed)).not.toContain('pässwörd');
   });

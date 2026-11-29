@@ -5,7 +5,7 @@
 before 11.0.1, with no fixed 3.x, 9.x or 10.x release as of 1 November 2026.
 The development toolchain (ESLint 9 and 10 and their config packages,
 `eslint-plugin-import-x`, `editorconfig`, `glob`, `multimatch`) resolves
-`minimatch` to this wrapper, which re-exports the published `minimatch` 11.0.3.
+`minimatch` to this wrapper, which re-exports the published `minimatch` 11.0.9.
 
 minimatch 11 removed `makeRe`, and `eslint-plugin-import-x` 4.17.1 (the latest
 release) still imports it for its `no-internal-modules` rule, so the plugin

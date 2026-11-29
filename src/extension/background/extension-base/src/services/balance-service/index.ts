@@ -30,6 +30,7 @@ import { isSameString, isTonNetwork } from '@/helpers';
 import { type RelayChainName, WalletEcosystem, type NetworkName } from '@/interfaces';
 import { buildPortfolioSummary, createAssetKey, getPortfolioAssetId } from '@/portfolio/assetIdentity';
 import { buildWalletHoldings } from '@/portfolio/dashboard/holdings';
+import { labelLegacyEthereumXor } from '@/portfolio/legacyEthereumXor';
 
 const MAX_HIDDEN_KEYS_PER_WALLET = 5000;
 
@@ -418,7 +419,7 @@ export default class BalanceService {
     const network = this.state.networkService?.networkValues?.find(({ name }) => isSameString(name, item.chain));
     const registryAsset = network?.assets?.find(({ id }) => id === item.id);
 
-    return registryAsset ? { ...item, priceId: registryAsset.priceId || undefined } : item;
+    return labelLegacyEthereumXor(network, registryAsset ? { ...item, priceId: registryAsset.priceId || undefined } : item);
   }
 
   public async updateUtilityED(networkName: NetworkName): Promise<void> {

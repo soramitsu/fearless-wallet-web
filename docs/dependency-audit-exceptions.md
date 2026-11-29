@@ -45,7 +45,7 @@ under `axios` ([GHSA-mrwp-f3q8-3g9p](https://github.com/advisories/GHSA-mrwp-f3q
 and every `minimatch` before 11.0.1 ([GHSA-g3hv-75wg-m249](https://github.com/advisories/GHSA-g3hv-75wg-m249)).
 The release resolves `follow-redirects` to 1.16.2, `glob` to 14.0.3, `multimatch`
 (under `web-ext`) to 7.0.0, which imports `minimatch` by name, and `minimatch` to
-`vendor/minimatch`: the published 11.0.3 with the `makeRe` export that 11 removed
+`vendor/minimatch`: the published 11.0.9 with the `makeRe` export that 11 removed
 kept as a stub that throws, so `eslint-plugin-import-x` 4.17.1 still loads. The
 project does not enable that plugin's `no-internal-modules` rule, the only user of
 `makeRe`. `scripts/test-development-dependency-guards.mjs` checks the installed

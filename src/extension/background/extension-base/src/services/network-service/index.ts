@@ -29,6 +29,7 @@ import {
   mergeUniversalWalletRegistryNetworks,
 } from '@/util/universalWalletRegistryNetworks';
 import { withoutUntrustedPrices } from '@/portfolio/untrustedAssets';
+import { labelLegacyEthereumXor } from '@/portfolio/legacyEthereumXor';
 import { withDeadline } from '@/bootstrap/boundedAttempts';
 
 export type NetworkMap = Record<string, NetworkJson>;
@@ -281,7 +282,10 @@ export class NetworkService {
       // A cache written by an earlier build may still list plain-text registry nodes.
       networks = Object.values({ ...networksFromStorage, ...this.networkMap }).filter(usableNetwork)
         .flatMap((network) => productionRegistryNetwork(network) ?? [])
-        .map((network) => withoutUntrustedPrices(network));
+        .map((network) => withoutUntrustedPrices({
+          ...network,
+          assets: network.assets.map((asset) => labelLegacyEthereumXor(network, asset)),
+        }));
     }
     this.registryAvailable = remote;
 

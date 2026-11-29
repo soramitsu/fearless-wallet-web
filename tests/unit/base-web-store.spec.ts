@@ -1,5 +1,6 @@
 import BaseWebStore from '@extension-base/stores/BaseWeb';
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it, onTestFinished, vi } from 'vitest';
+import { stubStringKeyRange } from '../helpers/string-key-range';
 
 class TestWebStore extends BaseWebStore<Record<string, unknown>> {}
 
@@ -36,6 +37,47 @@ describe('BaseWebStore', () => {
     cursor.onsuccess!({ target: { result: null } } as unknown as Event);
     await expect(pending).resolves.toEqual([]);
     expect(open).toHaveBeenCalledOnce();
+  });
+  it('selects just the namespace in IndexedDB, including empty and high Unicode suffixes', async () => {
+    stubStringKeyRange();
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const cursor = {} as IDBRequest;
+    const openCursor = vi.fn((_range?: IDBKeyRange) => cursor);
+    const transaction = { objectStore: () => ({ openCursor }) };
+    const database = { transaction: () => transaction } as unknown as IDBDatabase;
+    const store = new TestWebStore('fw:metadata');
+    vi.spyOn(store, 'openDatabase').mockResolvedValue(database);
+    const update = vi.fn();
+    const pending = store.allMap(update);
+    await Promise.resolve();
+    const range = openCursor.mock.calls[0][0]!;
+    for (const key of ['fw:metadata:', 'fw:metadata::', 'fw:metadata:\u0000', 'fw:metadata:\ufffftail'])
+      expect(range.includes(key)).toBe(true);
+    for (const key of [42, 'fw:metadata', 'fw:metadata9', 'fw:metadata;', 'fw:metadata;later', 'fw:metadatab:'])
+      expect(range.includes(key)).toBe(false);
+    const error = new Error('Read aborted');
+    Object.assign(transaction, { error });
+    (transaction as unknown as IDBTransaction).onabort!(new Event('abort'));
+    await expect(pending).rejects.toBe(error);
+    expect(update).not.toHaveBeenCalled();
+  });
+  it('opens an unbounded cursor for raw database reads and stores without a prefix', async () => {
+    const cursor = {} as IDBRequest;
+    const openCursor = vi.fn((_range?: IDBKeyRange) => cursor);
+    const database = { transaction: () => ({ objectStore: () => ({ openCursor }) }) } as unknown as IDBDatabase;
+    const store = new TestWebStore('fw:metadata');
+    const unprefixed = new TestWebStore(null);
+    vi.spyOn(store, 'openDatabase').mockResolvedValue(database);
+    vi.spyOn(unprefixed, 'openDatabase').mockResolvedValue(database);
+    const raw = store.readFromDB('ALL');
+    await Promise.resolve();
+    cursor.onsuccess!({ target: { result: null } } as unknown as Event);
+    await expect(raw).resolves.toEqual([]);
+    const values = unprefixed.allMap(() => {});
+    await Promise.resolve();
+    cursor.onsuccess!({ target: { result: null } } as unknown as Event);
+    await values;
+    expect(openCursor.mock.calls).toEqual([[undefined], [undefined]]);
   });
   it('waits for IndexedDB reads before invoking the store callback', async () => {
     const store = new TestWebStore('test');

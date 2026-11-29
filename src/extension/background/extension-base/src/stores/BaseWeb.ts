@@ -87,14 +87,19 @@ export default abstract class BaseWebStore<T> {
     });
   }
 
-  public async getAllItemsWithKeys(): Promise<{ key: IDBValidKey; value: T }[]> {
+  public async getAllItemsWithKeys(scope: 'all' | 'prefix' = 'all'): Promise<{ key: IDBValidKey; value: T }[]> {
     const db = await this.openDatabase();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(WEB_STORE_NAME, 'readonly');
       const objectStore = transaction.objectStore(WEB_STORE_NAME);
       const items: { key: IDBValidKey; value: T }[] = [];
 
-      objectStore.openCursor().onsuccess = (event: Event) => {
+      // Every nonempty prefix ends in ':'. Its successor ';' bounds every possible suffix,
+      // including strings that start with U+FFFF. The upper endpoint belongs to another namespace.
+      const range = scope === 'prefix' && this.#prefix
+        ? IDBKeyRange.bound(this.#prefix, this.#prefix.slice(0, -1) + ';', false, true)
+        : undefined;
+      objectStore.openCursor(range).onsuccess = (event: Event) => {
         const cursor = (event.target as IDBRequest)?.result;
 
         if (cursor) {
@@ -126,7 +131,7 @@ export default abstract class BaseWebStore<T> {
   public async allMap(update: (value: Record<string, T>) => void): Promise<void> {
     const map: Record<string, T> = {};
 
-    const entries = await this.getAllItemsWithKeys();
+    const entries = await this.getAllItemsWithKeys('prefix');
     for (const { key, value } of entries) {
       if (typeof key === 'string' && key.startsWith(this.#prefix)) {
         map[key.slice(this.#prefix.length)] = value;

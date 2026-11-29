@@ -30,6 +30,7 @@ import KeyringStoreWeb from '@extension-base/stores/KeyringStoreWeb';
 import { WEB_PASSWORD_RECORD_KEY } from '@extension-base/stores/WebPasswordRecord';
 import { ProtectedStorage } from '@extension-base/services/wallet-connect-service/protectedStorage';
 import { emptyRecord, WALLET_CONNECT_RECORD, WalletConnectStore } from '@extension-base/services/wallet-connect-service/protocol/store';
+import { stubStringKeyRange } from '../helpers/string-key-range';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { WalletEcosystem } from '@/interfaces';
 
@@ -65,8 +66,8 @@ function database(): IDBDatabase {
         },
         put: (value: unknown, key: string) => { entries[key] = structuredClone(value); },
         delete: (key: string) => { removed.add(key); },
-        openCursor: () => {
-          const items = Object.entries(structuredClone(fixture.data));
+        openCursor: (range?: IDBKeyRange) => {
+          const items = Object.entries(structuredClone(fixture.data)).filter(([key]) => !range || range.includes(key));
           const request = { result: null as unknown, onsuccess: undefined as ((event: unknown) => void) | undefined };
           const next = () => queueMicrotask(() => {
             const item = items.shift();
@@ -114,6 +115,7 @@ async function native() {
 }
 
 beforeEach(async () => {
+  stubStringKeyRange();
   await cryptoWaitReady();
   fixture.data = {};
   fixture.password = null;
@@ -159,6 +161,7 @@ afterEach(async () => {
   await BaseWebStore.flush().catch(() => undefined);
   await KeyringStoreWeb.flush().catch(() => undefined);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 

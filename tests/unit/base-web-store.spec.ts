@@ -1,6 +1,6 @@
 import BaseWebStore from '@extension-base/stores/BaseWeb';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
-import { stubStringKeyRange } from '../helpers/string-key-range';
+import { bulkReads, stubStringKeyRange } from '../helpers/string-key-range';
 
 class TestWebStore extends BaseWebStore<Record<string, unknown>> {}
 
@@ -11,6 +11,19 @@ function deferred<T>(): { promise: Promise<T>; resolve: (value: T) => void } {
   });
 
   return { promise, resolve };
+}
+
+function readHarness(records: Record<string, unknown> = {}) {
+  const reads = bulkReads(records);
+  const transaction = {
+    objectStore: () => reads,
+    error: null as Error | null,
+    oncomplete: undefined as (() => void) | undefined,
+    onabort: undefined as (() => void) | undefined,
+    onerror: undefined as ((event: { target: { error: Error } }) => void) | undefined,
+  };
+  const database = { transaction: vi.fn(() => transaction) };
+  return { reads, transaction, database, db: database as unknown as IDBDatabase };
 }
 
 describe('BaseWebStore', () => {
@@ -27,58 +40,90 @@ describe('BaseWebStore', () => {
   });
   it('uses the schema initializer when enumerating a fresh database', async () => {
     const store = new TestWebStore('fw');
-    const cursor = {} as IDBRequest;
-    const transaction = { objectStore: () => ({ openCursor: () => cursor }) };
-    const open = vi.spyOn(store, 'openDatabase').mockResolvedValue({
-      transaction: () => transaction,
-    } as unknown as IDBDatabase);
+    const h = readHarness();
+    const open = vi.spyOn(store, 'openDatabase').mockResolvedValue(h.db);
     const pending = store.getAllItemsWithKeys();
-    await Promise.resolve();
-    cursor.onsuccess!({ target: { result: null } } as unknown as Event);
+    await vi.waitFor(() => expect(h.reads.getAll).toHaveBeenCalledOnce());
+    h.transaction.oncomplete!();
     await expect(pending).resolves.toEqual([]);
     expect(open).toHaveBeenCalledOnce();
   });
   it('selects just the namespace in IndexedDB, including empty and high Unicode suffixes', async () => {
     stubStringKeyRange();
     onTestFinished(() => { vi.unstubAllGlobals(); });
-    const cursor = {} as IDBRequest;
-    const openCursor = vi.fn((_range?: IDBKeyRange) => cursor);
-    const transaction = { objectStore: () => ({ openCursor }) };
-    const database = { transaction: () => transaction } as unknown as IDBDatabase;
+    const h = readHarness();
     const store = new TestWebStore('fw:metadata');
-    vi.spyOn(store, 'openDatabase').mockResolvedValue(database);
+    vi.spyOn(store, 'openDatabase').mockResolvedValue(h.db);
     const update = vi.fn();
     const pending = store.allMap(update);
     await Promise.resolve();
-    const range = openCursor.mock.calls[0][0]!;
+    const range = h.reads.getAllKeys.mock.calls[0][0]!;
+    expect(h.reads.getAll.mock.calls[0][0]).toBe(range);
     for (const key of ['fw:metadata:', 'fw:metadata::', 'fw:metadata:\u0000', 'fw:metadata:\ufffftail'])
       expect(range.includes(key)).toBe(true);
     for (const key of [42, 'fw:metadata', 'fw:metadata9', 'fw:metadata;', 'fw:metadata;later', 'fw:metadatab:'])
       expect(range.includes(key)).toBe(false);
     const error = new Error('Read aborted');
-    Object.assign(transaction, { error });
-    (transaction as unknown as IDBTransaction).onabort!(new Event('abort'));
+    h.transaction.error = error;
+    h.transaction.onabort!();
     await expect(pending).rejects.toBe(error);
     expect(update).not.toHaveBeenCalled();
   });
-  it('opens an unbounded cursor for raw database reads and stores without a prefix', async () => {
-    const cursor = {} as IDBRequest;
-    const openCursor = vi.fn((_range?: IDBKeyRange) => cursor);
-    const database = { transaction: () => ({ objectStore: () => ({ openCursor }) }) } as unknown as IDBDatabase;
-    const store = new TestWebStore('fw:metadata');
-    const unprefixed = new TestWebStore(null);
-    vi.spyOn(store, 'openDatabase').mockResolvedValue(database);
-    vi.spyOn(unprefixed, 'openDatabase').mockResolvedValue(database);
-    const raw = store.readFromDB('ALL');
-    await Promise.resolve();
-    cursor.onsuccess!({ target: { result: null } } as unknown as Event);
-    await expect(raw).resolves.toEqual([]);
-    const values = unprefixed.allMap(() => {});
-    await Promise.resolve();
-    cursor.onsuccess!({ target: { result: null } } as unknown as Event);
-    await values;
-    expect(openCursor.mock.calls).toEqual([[undefined], [undefined]]);
+  it('reads the full range for raw database reads and stores without a prefix', async () => {
+    for (const raw of [true, false]) {
+      const h = readHarness({ 'outside:key': 7 });
+      const store = new TestWebStore(raw ? 'fw:metadata' : null);
+      vi.spyOn(store, 'openDatabase').mockResolvedValue(h.db);
+      const update = vi.fn();
+      const read = raw ? store.readFromDB('ALL') : store.allMap(update);
+      await vi.waitFor(() => expect(h.reads.getAll).toHaveBeenCalledOnce());
+      expect(h.reads.getAllKeys.mock.calls[0][0]).toBeUndefined();
+      expect(h.reads.getAll.mock.calls[0][0]).toBeUndefined();
+      h.transaction.oncomplete!();
+      if (raw) await expect(read).resolves.toEqual([{ key: 'outside:key', value: 7 }]);
+      else {
+        await read;
+        expect(update).toHaveBeenCalledWith({ 'outside:key': 7 });
+      }
+    }
   });
+
+  it.each([512, 513])('reads %i matching records in bounded pages from one transaction', async (count) => {
+    stubStringKeyRange();
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const keys = Array.from({ length: count }, (_, i) => String(i).padStart(3, '0'));
+    const records = Object.fromEntries(keys.map(key => ['fw:' + key, { id: key }]));
+    const h = readHarness({ 'fw9': 0, ...records, 'fw;': 1 });
+    const store = new TestWebStore('fw');
+    vi.spyOn(store, 'openDatabase').mockResolvedValue(h.db);
+    const update = vi.fn();
+    const pending = store.allMap(update);
+    await vi.waitFor(() => expect(h.reads.getAll).toHaveBeenCalledTimes(3));
+    expect(h.reads.getAllKeys.mock.calls).toEqual(h.reads.getAll.mock.calls);
+    expect(h.reads.getAll.mock.results.map(page => page.value.result.length)).toEqual([256, 256, count - 512]);
+    expect(h.database.transaction).toHaveBeenCalledExactlyOnceWith('fw-wallet', 'readonly');
+    expect(update).not.toHaveBeenCalled();
+    h.transaction.oncomplete!();
+    await pending;
+    expect(update).toHaveBeenCalledExactlyOnceWith(Object.fromEntries(keys.map(key => [key, { id: key }])));
+  });
+
+  it('rejects a later page failure without publishing the earlier page', async () => {
+    stubStringKeyRange();
+    onTestFinished(() => { vi.unstubAllGlobals(); });
+    const h = readHarness(Object.fromEntries(Array.from({ length: 257 }, (_, i) => [String(i), i])));
+    const store = new TestWebStore(null);
+    vi.spyOn(store, 'openDatabase').mockResolvedValue(h.db);
+    const update = vi.fn();
+    const pending = store.allMap(update);
+    await vi.waitFor(() => expect(h.reads.getAll).toHaveBeenCalledTimes(2));
+    const error = new Error('IndexedDB read failed');
+    h.transaction.onerror!({ target: { error } });
+    h.transaction.onabort!();
+    await expect(pending).rejects.toBe(error);
+    expect(update).not.toHaveBeenCalled();
+  });
+
   it('waits for IndexedDB reads before invoking the store callback', async () => {
     const store = new TestWebStore('test');
     const read = deferred<unknown>();

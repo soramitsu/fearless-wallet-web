@@ -3,6 +3,8 @@ import { openWebDatabase, WEB_STORE_NAME } from './WebDatabase';
 import { assertWebStorageWritable } from './WebStorageMode';
 import type { TransformStoredRecords } from './StoreMutation';
 
+const READ_PAGE_SIZE = 256;
+
 export default abstract class BaseWebStore<T> {
   #prefix: string;
   private static writeQueue: Promise<void> = Promise.resolve();
@@ -99,19 +101,26 @@ export default abstract class BaseWebStore<T> {
       const range = scope === 'prefix' && this.#prefix
         ? IDBKeyRange.bound(this.#prefix, this.#prefix.slice(0, -1) + ';', false, true)
         : undefined;
-      objectStore.openCursor(range).onsuccess = (event: Event) => {
-        const cursor = (event.target as IDBRequest)?.result;
-
-        if (cursor) {
-          items.push({ key: cursor.key, value: cursor.value });
-          cursor.continue();
-        } else {
-          resolve(items);
-        }
+      const readPage = (pageRange?: IDBKeyRange) => {
+        // One readonly transaction fixes the snapshot across pages. IndexedDB delivers
+        // these requests in order, with both results sorted by the same primary key.
+        const keys = objectStore.getAllKeys(pageRange, READ_PAGE_SIZE);
+        const values = objectStore.getAll(pageRange, READ_PAGE_SIZE);
+        values.onsuccess = () => {
+          const pageKeys = keys.result;
+          const pageValues = values.result;
+          for (let i = 0; i < pageKeys.length; i++) items.push({ key: pageKeys[i], value: pageValues[i] });
+          if (pageKeys.length === READ_PAGE_SIZE) {
+            const lastKey = pageKeys[pageKeys.length - 1];
+            readPage(range ? IDBKeyRange.bound(lastKey, range.upper, true, true) : IDBKeyRange.lowerBound(lastKey, true));
+          }
+        };
       };
 
-      transaction.onerror = () => reject(transaction.error);
+      transaction.oncomplete = () => resolve(items);
+      transaction.onerror = (event) => reject((event.target as IDBRequest).error ?? new Error('Wallet account enumeration failed.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Wallet account enumeration was aborted.'));
+      readPage(range);
     });
   }
 

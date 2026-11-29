@@ -30,7 +30,7 @@ import KeyringStoreWeb from '@extension-base/stores/KeyringStoreWeb';
 import { WEB_PASSWORD_RECORD_KEY } from '@extension-base/stores/WebPasswordRecord';
 import { ProtectedStorage } from '@extension-base/services/wallet-connect-service/protectedStorage';
 import { emptyRecord, WALLET_CONNECT_RECORD, WalletConnectStore } from '@extension-base/services/wallet-connect-service/protocol/store';
-import { stubStringKeyRange } from '../helpers/string-key-range';
+import { bulkReads, stubStringKeyRange } from '../helpers/string-key-range';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { WalletEcosystem } from '@/interfaces';
 
@@ -48,9 +48,9 @@ function track<T>(promise: Promise<T>) {
 
 // Controllable IndexedDB transaction model: writes become visible together only
 // at oncomplete, and an abort discards all staged puts/deletes. Real BaseWebStore
-// cursor enumeration and commit publication run unchanged over this adapter.
+// enumeration and commit publication run unchanged over this adapter.
 function database(): IDBDatabase {
-  return { transaction: () => {
+  return { transaction: (_name: string, mode: IDBTransactionMode) => {
     const entries: Record<string, unknown> = {};
     const removed = new Set<string>();
     let aborted = false;
@@ -59,6 +59,7 @@ function database(): IDBDatabase {
       onabort: undefined as (() => void) | undefined, onerror: undefined as (() => void) | undefined,
       abort: () => { aborted = true; transaction.onabort?.(); },
       objectStore: () => ({
+        ...bulkReads(fixture.data),
         get: (key: string) => {
           const request = { result: structuredClone(fixture.data[key]), onsuccess: undefined as (() => void) | undefined };
           queueMicrotask(() => request.onsuccess?.());
@@ -79,6 +80,11 @@ function database(): IDBDatabase {
         },
       }),
     };
+    // Read requests drain as microtasks. Only write commits are held for failure injection.
+    if (mode === 'readonly') {
+      setTimeout(() => { if (!aborted) transaction.oncomplete?.(); }, 0);
+      return transaction;
+    }
     const accountWrite = () => Object.keys(entries).some(key => key.startsWith('fw:account:'));
     fixture.commits.push({ accountWrite, finish: () => {
       if (aborted) return;

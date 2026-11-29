@@ -3,6 +3,7 @@ import { DOTSAMA_AUTO_CONNECT_MS } from '@extension-base/const/intervals';
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import { WsProvider } from '@polkadot/rpc-provider';
 import {
+  isUsableMetadataLength,
   normalizeGenesisHash,
   substrateMetadataCache,
   substrateMetadataKey,
@@ -225,7 +226,10 @@ export class SubstrateApiHandler {
         const specVersion = api.runtimeVersion.specVersion.toNumber();
 
         if (genesisHash !== runtime.genesisHash || substrateMetadataKey(genesisHash, specVersion) === runtime.supplied) return;
-        void this.metadataCache.write(genesisHash, specVersion, api.runtimeMetadata.toHex());
+        const metadata = api.runtimeMetadata;
+        // The SCALE decoder records the bytes it consumed. Only metadata built from fields needs a size traversal.
+        const length = metadata.initialU8aLength || metadata.encodedLength;
+        if (isUsableMetadataLength(length)) void this.metadataCache.write(genesisHash, specVersion, metadata.toU8a());
       } catch (error) {
         console.warn('[Metadata] Runtime metadata could not be saved', runtime.genesisHash, error);
       }

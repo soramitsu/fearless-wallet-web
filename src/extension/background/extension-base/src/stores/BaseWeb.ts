@@ -174,6 +174,21 @@ export default abstract class BaseWebStore<T> {
     return this.enqueueWrite(() => this.getByKey(`${this.#prefix}${key}`), false);
   }
 
+  public getManyAndWait(keys: readonly string[]): Promise<(T | undefined)[]> {
+    const names = keys.map(key => this.#prefix + key);
+    return this.enqueueWrite(async () => {
+      const db = await this.openDatabase();
+      return new Promise<(T | undefined)[]>((resolve, reject) => {
+        const transaction = db.transaction(WEB_STORE_NAME, 'readonly');
+        const store = transaction.objectStore(WEB_STORE_NAME);
+        const requests = names.map(name => store.get(name));
+        transaction.oncomplete = () => resolve(requests.map(request => request.result));
+        transaction.onerror = event => reject((event.target as IDBRequest).error ?? new Error('Wallet storage read failed.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Wallet storage read was aborted.'));
+      });
+    }, false);
+  }
+
   public getAllAndWait(): Promise<Record<string, T>> {
     return this.enqueueWrite(async () => {
       let records: Record<string, T> = {};

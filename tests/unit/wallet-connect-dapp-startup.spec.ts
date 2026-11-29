@@ -1,6 +1,7 @@
 import { WalletConnectClient as WalletConnect } from '@extension-base/services/wallet-connect-service/protocol/client';
 import { beforeEach, expect, it, vi } from 'vitest';
 import { WalletConnectDAppService } from '@extension-base/services/wallet-connect-service/dapp';
+import { hasStoredWalletConnectData, SDK_RECORDS, WALLET_CONNECT_RECORD } from '@extension-base/services/wallet-connect-service/protocol/store';
 import type State from '@extension-base/background/handlers/State';
 
 const fixture = vi.hoisted(() => ({ data: {} as Record<string, unknown> }));
@@ -46,6 +47,24 @@ it('does not start the WalletConnect client when a worker starts with nothing st
   await settled();
 
   expect(WalletConnect.init).not.toHaveBeenCalled();
+});
+
+it('checks the same historical records through batch and single-key storage adapters', async () => {
+  const records = new Map<string, unknown>([[SDK_RECORDS[0], []], [SDK_RECORDS[1], { length: 1 }]]);
+  const readKeys: string[] = [];
+  const getItems = vi.fn(async (keys: readonly string[]) => keys.map(key => records.get(key)));
+  const adapter = {
+    async getItem<T>(key: string) { readKeys.push(key); return records.get(key) as T | undefined; },
+    setItem: vi.fn(),
+  };
+  await expect(hasStoredWalletConnectData({ ...adapter, getItems })).resolves.toBe(false);
+  expect(readKeys).toEqual([WALLET_CONNECT_RECORD]);
+  expect(getItems).toHaveBeenCalledExactlyOnceWith(SDK_RECORDS);
+  records.set(SDK_RECORDS[4], [{ id: 'public-history' }]);
+  await expect(hasStoredWalletConnectData({ ...adapter, getItems })).resolves.toBe(true);
+  readKeys.length = 0;
+  await expect(hasStoredWalletConnectData(adapter)).resolves.toBe(true);
+  expect(readKeys).toEqual([WALLET_CONNECT_RECORD, ...SDK_RECORDS]);
 });
 
 it.each([['wc@2:client:0.3//session'], ['wc@2:core:0.3//pairing']])(

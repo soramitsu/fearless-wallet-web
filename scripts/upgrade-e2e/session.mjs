@@ -1,11 +1,14 @@
 // One browser profile through a scenario: the released build writes it, newer builds replace that build in place under
 // the same extension id (as a Web Store update does), and the browser restarts between steps.
 import { mkdirSync, rmSync } from 'node:fs';
+import { once } from 'node:events';
 import { join } from 'node:path';
 import { openResponsivePopup } from './popup-retry.mjs';
 import {
+  cdp,
   collectBrowserDiagnostics,
   coldStartProbe,
+  devtools,
   dumpStorage,
   inServiceWorker,
   installBuild,
@@ -123,7 +126,34 @@ export class Session {
 
   async stop() {
     for (const popup of this.popups.splice(0)) popup.close();
-    await stop(this.chrome);
-    this.chrome = undefined;
+    const chrome = this.chrome;
+    if (!chrome) return;
+    let client;
+    try {
+      if (chrome.exitCode === null && chrome.signalCode === null) {
+        // Ask Chrome to flush the profile normally. It can drop its own DevTools
+        // socket or ignore Browser.close, so retain the owned-process fallback.
+        try {
+          const { webSocketDebuggerUrl } = await (await devtools(this.port, '/json/version')).json();
+          client = cdp(webSocketDebuggerUrl, { timeoutMs: 5000, connectTimeoutMs: 5000 });
+          await client.ready;
+          const exited = once(chrome, 'exit', { signal: AbortSignal.timeout(10000) });
+          void client.send('Browser.close').catch(() => {});
+          await exited;
+        } catch {
+          if (chrome.exitCode === null && chrome.signalCode === null) {
+            console.log('[upgrade] Chrome did not finish its DevTools close; using owned-process shutdown');
+          }
+        }
+      }
+      if (chrome.signalCode || (chrome.exitCode !== null && chrome.exitCode !== 0)) {
+        throw new Error(`Chrome exited during profile close with ${chrome.signalCode ?? chrome.exitCode}`);
+      }
+    } finally {
+      client?.close();
+      // Bound cleanup if Chrome could not close the profile normally.
+      await stop(chrome);
+      this.chrome = undefined;
+    }
   }
 }

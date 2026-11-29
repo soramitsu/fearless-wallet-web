@@ -1,13 +1,14 @@
 // Raw Chrome DevTools Protocol helpers for driving an unpacked extension in Chrome for Testing. No dependencies:
 // Node 22+ has fetch and WebSocket built in.
 import { spawn } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { createServer } from 'node:net';
 import { cpSync, existsSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { TEST_OAUTH_CLIENT_ID } from './config.mjs';
 import { cdp } from './cdp.mjs';
-import { coldProbeSource } from './cold-probe.mjs';
+import { coldProbeSource, observeColdProbe } from './cold-probe.mjs';
 import { stopOwnedProcess } from './process-lifecycle.mjs';
 import { captureBrowserDiagnostics, createBrowserDiagnostics, extensionIdFromManifestKey, extensionInspectorSource, extensionWorkerId, installedDiagnosticSources } from './browser-diagnostics.mjs';
 export { cdp } from './cdp.mjs';
@@ -300,26 +301,25 @@ export async function coldStartProbe({ profileDir, extDir, port, extId, hostRule
     const target = await (await devtools(port, '/json/new?about:blank', { method: 'PUT' })).json();
     const page = cdp(target.webSocketDebuggerUrl, { timeoutMs: 10000 });
     await page.ready;
-    let lastProgress;
     try {
       await page.send('Runtime.enable');
       await page.send('Page.enable');
-      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: coldProbeSource });
+      await page.send('Page.addScriptToEvaluateOnNewDocument', { source: coldProbeSource(randomUUID()) });
       const navigation = await page.send('Page.navigate', { url: `chrome-extension://${extId}/popup.html` });
       if (navigation.result?.errorText) throw new Error(`Cold-start page navigation failed: ${navigation.result.errorText}`);
-      try {
-        return await waitFor(async () => {
-          lastProgress = await page.eval('globalThis.__fwColdStartProbe');
-          return lastProgress?.phase === 'complete' ? lastProgress : undefined;
-        }, 135000, 'the first answers after a cold start');
-      } catch (error) {
-        // Only booleans and public state-machine progress are read; never key records or passwords.
-        error.message += `; probe phase=${lastProgress?.phase ?? 'not installed'}`;
-        throw error;
-      }
+      return await observeColdProbe({
+        page, navigation: navigation.result, waitFor,
+        reconnect: async () => {
+          const original = (await targets(port)).find((entry) => entry.id === target.id);
+          return original && cdp(original.webSocketDebuggerUrl, { timeoutMs: 10000 });
+        },
+      });
     } finally {
       page.close();
     }
+  } catch (error) {
+    await collectBrowserDiagnostics(port, 'cold-start-failure').catch(() => {});
+    throw error;
   } finally {
     await stop(chrome);
   }

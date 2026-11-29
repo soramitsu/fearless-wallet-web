@@ -226,8 +226,6 @@ describe('loading ECDSA accounts that 3.0.x or 2.x stored under their account id
 describe('AccountsStore.all', () => {
   const seed = (profile: typeof profile306) =>
     Object.entries(profile.storage).forEach(([key, value]) => storage.records.set(key, structuredClone(value)));
-  // Waits for every queued wallet write, including the ones whose failure is not reported.
-  const settled = (store: AccountsStore) => store.getAndWait('nothing');
 
   it('hands each ECDSA account to the keyring once and moves the old record into the archive', async () => {
     seed(profile306);
@@ -235,7 +233,6 @@ describe('AccountsStore.all', () => {
     const loaded: string[] = [];
 
     await store.all((key) => loaded.push(key));
-    await settled(store);
 
     for (const { address } of ecdsaWallets) {
       const keys = keysOf(address);
@@ -256,7 +253,6 @@ describe('AccountsStore.all', () => {
     const next = new AccountsStore();
     const reloaded: string[] = [];
     await next.all((key) => reloaded.push(key));
-    await settled(next);
     expect(reloaded.filter((key) => key.startsWith('account:')).sort()).toEqual(loaded.filter((key) => key.startsWith('account:')).sort());
     expect(Object.fromEntries(storage.records)).toEqual(before);
   });
@@ -269,14 +265,12 @@ describe('AccountsStore.all', () => {
     const loaded: string[] = [];
 
     await expect(store.all((key) => loaded.push(key))).resolves.toBeUndefined();
-    await settled(store);
     for (const { address } of ecdsaWallets) expect(loaded).toContain(keysOf(address).current);
     // Nothing was removed: the old records are still where 3.0.x left them.
     expect(Object.fromEntries(storage.records)).toEqual(profile306.storage);
 
     storage.failWrites = false;
     await new AccountsStore().all(() => {});
-    await settled(store);
     for (const { address } of ecdsaWallets) expect(storage.records.has(`fw:${keysOf(address).legacy}`)).toBe(false);
   });
 });

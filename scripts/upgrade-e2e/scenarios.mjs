@@ -542,6 +542,78 @@ const opened305 = (legacy, records, password, passwordHash) => {
   }
 };
 
+// 3.0.5 acknowledges account creation and password rotation before its store
+// has finished writing. Check every fixture key, then read the released
+// wallet's persisted state after a restart for the byte-for-byte upgrade check.
+async function readRotatedLegacyProfile(s, profile) {
+  const nativeKeys = profile.wallets.flatMap(({ address, ethereumAddress }) =>
+    [address, ethereumAddress].filter(Boolean).map((id) => `fw:account:${publicKeyOf(id).toLowerCase()}`)
+  );
+  const read = async () => {
+    const stored = await s.storage();
+    return nativeKeys.every((key) => stored[key]?.encoded) &&
+      profile.ton.every(({ address }) => stored[`fw:ton:${address}`]?.cipherSeed)
+      ? stored
+      : undefined;
+  };
+  await waitFor(read, 30000, '3.0.5 to store every native and TON test key before restart');
+  await s.restart();
+  return waitFor(read, 30000, 'every native and TON test key to survive the 3.0.5 restart');
+}
+
+// 3.0.5 can acknowledge a password change while leaving its imported Staking
+// key under the original master. Establish which state it actually wrote before
+// testing the upgraded wallet's export and previous-password recovery.
+async function checkStakingAfterLegacyRotation(ctx, r, popup, before) {
+  const { address } = staking263().json;
+  const record = before[`fw:account:${publicKeyOf(address).toLowerCase()}`];
+  const signs = (json, password) => {
+    if (!json) return false;
+    const pair = opened305(ctx.legacy, [json], password).pairs?.[0];
+    try {
+      return signsFor(pair, address);
+    } finally {
+      pair?.lock();
+    }
+  };
+  const rotated = signs(record, PASSWORDS.changedIn305);
+  const validLegacyKey = rotated || signs(record, PASSWORDS.master);
+  r.check('A3', 'the Staking key written by 3.0.5 signs with its rotated or original master password', validLegacyKey);
+  if (!validLegacyKey) return;
+
+  const exportKey = () => popup.call('pri(accounts.export.json)', { address, password: PASSWORDS.changedIn305 });
+  const exported = await exportKey();
+  if (rotated) {
+    r.check(
+      'A3',
+      'the rotated Staking key exports and signs with the current password',
+      signs(exported.ok?.json, PASSWORDS.changedIn305)
+    );
+    return;
+  }
+  r.check(
+    'A3',
+    'export of the stale Staking key requests its previous master password',
+    exported.err === 'previous_password_required' && !exported.ok?.json
+  );
+  const status = await accessStatus(popup);
+  r.check(
+    'A3',
+    'Account access lists the stale Staking key for recovery',
+    status.issues.some((issue) => issue.address === address && issue.kind === 'previous_master_password')
+  );
+  const recovered = await popup.call('pri(keyring.recoverAccountWithPassword)', {
+    address,
+    walletEcosystem: 'substrate',
+    password: PASSWORDS.master,
+  });
+  r.check(
+    'A3',
+    'the original 3.0.5 password recovers Staking and its export signs with the rotated password',
+    recovered.ok?.ok === true && signs((await exportKey()).ok?.json, PASSWORDS.changedIn305)
+  );
+}
+
 /**
  * R1 (critique T-8, WK-10): what 4.2.0 writes, a rollback to the clean 3.0.6 (hotfix/3.0.6, never a 3.0.5 build) still
  * opens; and rolling forward again loses nothing. 4.2.0 writes in every way it encrypts a key: legacy TON recovery,
@@ -559,14 +631,14 @@ async function runRollback(ctx, r) {
   const stale = [...profile.ton];
   profile.ton.push(await legacy.addTonWallet({ name: 'TON after the change', phrase: PHRASES.letterAdvice12 }));
   profile.master = PASSWORDS.changedIn305;
-  await sleep(2000);
-  const before = await s.storage();
+  const before = await readRotatedLegacyProfile(s, profile);
 
   // 4.2.0: everything that writes a key.
   await s.replaceWith(ctx.head);
   checkFirstStart(r, before, await s.storage());
   let popup = await s.popup();
   await unlockToWallet(r, popup, { master: profile.master, expectNotice: true });
+  await checkStakingAfterLegacyRotation(ctx, r, popup, before);
   await recoverTonWithPreviousPassword(r, s, popup, { stale, previous: PASSWORDS.master, master: profile.master });
   const head = legacyDriver(popup, '4.2.0');
   profile.wallets.push({
@@ -648,6 +720,16 @@ async function runRollback(ctx, r) {
   await s.replaceWith(ctx.builds['3.0.6']);
   popup = await s.popup();
   legacy = legacyDriver(popup, '3.0.6');
+  await waitFor(
+    async () => (await popup.call('pri(keyring.hasMasterPassword)')).ok === true,
+    30000,
+    'the 3.0.6 keyring to load its stored password verifier'
+  );
+  r.check(
+    'A11',
+    'the verifier stored by the 4.2.0 password change survives the rollback restart',
+    (await s.storage())['fw:keyring']?.passwordHash === written['fw:keyring']?.passwordHash
+  );
   r.check(
     'A11',
     '3.0.6 unlocks with the master password set in 4.2.0',
@@ -881,8 +963,7 @@ export const SCENARIOS = [
       const stale = [...profile.ton];
       profile.ton.push(await legacy.addTonWallet({ name: 'TON after the change', phrase: PHRASES.letterAdvice12 }));
       profile.master = PASSWORDS.changedIn305;
-      await sleep(2000);
-      const before = await s.storage();
+      const before = await readRotatedLegacyProfile(s, profile);
       writeSnapshot(ctx, {
         version: '3.0.5',
         state: 'S4-password-changed-mixed-ton',
@@ -896,6 +977,7 @@ export const SCENARIOS = [
       const popup = await s.popup();
       await checkLandingRoute(r, popup, 'unlock');
       await unlockToWallet(r, popup, { master: profile.master, expectNotice: true });
+      await checkStakingAfterLegacyRotation(ctx, r, popup, before);
       await recoverTonWithPreviousPassword(r, s, popup, { stale, previous: PASSWORDS.master, master: profile.master });
       await checkSigningAndExports(ctx, r, s, popup, profile);
       await changePasswordInHead(r, popup, profile, PASSWORDS.changedInHead);
@@ -1019,7 +1101,8 @@ export const SCENARIOS = [
     builds: ['3.0.5'],
     async run(ctx, r) {
       const s = session(ctx);
-      const legacy = legacyDriver(await s.startFresh(ctx.builds['3.0.5']), '3.0.5');
+      const legacyPopup = await s.startFresh(ctx.builds['3.0.5']);
+      const legacy = legacyDriver(legacyPopup, '3.0.5');
       await legacy.createMasterPassword(PASSWORDS.master);
       const echo = legacyJsonFile(ctx.legacy, {
         phrase: PHRASES.letterAdvice12,
@@ -1038,12 +1121,21 @@ export const SCENARIOS = [
       const wallets = [
         { ...(await legacy.addMnemonicWallet({ name: 'Main', phrase: PHRASES.legalWinner12 })), phraseStored: true },
       ];
-      await sleep(1000);
-      // No current account: a profile whose stored selection was lost (test edit of the 3.0.5 profile, nothing else).
-      await s.inWorker("chrome.storage.local.remove('fwcurrent_account:CurrentAccountInfo').then(() => true)");
-      await sleep(1000);
+      // Creating Main selects it in 3.0.5. Clear the worker's selection and wait for the legacy store to finish
+      // writing it before removing the key to model a profile that lost its selection.
+      if ((await legacy.setCurrentAccount('')) !== true) throw new Error('3.0.5 did not clear the selection');
+      const currentKey = 'fwcurrent_account:CurrentAccountInfo';
+      await waitFor(
+        () => s.inWorker(`chrome.storage.local.get('${currentKey}').then(values => values['${currentKey}'] === null)`),
+        15000,
+        '3.0.5 to persist its cleared account selection'
+      );
+      await legacyPopup.closeTarget();
+      await s.inWorker(`chrome.storage.local.remove('${currentKey}').then(() => true)`);
       const before = await s.storage();
-      r.check('S8', 'the profile has no current account', !before['fwcurrent_account:CurrentAccountInfo']);
+      const missingSelection = !Object.hasOwn(before, currentKey);
+      r.check('S8', 'the profile has no current account', missingSelection);
+      if (!missingSelection) throw new Error('3.0.5 still has a persisted account selection before the upgrade');
       const profile = { master: PASSWORDS.master, wallets, standalone };
       writeSnapshot(ctx, {
         version: '3.0.5',

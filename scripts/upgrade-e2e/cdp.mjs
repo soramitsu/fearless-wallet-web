@@ -70,6 +70,7 @@ export function cdp(url, { WebSocketImpl = WebSocket, timeoutMs = 180000, connec
   return {
     ready,
     send,
+    get closed() { return closed; },
     close: () => {
       fail('DevTools connection closed');
       ws.close();

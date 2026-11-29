@@ -79,7 +79,11 @@ export async function upgradeEcdsa({ version, oldBuild, newBuild, workDir, port,
     report.from = { version: before.manifestVersion, extId: before.extId, wallets: before.wallets };
     check(
       `${version} stored each ECDSA account under its account id`,
-      ecdsa.every(({ address }) => checker.createFromJson(shipped[address]).address === address)
+      ecdsa.every(({ address }) =>
+        checker.createFromJson(shipped[address]).address === address &&
+        !Object.hasOwn(before.storage, `fw:account:${publicKey[address]}`) &&
+        !Object.hasOwn(before.storage, archiveKey(address))
+      )
     );
 
     // 2. The update: same extension id, new code.
@@ -100,6 +104,8 @@ export async function upgradeEcdsa({ version, oldBuild, newBuild, workDir, port,
 
     // 3. At the first start, each ECDSA account is stored once, under its public key, and the record the old build
     // wrote is set aside unchanged.
+    // A raw storage read can reach the service worker before it has finished initializing the keyring.
+    let listed = await accountsOf(popup);
     let storage = await dumpStorage(port);
     for (const { address, name } of ecdsa) {
       const live = records(storage).filter(([, json]) => json.address?.toLowerCase() === publicKey[address]);
@@ -116,7 +122,6 @@ export async function upgradeEcdsa({ version, oldBuild, newBuild, workDir, port,
           JSON.stringify(storage[archiveKey(address)]?.records?.[0]?.record) === JSON.stringify(shipped[address])
       );
     }
-    let listed = await accountsOf(popup);
     check(
       'the wallet lists each ECDSA account once',
       ecdsa.every(({ address }) => listed.filter((account) => account.address === address).length === 1),

@@ -9,7 +9,7 @@ const STDERR_BYTES = 12 * 1024;
 const TARGET_SNAPSHOTS = 12;
 const enumValue = (value, allowed) => allowed.includes(value) ? value : 'other';
 const integer = (value) => Number.isSafeInteger(value) && value >= 0 ? value : undefined;
-const reasonValue = (value) => enumValue(value, ['worker-timeout', 'popup-unanswered', 'scenario-failure']);
+const reasonValue = (value) => enumValue(value, ['worker-timeout', 'popup-unanswered', 'scenario-failure', 'cold-start-failure']);
 
 export function extensionIdFromManifestKey(key) {
   if (typeof key !== 'string' || !/^[A-Za-z0-9+/]+={0,2}$/.test(key.trim()))

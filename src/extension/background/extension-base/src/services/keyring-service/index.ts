@@ -930,7 +930,16 @@ export class KeyringService {
 
     if (!pair) return;
 
-    return keyring.backupAccount(pair, password);
+    try {
+      return keyring.backupAccount(pair, password);
+    } catch (error) {
+      // backupAccount locks the pair before decoding it. A failure after it
+      // opened (for example, encoding the backup) is a separate export error.
+      if (pair.isLocked && this.flagIfPreviousMasterPassword(pair, password)) {
+        throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+      }
+      throw error;
+    }
   }
 
   getPair(addressOrPair: string | KeyringPair) {

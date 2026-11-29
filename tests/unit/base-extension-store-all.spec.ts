@@ -49,6 +49,50 @@ describe('extension store full reads', () => {
     expect(mockChrome.storage.local.get).toHaveBeenCalledExactlyOnceWith(null, expect.any(Function));
   });
 
+  it('keeps a password rotation committed after a native account read when ui-keyring echoes that read', async () => {
+    const key = `account:0x${'12'.repeat(32)}`;
+    const storedKey = `fw:${key}`;
+    let durable = { encoded: 'old ciphertext', encoding: { content: ['pkcs8', 'sr25519'] }, meta: { name: 'Staking' } };
+    answerLater(() => ({ [storedKey]: structuredClone(durable) }));
+    mockChrome.storage.local.set.mockImplementation((items, done) => {
+      durable = structuredClone(items[storedKey]);
+      done();
+    });
+    const store = new AccountsStore();
+    const published = vi.fn();
+    await store.all((readKey, record) => {
+      durable = { ...durable, encoded: 'rotated ciphertext' }; // A separate writer has committed.
+      store.set(readKey, record, published); // ui-keyring's loadAccount → accounts.add
+    });
+    await BaseExtensionStore.flush();
+    expect(durable.encoded).toBe('rotated ciphertext');
+    expect(mockChrome.storage.local.set).not.toHaveBeenCalled();
+    expect(published).toHaveBeenCalledOnce();
+  });
+
+  it('persists loader rekeys, in-place metadata changes, and ordinary writes after loading', async () => {
+    const key = `account:0x${'34'.repeat(32)}`;
+    const other = `account:0x${'56'.repeat(32)}`;
+    const record = { encoded: 'ciphertext', encoding: { content: ['pkcs8', 'ed25519'] }, meta: { name: 'Before' } };
+    answerLater(() => ({ [`fw:${key}`]: structuredClone(record) }));
+    mockChrome.storage.local.set.mockImplementation((_items, done) => done());
+    const store = new AccountsStore();
+    await store.all((readKey, value) => {
+      store.set(other, structuredClone(value));
+      value.meta.name = 'After';
+      store.set(readKey, value);
+    });
+    const after = await store.getAndWait(key);
+    expect(after).toBeDefined();
+    store.set(key, after!);
+    await BaseExtensionStore.flush();
+    expect(mockChrome.storage.local.set.mock.calls.map(([items]) => items)).toEqual([
+      { [`fw:${other}`]: record },
+      { [`fw:${key}`]: { ...record, meta: { name: 'After' } } },
+      { [`fw:${key}`]: record },
+    ]);
+  });
+
   it('rejects a failed read instead of reporting an empty store', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     answerLater(() => undefined, 'IO error: LOCK file in use');

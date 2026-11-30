@@ -34,13 +34,8 @@ export const RELEASE_DEFAULT_ACTIONS: Readonly<Record<MutableAction, boolean>> =
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
-  /**
-   * HASHI, SORA's bridge to Ethereum (ethBridge pallet and contract 0x3134…d5d3), runs in the wallet: the SORA
-   * transfer, the claim on Ethereum and Ethereum deposits. Its claim and deposit calls are rebuilt byte for byte from
-   * transfers that succeeded on mainnet (tests/unit/hashi-bridge-protocol.spec.ts), each claim is run by the node before
-   * it is signed, and an unfinished transfer is followed until it can be claimed again.
-   */
-  hashiBridge: true,
+  /** Off until a funded round trip signed by this wallet is recorded, as for every fund-moving capability here. */
+  hashiBridge: false,
 });
 
 const MUTABLE_ACTIONS = Object.keys(RELEASE_DEFAULT_ACTIONS) as MutableAction[];

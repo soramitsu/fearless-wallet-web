@@ -199,15 +199,14 @@ describe('cross-chain entry without dead ends', () => {
 
   describe('HASHI bridge', () => {
     it('opens SORA ↔ Ethereum in the HASHI screen while the policy allows it', async () => {
+      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: true } };
       const wrapper = mountRoot();
 
       await wrapper.get('[data-testid="crossChainOpenHashi"]').trigger('click');
       expect(mocks.push).toHaveBeenCalledWith({ name: 'HashiBridge', query: {} });
     });
 
-    it('hides the HASHI entry when a remote veto switches it off', () => {
-      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: false } };
-
+    it('hides the HASHI entry under the release policy', () => {
       expect(mountRoot().find('[data-testid="crossChainHashiEntry"]').exists()).toBe(false);
     });
   });
@@ -349,7 +348,6 @@ describe('cross-chain entry without dead ends', () => {
     });
 
     it('explains the pause before an asset is chosen, without a send shortcut', () => {
-      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: false } };
       const wrapper = mountRoot();
 
       expect(wrapper.find('[data-testid="crossChainPaused"]').exists()).toBe(true);
@@ -357,6 +355,7 @@ describe('cross-chain entry without dead ends', () => {
     });
 
     it('offers HASHI instead of a blanket pause before an asset is chosen', () => {
+      mocks.extensionStore.features = { actions: { ...RELEASE_DEFAULT_ACTIONS, hashiBridge: true } };
       const wrapper = mountRoot();
 
       expect(wrapper.find('[data-testid="crossChainPaused"]').exists()).toBe(false);

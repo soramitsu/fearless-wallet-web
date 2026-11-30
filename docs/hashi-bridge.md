@@ -65,8 +65,19 @@ at any time; claiming twice is impossible because the contract marks the request
 
 ## Policy
 
-`hashiBridge` is a release capability (`action-capability-service`) and is on. Remote configuration can veto it
-(`"actions": { "hashiBridge": false }`), which hides the entry and refuses every quote and signature.
+`hashiBridge` is a release capability (`action-capability-service`) and is **off**. The release policy turns a
+fund-moving capability on only with funded route evidence, and none exists. Remote configuration can only veto it.
+
+## Open before it can be turned on
+
+- No wallet-reset guard (`captureWalletResetGuard`): every other send path checks one before signing.
+- A deposit one node does not know, after its nonce was used, returns to `ready-to-deposit`. A lagging node can say
+  that of a mined deposit, so sending again could deposit twice.
+- `hashi_sora_not_included` is decided from one node's unfinalized blocks without checking the account nonce, so a
+  retry could send twice. Inclusion is recorded before finality, and a retracted request waits forever.
+- `hashiTransfers` is cached in memory and not handled by a wallet reset.
+- VAL: no claim under signature version V3 and no VAL deposit was checked.
+- A full round trip signed by this wallet with real funds.
 
 ## Verification
 

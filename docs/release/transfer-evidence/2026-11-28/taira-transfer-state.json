@@ -1,0 +1,49 @@
+{
+  "utc": "2026-11-28T19:34:53.140052+00:00",
+  "canonicalRoot": "https://taira.sora.org",
+  "status": {
+    "hash": "99cd63e916e4b34b48c62d8605e560bca62bdbd61352e191f8ec0c684f906b97",
+    "resolved_from": "state",
+    "scope": "global",
+    "status": {
+      "block_height": 16922,
+      "kind": "Applied"
+    }
+  },
+  "block": {
+    "created_at": "2026-11-28T19:34:32.856Z",
+    "hash": "hash:77BEA2FC9DA7BC629ED9452ECE87160B67EF98867DF3F9F03744E10F5CEB54EF#F982",
+    "height": 16922,
+    "prev_block_hash": "hash:BA4603AE8B6234DA4DA58A8CBDF007F46BE153903F8F1DD8181A79764AA206BB#D6BD",
+    "transactions_hash": "hash:69E65DA388C0C7BE101CFB30365E702E08E3885D471BFFDBE9493F00762EAC4D#8A07",
+    "transactions_rejected": 0,
+    "transactions_total": 1
+  },
+  "source": "testuﾛ1NeBﾅﾌ74JRｶｱﾚNｿnDeﾄﾚHﾍxh8ｽﾔﾖzﾅﾒWｽｹ8ﾘﾅ8ｶｴD81RE5",
+  "recipient": "testuﾛ1Pmyｸヱ6bJﾅHwﾅｱﾎUS8wﾌﾔ2MQﾊhﾎ8mﾀﾛｺﾙﾒﾏbnｹAﾑR8WLJ3",
+  "assets": {
+    "source": [
+      {
+        "account_id": "testuﾛ1NeBﾅﾌ74JRｶｱﾚNｿnDeﾄﾚHﾍxh8ｽﾔﾖzﾅﾒWｽｹ8ﾘﾅ8ｶｴD81RE5",
+        "asset": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        "asset_alias": "xor#universal",
+        "asset_name": "XOR",
+        "quantity": "24999.49",
+        "scope": "global"
+      }
+    ],
+    "recipient": [
+      {
+        "account_id": "testuﾛ1Pmyｸヱ6bJﾅHwﾅｱﾎUS8wﾌﾔ2MQﾊhﾎ8mﾀﾛｺﾙﾒﾏbnｹAﾑR8WLJ3",
+        "asset": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+        "asset_alias": "xor#universal",
+        "asset_name": "XOR",
+        "quantity": "0.5",
+        "scope": "global"
+      }
+    ]
+  },
+  "chainHeight": 16922,
+  "queueSize": 0,
+  "queueSaturated": false
+}

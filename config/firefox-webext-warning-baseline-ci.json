@@ -11,12 +11,12 @@
     "chunks/background-vendor/assert-CYQ49uO2.js": 8,
     "chunks/background-vendor/bcryptjs-R9iWXEb1.js": 9,
     "chunks/background-vendor/core-js-pure-CPQEBsNf.js": 1,
-    "chunks/background-vendor/subwallet-keyring-B3uXDu8a.js": 1,
-    "chunks/dist2.js": 15,
+    "chunks/background-vendor/subwallet-keyring-D0M50ZfT.js": 1,
+    "chunks/dist.js": 15,
     "chunks/mountApp.js": 1,
     "chunks/nfts.js": 1
   },
-  "warningSetSha256": "c873f6a6e76b5cdadb9f69635dce04ccb4b4c600e488010dfb3c1c3382c38e5d",
+  "warningSetSha256": "2a294ba25a4eb225877e1302e67c924d8cf105a89e0b6f9560291801713753e8",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
@@ -31,20 +31,20 @@
       "sha256": "9a03815812d43f280c6678a7c27a6f65dc90e598b389e04ffc0d520eb16934bf"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-B3uXDu8a.js",
-      "sha256": "9f1da6af6eff31e0f059c799f008d9ab0792de8d22b1eddbc99babfd9b9d558e"
+      "file": "chunks/background-vendor/subwallet-keyring-D0M50ZfT.js",
+      "sha256": "e844330186158307a813fe2ab7f98582b8246a7315a9b0eada3d7183eacd1e03"
     },
     {
-      "file": "chunks/dist2.js",
-      "sha256": "98c7a127a009a68e2554afd0d157d6ea8e3d8408d77f35198fddfc7c087b6a8a"
+      "file": "chunks/dist.js",
+      "sha256": "6723095b7da26dd62d09c11100a0106f24c87f74450b53f3bda1980cb19f479d"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "83f2a408df5de7098ce19720271466e42018b885df3d9fc1e211885004e52518"
+      "sha256": "3b77ca4831497d0a9be998c9f8ae0e6ffa2d1973f9f1bfcd9b569cffe0f6a9e5"
     },
     {
       "file": "chunks/nfts.js",
-      "sha256": "2f3f98b99b188727554f4f4ece3eee98b4fd2b2a45123d55c79b2451973d7a03"
+      "sha256": "31bf94b682c32a97e899ba136944a4d20df5a5b3bb814e1c482a6134f127e0e7"
     }
   ]
 }

@@ -6,6 +6,20 @@ const require = createRequire(import.meta.url);
 const makeManifest = require('../../src/extension/makeManifest.cjs') as (browser: string) => Record<string, unknown>;
 
 describe('extension manifest generation', () => {
+  beforeEach(() => vi.stubEnv('FIREFOX_LISTING', undefined));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('builds for the original Firefox listing when selected', () => {
+    vi.stubEnv('FIREFOX_LISTING', 'fearless-wallet');
+    expect(makeManifest('firefox')).toHaveProperty('browser_specific_settings.gecko.id', '{6a9332b9-e864-4d0a-a591-140fe75a29ba}');
+  });
+
+  it('rejects an unknown Firefox listing', () => {
+    vi.stubEnv('FIREFOX_LISTING', 'unknown');
+    expect(() => makeManifest('firefox')).toThrow('Unknown FIREFOX_LISTING');
+    expect(makeManifest('chrome')).not.toHaveProperty('browser_specific_settings');
+  });
+
   const originalPublicKey = nodeProcess.env.EXTENSION_PUBLIC_KEY;
   const originalOauthClientId = nodeProcess.env.OAUTH_CLIENT_ID;
 
@@ -60,7 +74,7 @@ describe('extension manifest generation', () => {
     expect(manifest.permissions).not.toContain('*://www.googleapis.com/*');
     expect(manifest.browser_specific_settings).toEqual({
       gecko: {
-        id: '{6a9332b9-e864-4d0a-a591-140fe75a29ba}',
+        id: '{23b9f52e-e9d7-4180-9126-fc9063e57c1a}',
         strict_min_version: '142.0',
         data_collection_permissions: {
           required: ['authenticationInfo', 'financialAndPaymentInfo', 'websiteActivity'],

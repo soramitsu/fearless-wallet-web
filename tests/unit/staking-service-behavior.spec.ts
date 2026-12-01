@@ -91,6 +91,52 @@ describe('validator and reward data', () => {
     ]);
     expect(await service.getValidatorsStatuses('alice', 'sora', ['active','waiting','inactive','crowded'])).toEqual({ validatorsActive: ['active'], validatorsWaiting: ['waiting'], validatorsInactive: ['inactive'], validatorsOversubscribed: ['crowded'] });
   });
+  it('skips era, nomination and exposure reads for a wallet with no nominations', async () => {
+    expect(await service.getValidatorsStatuses('alice', 'sora', [])).toEqual({
+      validatorsActive: [], validatorsInactive: [], validatorsWaiting: [], validatorsOversubscribed: [],
+    });
+    expect(boundary.staking.getCurrentEra).not.toHaveBeenCalled();
+    expect(boundary.staking.getNominations).not.toHaveBeenCalled();
+    expect(boundary.staking.getElectedValidators).not.toHaveBeenCalled();
+  });
+
+  it('matches a stable exact-integer sort at every reward cutoff', async () => {
+    const unit = 2n ** 100n;
+    const members = ['first', 'alice', 'later', 'alice', 'last'];
+    for (const stakes of [
+      [unit, unit, unit + 1n, unit, 0n],
+      [unit + 1n, unit, unit + 1n, unit + 2n, unit + 2n],
+      [0n, 0n, 0n, 0n, 0n],
+    ]) {
+      const others = members.map((who, i) => ({ who, value: String(stakes[i]) }));
+      const ranked = others.toSorted((a, b) => {
+        const difference = BigInt(b.value) - BigInt(a.value);
+        return difference < 0n ? -1 : difference > 0n ? 1 : 0;
+      });
+      boundary.staking.getElectedValidators.mockResolvedValue([{ address: 'val', total: '1', others }]);
+      for (let limit = 0; limit <= others.length; limit++) {
+        boundary.staking.getMaxNominatorRewardedPerValidator.mockReturnValue(limit);
+        const statuses = await service.getValidatorsStatuses('alice', 'sora', ['val']);
+        const paid = limit === 0 || ranked.findIndex(({ who }) => who === 'alice') < limit;
+        expect(statuses.validatorsActive).toEqual(paid ? ['val'] : []);
+        expect(statuses.validatorsOversubscribed).toEqual(paid ? [] : ['val']);
+      }
+    }
+  });
+
+  it('preserves election and nomination order and compares encoded accounts case-sensitively', async () => {
+    const others = [{ who: 'other', value: '2' }, { who: 'alice', value: '1' }];
+    boundary.staking.getMaxNominatorRewardedPerValidator.mockReturnValue(1);
+    boundary.staking.getElectedValidators.mockResolvedValue([
+      { address: 'A', total: '3', others },
+      { address: 'B', total: '3', others },
+      { address: 'C', total: '1', others: [{ who: 'Alice', value: '1' }] },
+    ]);
+    expect(await service.getValidatorsStatuses('alice', 'sora', ['C', 'B', 'a', 'A'])).toEqual({
+      validatorsOversubscribed: ['A', 'B'], validatorsInactive: ['C', 'a'], validatorsActive: [], validatorsWaiting: [],
+    });
+  });
+
   it('never calls a nominee absent from the elected set active', async () => {
     expect(await service.getValidatorsStatuses('alice', 'sora', ['unelected'])).toMatchObject({ validatorsActive: [], validatorsInactive: ['unelected'] });
     boundary.staking.getNominations.mockResolvedValue({ submittedIn: 12 });
@@ -101,6 +147,11 @@ describe('validator and reward data', () => {
     expect(await service.getMinNominatorBond([{ isOversubscribed: true, nominators: [] }] as never, 'sora')).toBe(1);
     expect(await service.getMinNominatorBond([{ isOversubscribed: false, nominators: [] }] as never, 'sora')).toBe(1);
     expect(await service.getMinNominatorBond([{ isOversubscribed: true, nominators: [{ value: '1000' }] }, { isOversubscribed: true, nominators: [{ value: '2000' }] }] as never, 'sora')).toBe(1.001);
+  });
+  it('adds one base unit before converting the minimum bond to display precision', async () => {
+    const cutoff = 9007199254740993n;
+    const info = [{ isOversubscribed: true, nominators: [{ value: cutoff.toString() }] }];
+    expect(await service.getMinNominatorBond(info as never, 'sora')).toBe(9007199254740.994);
   });
   it('resolves stash, controller and payee names and emits exact validator statuses', async () => {
     boundary.staking.getStashByController.mockResolvedValue('alice');

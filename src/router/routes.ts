@@ -15,7 +15,6 @@ import Welcome from '@/screens/welcome/Welcome.vue';
 import Main from '@/screens/main/Main.vue';
 import Asset from '@/screens/wallet&asset/asset/Asset.vue';
 import Wallet from '@/screens/wallet&asset/wallet/Wallet.vue';
-import AccountsLayout from '@/screens/accounts/AccountsLayout.vue';
 import DAppsAuths from '@/screens/extension-ui/DAppsAuths.vue';
 import Currencies from '@/screens/wallet&asset/wallet/Currencies.vue';
 
@@ -28,6 +27,9 @@ const NftCollection = () => import('@/screens/wallet&asset/nft/NftCollection.vue
 const NftCollectionList = () => import('@/screens/wallet&asset/nft/NftCollectionList.vue');
 const NftSendForm = () => import('@/screens/wallet&asset/nft/NftSendForm.vue');
 
+// Loaded with the settings it shows: its export form brings the TON and BIP-39 mnemonic libraries (src/util/tonKeyring.ts,
+// with every BIP-39 wordlist), which no other screen of a popup start needs.
+const AccountsLayout = () => import('@/screens/accounts/AccountsLayout.vue');
 const AccountSetting = () => import('@/screens/accounts/AccountSetting.vue');
 const ChainAccounts = () => import('@/screens/accounts/Accounts.vue');
 const Export = () => import('@/screens/accounts/Export.vue');

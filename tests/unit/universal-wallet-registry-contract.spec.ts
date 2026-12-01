@@ -85,7 +85,7 @@ describe('Universal Wallet registry contract', () => {
         expect.objectContaining({
           kind: 'rpc',
           readOnly: false,
-          url: 'https://api.mainnet-beta.solana.com',
+          url: 'https://solana-rpc.publicnode.com',
         }),
       ])
     );

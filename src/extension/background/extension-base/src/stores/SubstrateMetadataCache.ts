@@ -1,3 +1,4 @@
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { HexString } from '@polkadot/util/types';
 
 /**
@@ -11,13 +12,15 @@ import type { HexString } from '@polkadot/util/types';
 export const SUBSTRATE_METADATA_DATABASE_NAME = 'fw-substrate-metadata';
 export const SUBSTRATE_METADATA_STORE_NAME = 'runtime-metadata';
 const SUBSTRATE_METADATA_DATABASE_VERSION = 1;
-const RECORD_FORMAT = 1;
+const RECORD_FORMAT = 2;
+const encoder = new TextEncoder();
+const HEX_CHUNK_BYTES = 32 * 1024;
 
 // "meta" followed by the version byte. The wallet's @polkadot/api reads metadata versions 14 to 16.
 const METADATA_MAGIC = '0x6d657461';
 const METADATA_VERSIONS = new Set([14, 15, 16]);
-const MIN_METADATA_HEX_LENGTH = 2 + 2 * 1024;
-const MAX_METADATA_HEX_LENGTH = 2 + 2 * 16 * 1024 * 1024;
+const MIN_METADATA_BYTES = 1024;
+const MAX_METADATA_BYTES = 16 * 1024 * 1024;
 const GENESIS_HASH = /^0x[0-9a-f]{64}$/;
 const HEX_DIGITS = /^0x[0-9a-f]+$/;
 const SHA256_HEX = /^[0-9a-f]{64}$/;
@@ -32,8 +35,9 @@ export interface SubstrateMetadataRecord {
   format: typeof RECORD_FORMAT;
   genesisHash: string;
   specVersion: number;
-  hex: HexString;
-  /** SHA-256 of `${key}:${hex}`: a record changed or cut short on disk is never decoded. */
+  /** UTF-8 `fw-meta/2:${genesisHash}-${specVersion}:` followed by raw SCALE metadata. */
+  frame: ArrayBuffer;
+  /** SHA-256 of the entire frame. */
   digest: string;
   savedAt: number;
 }
@@ -53,38 +57,87 @@ export function substrateMetadataKey(genesisHash: string, specVersion: number | 
 
 /** The chain's genesis hash in the form the records are keyed by, or undefined for anything else. */
 export function normalizeGenesisHash(value: unknown): string | undefined {
-  if (typeof value !== 'string') return undefined;
+  if (typeof value !== 'string' || (value.length !== 64 && value.length !== 66)) return undefined;
   const hash = (value.startsWith('0x') ? value : `0x${value}`).toLowerCase();
 
   return GENESIS_HASH.test(hash) ? hash : undefined;
 }
 
+/** Bound both the codec's output allocation and the bytes accepted from storage. */
+export function isUsableMetadataLength(bytes: number): boolean {
+  return Number.isSafeInteger(bytes) && bytes >= MIN_METADATA_BYTES && bytes <= MAX_METADATA_BYTES;
+}
+
 /** Metadata the wallet can decode: hex of a supported version, within sane size limits. */
 export function isUsableMetadataHex(hex: unknown): hex is HexString {
-  if (typeof hex !== 'string' || hex.length < MIN_METADATA_HEX_LENGTH || hex.length > MAX_METADATA_HEX_LENGTH) return false;
-  if (hex.length % 2 !== 0 || !hex.startsWith(METADATA_MAGIC) || !HEX_DIGITS.test(hex)) return false;
+  if (typeof hex !== 'string' || !isUsableMetadataLength((hex.length - 2) / 2)) return false;
+  if (!hex.startsWith(METADATA_MAGIC)) return false;
 
-  return METADATA_VERSIONS.has(Number.parseInt(hex.slice(METADATA_MAGIC.length, METADATA_MAGIC.length + 2), 16));
+  return METADATA_VERSIONS.has(Number.parseInt(hex.slice(METADATA_MAGIC.length, METADATA_MAGIC.length + 2), 16)) && HEX_DIGITS.test(hex);
 }
 
 function isSpecVersion(value: unknown): value is number {
   return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
-async function metadataDigest(key: string, hex: string): Promise<string> {
-  const digest = await globalThis.crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${key}:${hex}`));
-
-  return Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('');
+function isUsableMetadataBytes(bytes: Uint8Array): boolean {
+  return isUsableMetadataLength(bytes.byteLength) &&
+    bytes[0] === 0x6d && bytes[1] === 0x65 && bytes[2] === 0x74 && bytes[3] === 0x61 && METADATA_VERSIONS.has(bytes[4]);
 }
 
-function recordOf(value: unknown, genesisHash: string): SubstrateMetadataRecord | undefined {
-  if (!value || typeof value !== 'object') return undefined;
-  const record = value as SubstrateMetadataRecord;
+function framePrefix(key: string): Uint8Array<ArrayBuffer> {
+  return encoder.encode(`fw-meta/2:${key}:`);
+}
 
-  return record.format === RECORD_FORMAT && record.genesisHash === genesisHash && isSpecVersion(record.specVersion) &&
-    typeof record.digest === 'string' && SHA256_HEX.test(record.digest) && isUsableMetadataHex(record.hex)
-    ? record
-    : undefined;
+function metadataHex(bytes: Uint8Array): HexString {
+  if (typeof bytes.toHex === 'function') return `0x${bytes.toHex()}`;
+
+  // Each table entry is the two ASCII digits for one byte in the machine's native byte order.
+  const alphabet = '0123456789abcdef';
+  const digits = new Uint8Array(512);
+  for (let byte = 0; byte < 256; byte++) {
+    digits[2 * byte] = alphabet.charCodeAt(byte >>> 4);
+    digits[2 * byte + 1] = alphabet.charCodeAt(byte & 15);
+  }
+  const pairs = new Uint16Array(digits.buffer);
+  const scratch = new Uint16Array(Math.min(HEX_CHUNK_BYTES, bytes.length));
+  const ascii = new Uint8Array(scratch.buffer);
+  const decoder = new TextDecoder();
+  let hex = '';
+  for (let offset = 0; offset < bytes.length; offset += scratch.length) {
+    const length = Math.min(scratch.length, bytes.length - offset);
+    for (let i = 0; i < length; i++) scratch[i] = pairs[bytes[offset + i]];
+    hex += decoder.decode(ascii.subarray(0, 2 * length));
+  }
+  return `0x${hex}`;
+}
+
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<string> {
+  return bytesToHex(new Uint8Array(await globalThis.crypto.subtle.digest('SHA-256', bytes)));
+}
+
+async function readRecord(value: unknown, hash: string): Promise<CachedMetadata | undefined> {
+  if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
+
+  if (record.genesisHash !== hash || !isSpecVersion(record.specVersion) ||
+      typeof record.digest !== 'string' || record.digest.length !== 64 || !SHA256_HEX.test(record.digest)) return undefined;
+  const key = substrateMetadataKey(hash, record.specVersion);
+
+  if (record.format === 1 && isUsableMetadataHex(record.hex)) {
+    // Existing installations keep their verified cache hit until the chain's next runtime is saved.
+    if (await sha256(encoder.encode(`${key}:${record.hex}`)) === record.digest) return { key, hex: record.hex };
+  }
+  if (record.format !== RECORD_FORMAT || !(record.frame instanceof ArrayBuffer)) return undefined;
+  const prefix = framePrefix(key);
+  if (!isUsableMetadataLength(record.frame.byteLength - prefix.length)) return undefined;
+  const frame = new Uint8Array(record.frame);
+  const payload = frame.subarray(prefix.length);
+
+  if (!prefix.every((byte, i) => frame[i] === byte) || !isUsableMetadataBytes(payload)) return undefined;
+  if (await sha256(frame) !== record.digest) return undefined;
+
+  return { key, hex: metadataHex(payload) };
 }
 
 export class SubstrateMetadataCache {
@@ -112,10 +165,9 @@ export class SubstrateMetadataCache {
       const value = await this.storage!.get(hash);
 
       if (value === undefined) return undefined;
-      const record = recordOf(value, hash);
-      const key = record && substrateMetadataKey(hash, record.specVersion);
+      const cached = await readRecord(value, hash);
 
-      if (record && key && await metadataDigest(key, record.hex) === record.digest) return { key, hex: record.hex };
+      if (cached) return cached;
       console.warn('[Metadata] Saved runtime metadata is unusable and was removed', hash);
       await this.remove(hash);
     } catch (error) {
@@ -126,16 +178,29 @@ export class SubstrateMetadataCache {
   }
 
   /** Saves the chain's runtime, replacing the one saved before. Returns whether it was saved. */
-  async write(genesisHash: string, specVersion: number, hex: string): Promise<boolean> {
+  async write(genesisHash: string, specVersion: number, metadata: string | Uint8Array): Promise<boolean> {
     const hash = normalizeGenesisHash(genesisHash);
 
-    if (!hash || !this.enabled || !isSpecVersion(specVersion) || !isUsableMetadataHex(hex)) return false;
+    if (!hash || !this.enabled || !isSpecVersion(specVersion)) return false;
 
     try {
-      const key = substrateMetadataKey(hash, specVersion);
-      const digest = await metadataDigest(key, hex);
+      let bytes: Uint8Array;
+      if (typeof metadata === 'string') {
+        if (!isUsableMetadataHex(metadata)) return false;
+        bytes = hexToBytes(metadata.slice(2));
+      } else {
+        if (!(metadata instanceof Uint8Array) || !isUsableMetadataBytes(metadata)) return false;
+        bytes = metadata;
+      }
 
-      await this.storage!.put(hash, { format: RECORD_FORMAT, genesisHash: hash, specVersion, hex, digest, savedAt: Date.now() });
+      // Snapshot exactly the supplied view before the first await. The digest and the stored bytes must agree.
+      const prefix = framePrefix(substrateMetadataKey(hash, specVersion));
+      const frame = new Uint8Array(prefix.length + bytes.byteLength);
+      frame.set(prefix);
+      frame.set(bytes, prefix.length);
+      const digest = await sha256(frame);
+
+      await this.storage!.put(hash, { format: RECORD_FORMAT, genesisHash: hash, specVersion, frame: frame.buffer, digest, savedAt: Date.now() });
 
       return true;
     } catch (error) {

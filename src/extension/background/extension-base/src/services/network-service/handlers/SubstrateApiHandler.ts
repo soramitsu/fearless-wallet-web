@@ -3,6 +3,7 @@ import { DOTSAMA_AUTO_CONNECT_MS } from '@extension-base/const/intervals';
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import { WsProvider } from '@polkadot/rpc-provider';
 import {
+  isUsableMetadataLength,
   normalizeGenesisHash,
   substrateMetadataCache,
   substrateMetadataKey,
@@ -92,6 +93,20 @@ export class SubstrateApiHandler {
       await api?.disconnect();
       await provider?.disconnect();
     }));
+  }
+
+  /** Invalidate queued reconnects and connection callbacks before removing an obsolete network. */
+  retireApi(name: string) {
+    const key = name.toLowerCase();
+    const entry = this.api[key];
+    this.connectionRevision[key] = (this.connectionRevision[key] ?? 0) + 1;
+    delete this.reconnectAttempts[key];
+    delete this.api[key];
+    if (!entry) return;
+    if (isSora(key) && entry.api && entry.api === SoraApiHandler.getApiInstance()) SoraApiHandler.disconnect();
+    void entry.api?.disconnect().catch(console.warn);
+    void entry.provider?.disconnect().catch(console.warn);
+    this.state.subscriptionService.cancelNetworkSubscription(name);
   }
 
   refreshDotSamaApi(key: string) {
@@ -225,7 +240,10 @@ export class SubstrateApiHandler {
         const specVersion = api.runtimeVersion.specVersion.toNumber();
 
         if (genesisHash !== runtime.genesisHash || substrateMetadataKey(genesisHash, specVersion) === runtime.supplied) return;
-        void this.metadataCache.write(genesisHash, specVersion, api.runtimeMetadata.toHex());
+        const metadata = api.runtimeMetadata;
+        // The SCALE decoder records the bytes it consumed. Only metadata built from fields needs a size traversal.
+        const length = metadata.initialU8aLength || metadata.encodedLength;
+        if (isUsableMetadataLength(length)) void this.metadataCache.write(genesisHash, specVersion, metadata.toU8a());
       } catch (error) {
         console.warn('[Metadata] Runtime metadata could not be saved', runtime.genesisHash, error);
       }

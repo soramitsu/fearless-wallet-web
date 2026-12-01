@@ -1,0 +1,43 @@
+{
+  "timeUtc": "2026-11-28T21:54:52.246644+00:00",
+  "confirmed": true,
+  "status": {
+    "confirmed": true,
+    "block_height": 163850,
+    "block_hash": "0000000091e720c8800108ea629209c14eef7e0ca2e5b504e4c3efb7285cbdc6",
+    "block_time": 1795903135
+  },
+  "txid": "52ebdbc2d85f9753ef3fea38741c6abbda4d7fc67fe7a3d3316f753fa5d7e653",
+  "outpoint": "236fda3090e00d399c103663ffe6dc40acde226918dc69d21c711ca35ea9a4b7:0",
+  "feeSat": 141,
+  "outputs": [
+    [
+      "tb1qkfnggz5qrznrnrh5yhwyzc5wmp8jjkzcxeh5l5",
+      1000
+    ],
+    [
+      "tb1qggeaw6s54fra2jq406w7ewcr2swx84avhlaxff",
+      422346
+    ]
+  ],
+  "blockTimeUtc": "2026-11-28T21:58:55+00:00",
+  "tipHeightAtCheck": 163855,
+  "confirmationsAtCheck": 6,
+  "networkGenesisHash": "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043",
+  "verifiedWith": [
+    "https://mempool.space/testnet4/api",
+    "https://blockstream.info/testnet4/api"
+  ],
+  "inclusionProof": {
+    "headerHex": "00000020461bbb645fda939594a515ec8dcf1a672bdd351be16c544e5907984200000000ce096fcbdc585610ab546df83a4e0776b8b34581e9f58b9700a8be41605b8f529f4e0b6bffff001d9a606d00",
+    "merkleRoot": "528f5b6041bea800978bf5e98145b3b876074e3af86d54ab105658dccb6f09ce",
+    "blockTransactionCount": 10,
+    "position": 9,
+    "branch": [
+      "236fda3090e00d399c103663ffe6dc40acde226918dc69d21c711ca35ea9a4b7",
+      "c7fcd7b27a7d3337b30dd5c157dca858822ef4466f8961cc0182160d949b7b61",
+      "a3e5b8e58e4451288d39051c4a5d36cd6c388400a57a3966dde7cd30fd708725",
+      "8ba61109bd07d787736a8d794f1208f69f071fdcb9ed57c32f389cae3eb532eb"
+    ]
+  }
+}

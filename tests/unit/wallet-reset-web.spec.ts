@@ -31,6 +31,7 @@ import Extension from '@extension-base/background/handlers/Extension';
 import WalletConnectRetiredSessions from '@extension-base/stores/WalletConnectRetiredSessions';
 import { enrollLegacyAccountNetworks } from '@extension-base/services/keyring-service/LegacyNetworkEnrollment';
 import { WEB_PASSWORD_RECORD_KEY, WEB_RESET_PASSWORD_KEY } from '@extension-base/stores/WebPasswordRecord';
+import { bulkReads, stubStringKeyRange } from '../helpers/string-key-range';
 import historical from '../fixtures/upgrade/s1-2.6.3-per-account-passwords.json';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import type WalletRecoveryRecords from '@extension-base/stores/WalletRecoveryRecords';
@@ -53,9 +54,9 @@ function track<T>(promise: Promise<T>) {
 
 // Controllable IndexedDB transaction model: writes become visible together only
 // at oncomplete, and an abort discards all staged puts/deletes. Real BaseWebStore
-// cursor enumeration and commit publication run unchanged over this adapter.
+// enumeration and commit publication run unchanged over this adapter.
 function database(): IDBDatabase {
-  return { transaction: () => {
+  return { transaction: (_name: string, mode: IDBTransactionMode) => {
     const entries: Record<string, unknown> = {};
     const removed = new Set<string>();
     let aborted = false;
@@ -64,6 +65,7 @@ function database(): IDBDatabase {
       onabort: undefined as (() => void) | undefined, onerror: undefined as (() => void) | undefined,
       abort: () => { aborted = true; transaction.onabort?.(); },
       objectStore: () => ({
+        ...bulkReads(fixture.data),
         get: (key: string) => {
           const request = { result: structuredClone(fixture.data[key]), onsuccess: undefined as (() => void) | undefined };
           queueMicrotask(() => request.onsuccess?.());
@@ -71,8 +73,8 @@ function database(): IDBDatabase {
         },
         put: (value: unknown, key: string) => { entries[key] = structuredClone(value); },
         delete: (key: string) => { removed.add(key); },
-        openCursor: () => {
-          const items = Object.entries(structuredClone(fixture.data));
+        openCursor: (range?: IDBKeyRange) => {
+          const items = Object.entries(structuredClone(fixture.data)).filter(([key]) => !range || range.includes(key));
           const request = { result: null as unknown, onsuccess: undefined as ((event: unknown) => void) | undefined };
           const next = () => queueMicrotask(() => {
             const item = items.shift();
@@ -84,6 +86,11 @@ function database(): IDBDatabase {
         },
       }),
     };
+    // Read requests drain as microtasks. Only write commits are held for failure injection.
+    if (mode === 'readonly') {
+      setTimeout(() => { if (!aborted) transaction.oncomplete?.(); }, 0);
+      return transaction;
+    }
     const accountRemoval = () => [...removed].some((key) => key.startsWith('fw:account:'));
     fixture.commits.push({ accountRemoval, finish: () => {
       if (aborted) return;
@@ -120,6 +127,7 @@ async function native() {
 }
 
 beforeEach(async () => {
+  stubStringKeyRange();
   await cryptoWaitReady();
   fixture.data = {};
   fixture.password = null;
@@ -165,6 +173,7 @@ afterEach(async () => {
   await BaseWebStore.flush().catch(() => undefined);
   await KeyringStoreWeb.flush().catch(() => undefined);
   vi.restoreAllMocks();
+  vi.unstubAllGlobals();
 });
 
 describe('web reset with one IndexedDB password/account commit', { timeout: 60_000 }, () => {

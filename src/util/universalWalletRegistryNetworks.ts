@@ -59,20 +59,19 @@ function mergeUniversalWalletRegistryNetworks(
     const existingKey = findExistingNetworkKey(networkMap, registryNetwork);
     const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name];
 
-    if (!existingKey) {
-      networkMap[registryNetwork.name] = {
-        ...registryNetwork,
-        currentProvider: storedNetwork?.currentProvider || registryNetwork.currentProvider,
-        customNodes: storedNetwork?.customNodes ?? registryNetwork.customNodes,
-        customProviders: storedNetwork?.customProviders ?? registryNetwork.customProviders,
-        isManual: storedNetwork?.isManual,
-        favorite: storedNetwork?.favorite ?? registryNetwork.favorite,
-      };
+    const key = existingKey ?? registryNetwork.name;
+    const merged = existingKey
+      ? mergeRegistryNetworkDefaults(networkMap[key], registryNetwork, storedNetwork)
+      : {
+          ...registryNetwork,
+          currentProvider: storedNetwork?.currentProvider || registryNetwork.currentProvider,
+          customNodes: storedNetwork?.customNodes ?? registryNetwork.customNodes,
+          customProviders: storedNetwork?.customProviders ?? registryNetwork.customProviders,
+          isManual: storedNetwork?.isManual,
+          favorite: storedNetwork?.favorite ?? registryNetwork.favorite,
+        };
 
-      continue;
-    }
-
-    networkMap[existingKey] = mergeRegistryNetworkDefaults(networkMap[existingKey], registryNetwork, storedNetwork);
+    networkMap[key] = migrateSolanaRegistryNode(merged, registryNetwork);
   }
 }
 
@@ -133,6 +132,24 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
     types: { name, url: '' },
     options: getRuntimeOptions(entry),
     favorite: [],
+  };
+}
+
+// Older builds stored this node in both the cached catalog and user preferences. It refuses extension origins.
+function migrateSolanaRegistryNode(network: NetworkJson, registry: NetworkJson): NetworkJson {
+  if (registry.chainId !== 'solana:mainnet') return network;
+  const old = 'https://api.mainnet-beta.solana.com';
+  const replacement = registry.nodes.find((node) => node.name === 'solana-mainnet-rpc');
+  if (!replacement || replacement.url === old) return network;
+  const isRetired = (node: NetworkJson['nodes'][number]) => node.name === replacement.name && node.url === old;
+  const replaceSelected = network.currentProvider === old &&
+    !network.customNodes?.some((node) => node.url === old) && !Object.values(network.customProviders ?? {}).includes(old);
+  if (!replaceSelected && !network.nodes.some(isRetired)) return network;
+  return {
+    ...network,
+    nodes: network.nodes.map((node) => isRetired(node) ? replacement : node),
+    providers: { ...network.providers, [replacement.name]: replacement.url },
+    currentProvider: replaceSelected ? replacement.url : network.currentProvider,
   };
 }
 
@@ -292,6 +309,7 @@ function getHistoryEndpoint(entry: UniversalWalletChainRegistryEntry): Universal
     );
   }
 
+  if (entry.chainId === 'solana:devnet') return entry.endpoints.find(({ kind }) => kind === 'rpc');
   return entry.endpoints.find(({ kind }) => kind === 'indexer');
 }
 

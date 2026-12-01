@@ -91,8 +91,8 @@ describe('Solana history fetching', () => {
         },
       },
     ]);
-    expect(fetchFn).toHaveBeenCalledWith('https://si.soramitsu.io/api/indexer/v1/service-info', undefined);
-    expect(fetchFn).toHaveBeenCalledWith(`https://si.soramitsu.io/api/indexer/v1/accounts/${WALLET}/txs?limit=100`, undefined);
+    expect(fetchFn).toHaveBeenCalledWith('https://si.soramitsu.io/api/indexer/v1/service-info', { signal: expect.any(AbortSignal) });
+    expect(fetchFn).toHaveBeenCalledWith(`https://si.soramitsu.io/api/indexer/v1/accounts/${WALLET}/txs?limit=100`, { signal: expect.any(AbortSignal) });
   });
 
   it('aggregates matching Solana token deltas and filters unrelated token transactions', async () => {
@@ -150,9 +150,71 @@ describe('Solana history fetching', () => {
     });
     vi.stubGlobal('fetch', fetchFn);
 
-    await expect(fetchHistory('https://si.soramitsu.io', WALLET, 'solana', 'Solana', 'SOL', true)).resolves.toEqual([]);
-    expect(fetchFn).toHaveBeenCalledOnce();
-    expect(fetchFn).toHaveBeenCalledWith('https://si.soramitsu.io/api/indexer/v1/service-info', undefined);
+    await expect(fetchHistory('https://si.soramitsu.io', WALLET, 'solana', 'Solana', 'SOL', true)).resolves.toBeUndefined();
+    expect(fetchFn.mock.calls.filter(([input]) => String(input).includes('si.soramitsu.io'))).toHaveLength(1);
+    expect(fetchFn).toHaveBeenCalledWith('https://si.soramitsu.io/api/indexer/v1/service-info', { signal: expect.any(AbortSignal) });
+  });
+
+  it.each(['mainnet', 'devnet'] as const)('gets incoming SPL transfers for %s from the verified recipient token account', async (network) => {
+    const genesis = network === 'mainnet'
+      ? '5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d' : 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG';
+    const read: string[] = [];
+    const tokenProgram = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const fetchFn = vi.fn(async (url: string | URL, init?: RequestInit) => {
+      if (String(url).includes('si.soramitsu.io')) return jsonResponse({ error: 'not deployed' }, 404);
+      const { method, params, id } = JSON.parse(String(init?.body));
+      read.push(method);
+      const payload = (result: unknown) => jsonResponse({ jsonrpc: '2.0', id, result });
+      if (method === 'getGenesisHash') return payload(genesis);
+      if (method === 'getTokenAccountsByOwner') {
+        expect(params[1]).toEqual({ mint: MINT });
+        return payload({ value: [{ pubkey: OTHER_MINT, account: { data: {}, lamports: 43, owner: tokenProgram, executable: false } }] });
+      }
+      if (method === 'getSignaturesForAddress') return payload(params[0] === OTHER_MINT ? [{ signature: SIGNATURE, slot: 42 }] : []);
+      expect(method).toBe('getTransaction');
+      expect(params[1]).toMatchObject({ maxSupportedTransactionVersion: 1 });
+      return payload({
+        blockTime: 1710000000, transaction: { signatures: [SIGNATURE], message: { accountKeys: [{ pubkey: OTHER_MINT }] } },
+        meta: { fee: 5000, err: null, preTokenBalances: [
+          { owner: OTHER_MINT, mint: MINT, uiTokenAmount: { amount: '21' } },
+        ], postTokenBalances: [
+          { owner: WALLET, mint: MINT, uiTokenAmount: { amount: '9007199254740993' } },
+        ] },
+      });
+    });
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(fetchHistory('https://si.soramitsu.io', WALLET, 'solana', 'Solana', MINT, false,
+      undefined, `solana:${network}`, [`https://${network}.example`])).resolves.toEqual([
+      expect.objectContaining({ id: SIGNATURE, transfer: { amount: '9007199254740993', fee: '5000', from: '', to: WALLET } }),
+    ]);
+    expect(fetchFn.mock.calls.filter(([input]) => String(input).includes('si.soramitsu.io'))).toHaveLength(network === 'mainnet' ? 1 : 0);
+    expect(read[0]).toBe('getGenesisHash');
+    for (const [url, init] of fetchFn.mock.calls) {
+      if (!String(url).includes('si.soramitsu.io')) {
+        expect(init).toMatchObject({ credentials: 'omit', redirect: 'error' });
+      }
+    }
+  });
+
+  it('preserves the exact native delta across balances that are too large for a JavaScript number', async () => {
+    vi.stubGlobal('fetch', vi.fn(async (_url, init) => {
+      const { method, id } = JSON.parse(init.body);
+      if (method === 'getGenesisHash') return jsonResponse({ jsonrpc: '2.0', id, result: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG' });
+      if (method === 'getSignaturesForAddress') return jsonResponse({ jsonrpc: '2.0', id, result: [{ signature: SIGNATURE, slot: 7 }] });
+      // These are unquoted u64 values exactly as transmitted in a JSON-RPC getTransaction response.
+      return new Response(`{"jsonrpc":"2.0","id":${id},"result":{"blockTime":1710000000,"transaction":{"signatures":["${SIGNATURE}"],"message":{"accountKeys":[{"pubkey":"${WALLET}"}]}},"meta":{"err":null,"fee":5000,"preBalances":[9007199254740993],"postBalances":[9007199254740995]}}}`);
+    }));
+    await expect(fetchHistory('', WALLET, 'solana', 'Solana Devnet', 'SOL', true, undefined, 'solana:devnet',
+      ['https://large-balances.example'])).resolves.toEqual([
+      expect.objectContaining({ transfer: expect.objectContaining({ amount: '2', to: WALLET }) }),
+    ]);
+  });
+
+  it('does not read a different Solana cluster for an unsupported chain', async () => {
+    const fetchFn = vi.fn();
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(fetchHistory('', WALLET, 'solana', 'Solana Testnet', 'SOL', true)).resolves.toBeUndefined();
+    expect(fetchFn).not.toHaveBeenCalled();
   });
 
   it('formats Solana history arrays for store pagination shape', () => {

@@ -328,11 +328,6 @@ export class NetworkService {
         const favorite = Array.isArray(saved?.favorite) ? saved.favorite.filter((value) => typeof value === 'string') : [];
 
         const selected = saved?.currentProvider;
-        const retired = remote && !!selected && saved.chainId === network.chainId &&
-          saved.nodes?.some(({ url }) => url === selected) &&
-          !network.nodes.some(({ url }) => url === selected) &&
-          !saved.customNodes?.some(({ url }) => url === selected) &&
-          !Object.values(saved.customProviders ?? {}).includes(selected);
         restored.add(network.name);
 
         const next: NetworkJson = {
@@ -349,7 +344,7 @@ export class NetworkService {
           providers,
           currentProvider: selected || currentProvider,
         };
-        this.networkMap[network.name] = retired ? migrateRetiredBuiltinProviders(next, currentProvider) : next;
+        this.networkMap[network.name] = migrateRetiredBuiltinProviders(next, remote ? saved : undefined);
       });
 
     if (!hadReadableCache) {
@@ -438,9 +433,11 @@ export class NetworkService {
         const saved = retained[name];
         if (saved?.chainId === chainId && !saved.disabled) retained[name] = { ...saved, disabled: true, active: false };
       }
-      return { ...retained, ...Object.fromEntries(Object.entries(catalog).map(([name, network]) => [name,
-        migrateRetiredBuiltinProviders({ ...network, ...(usableNetwork(current[name]) ? preferences(current[name]) : {}) }),
-      ])) };
+      for (const [name, network] of Object.entries(catalog)) {
+        const saved = usableNetwork(current[name]) ? current[name] : undefined;
+        retained[name] = migrateRetiredBuiltinProviders({ ...network, ...(saved ? preferences(saved) : {}) }, saved);
+      }
+      return retained;
     }, () => this.networkMapStore.getSubject().next(this.networkMap), false)
       .catch((error) => console.warn('Network catalog could not be saved', error));
   }
@@ -694,8 +691,10 @@ export class NetworkService {
     await this.networkMapStore.updateAndWait('NetworkMap', (stored) => {
       if (this.disabledRegistryChains.get(name) === catalog.chainId) throw new Error('Network unavailable');
       const current = readableSettings(stored);
-      const saved = migrateRetiredBuiltinProviders({ ...catalog, ...(usableNetwork(current[name]) ? preferences(current[name]) : {}),
-        ...(activate ? { active: true } : {}) });
+      const previous = usableNetwork(current[name]) ? current[name] : undefined;
+      const saved = migrateRetiredBuiltinProviders({
+        ...catalog, ...(previous ? preferences(previous) : {}), ...(activate ? { active: true } : {}),
+      }, previous);
       return { ...current, [name]: { ...current[name], ...saved, ...update(saved) } };
     }, (committed) => {
       if (this.disabledRegistryChains.get(name) === catalog.chainId) return;

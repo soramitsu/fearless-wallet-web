@@ -107,10 +107,15 @@ export function migrateRetiredDwellirProvider(network: NetworkJson): NetworkJson
   return resolveManualDwellirProvider(network) ?? network;
 }
 
-export function migrateRetiredBuiltinProviders(network: NetworkJson, retiredFallback?: string): NetworkJson {
+export function migrateRetiredBuiltinProviders(network: NetworkJson, previousCatalog?: NetworkJson): NetworkJson {
   const updated = migrateRetiredOpProvider(network);
   const dwellir = resolveManualDwellirProvider(updated);
   if (dwellir) return dwellir;
-  if (retiredFallback === undefined || updated.currentProvider !== network.currentProvider) return updated;
-  return { ...updated, currentProvider: retiredFallback, isManual: false };
+  const selected = network.currentProvider;
+  if (!selected || !previousCatalog || previousCatalog.chainId !== network.chainId || updated.currentProvider !== selected) return updated;
+  const retiredBuiltin = previousCatalog.nodes?.some(({ url }) => url === selected) &&
+    !network.nodes.some(({ url }) => url === selected) &&
+    !network.customNodes?.some(({ url }) => url === selected) &&
+    !Object.values(network.customProviders ?? {}).includes(selected);
+  return retiredBuiltin ? { ...updated, currentProvider: network.nodes[0]?.url ?? '', isManual: false } : updated;
 }

@@ -17,6 +17,8 @@
         <div :class="historyContainerClasses">
           <Loader v-if="showLoader" />
 
+          <div v-else-if="historyUnavailable && !history" data-testid="historyUnavailable">{{ $t('assets.historyUnavailable') }}</div>
+
           <div v-else-if="isEmptyHistory" data-testid="noHistory">{{ $t('assets.noHistory') }}</div>
 
           <template v-else>
@@ -70,6 +72,7 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       accountsStore: useAccountsStore(),
       filterHistoryValue: 'all',
       showLoader: false,
+      historyUnavailable: false,
       refreshTimeout: 30000,
       historyRequest: 0,
       historyTimer: undefined as ReturnType<typeof setTimeout> | undefined,
@@ -112,7 +115,8 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
           ];
     },
     address() {
-      if (BaseApi.isEthereumNetwork(this.selectedNetwork)) return this.accountsStore.selectedWallet.ethereumAddress;
+      if (this.isEthereumNativeNetwork || BaseApi.isEthereumNetwork(this.selectedNetwork)) return this.accountsStore.selectedWallet.ethereumAddress;
+      if (BaseApi.isSolanaNetwork(this.selectedNetwork)) return this.accountsStore.selectedWallet.solanaAddress;
       if (BaseApi.isBitcoinNetwork(this.selectedNetwork)) {
         return BaseApi.formatAddress(this.accountsStore.selectedWallet, this.selectedNetwork);
       }
@@ -167,10 +171,9 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
           return Boolean(utilityAsset && this.assetId === utilityAsset.groupId);
     },
     isEthereumNativeNetwork() {
-      return BaseApi.isEthereumNativeNetwork(this.selectedNetwork);
+      return BaseApi.isEthereumNativeNetwork(this.selectedNetwork) || this.networksStore.getNetwork(this.selectedNetwork)?.ecosystem === 'ethereum';
     },
-    // Solana history comes from an optional indexer; the explorer always has
-    // the full record, so the list never ends in an empty dead end.
+    // The explorer includes older activity beyond the recent transactions returned by public RPC nodes.
     solanaExplorerUrl() {
       if (!BaseApi.isSolanaNetwork(this.selectedNetwork)) return '';
 
@@ -202,15 +205,19 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     async loadHistory() {
       const request = ++this.historyRequest;
       this.showLoader = false;
+      this.historyUnavailable = false;
       if (this.disposed || this.historyTimestamp + this.refreshTimeout > Date.now()) return false;
-      if (!this.isSora && !this.isTonWallet && !this.isEthereumNativeNetwork && !this.isMainNetwork) return;
+      if (!this.isSora && !this.isTonWallet && !this.isEthereumNativeNetwork && !this.isMainNetwork && !BaseApi.isSolanaNetwork(this.selectedNetwork)) return;
       if (this.historyItems.length === 0) this.showLoader = true;
       try {
         await this.networksStore.fetchHistory({ networkName: this.selectedNetwork, assetId: this.assetId });
       } catch {
         // Keep cached rows visible and allow the next refresh to retry.
       } finally {
-        if (!this.disposed && request === this.historyRequest) this.showLoader = false;
+        if (!this.disposed && request === this.historyRequest) {
+          this.showLoader = false;
+          this.historyUnavailable = !this.history;
+        }
       }
     },
     filterHistoryValueUpdate(name: FilterHistory) {

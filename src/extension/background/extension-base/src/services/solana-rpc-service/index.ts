@@ -303,12 +303,12 @@ class SolanaRpcClient {
 
   getTokenAccountsByOwner(
     owner: string,
-    programId: string,
+    filter: string | { mint: string },
     commitment: SolanaRpcCommitment = 'confirmed'
   ): Promise<SolanaTokenAccountEntry[]> {
     const params = [
       normalizePubkey(owner, 'invalid_address'),
-      { programId: normalizePubkey(programId, 'invalid_program_id') },
+      typeof filter === 'string' ? { programId: normalizePubkey(filter, 'invalid_program_id') } : { mint: normalizePubkey(filter.mint, 'invalid_mint') },
       { commitment: normalizeCommitment(commitment), encoding: 'jsonParsed' },
     ];
     const normalizeResult = (value: unknown): SolanaTokenAccountEntry[] => {
@@ -335,6 +335,25 @@ class SolanaRpcClient {
         throw error;
       })
     );
+  }
+
+  getRecentSignatures(address: string, limit: number): Promise<Array<{ signature: string; slot: number }>> {
+    return this.request('getSignaturesForAddress', [normalizePubkey(address, 'invalid_address'), { commitment: 'confirmed', limit }], (value) => {
+      if (!Array.isArray(value)) throw new SolanaRpcError('invalid_history_signatures');
+      return value.map((row) => ({
+        signature: normalizeSignature(row?.signature),
+        slot: requireSafeInteger(row?.slot, 'invalid_history_slot'),
+      }));
+    });
+  }
+
+  getHistoryTransaction(signature: string): Promise<unknown> {
+    return this.request('getTransaction', [
+      normalizeSignature(signature), { commitment: 'confirmed', encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 },
+    ], (value) => {
+      if (value === null) throw new SolanaRpcError('solana_history_transaction_unavailable');
+      return value;
+    });
   }
 
   getSignatureStatuses(signatures: string[]): Promise<Array<SolanaSignatureStatus | null>> {
@@ -658,6 +677,8 @@ class SolanaRpcClient {
     const id = this.nextId++;
     const response = await withTimeout(
       this.fetchFn(rpcUrl, {
+        credentials: 'omit',
+        redirect: 'error',
         body: JSON.stringify({
           id,
           jsonrpc: '2.0',
@@ -682,7 +703,7 @@ class SolanaRpcClient {
       );
     }
 
-    const body = await readJson(response);
+    const body = await readJson(response, method === 'getTransaction');
     if (!isRecord(body) || body.jsonrpc !== '2.0' || body.id !== id) throw new SolanaRpcError('invalid_rpc_response');
     if (body.error !== undefined) throw new SolanaRpcError('solana_rpc_error', response.status, normalizeRpcError(body.error));
     if (!('result' in body)) throw new SolanaRpcError('invalid_rpc_response');
@@ -815,7 +836,7 @@ function isRetryableRpcError(error: unknown): boolean {
 
     return code !== undefined && RETRYABLE_RPC_ERROR_CODES.has(code);
   }
-  if (error.message === 'invalid_json' || error.message === 'solana_rpc_timeout') return true;
+  if (error.message === 'invalid_json' || error.message === 'solana_rpc_timeout' || error.message === 'solana_history_transaction_unavailable') return true;
 
   return (
     error.message.startsWith('solana_rpc_http_') &&
@@ -1020,12 +1041,18 @@ function normalizeRpcError(value: unknown): SolanaJsonRpcErrorPayload {
   };
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, exactHistoryIntegers = false): Promise<unknown> {
   const text = await response.text();
   if (!text) return null;
 
   try {
-    return JSON.parse(text);
+    if (!exactHistoryIntegers) return JSON.parse(text);
+    // Solana encodes u64 lamport balances as JSON numbers. Read the original decimal digits when a Number
+    // cannot represent them. On engines without reviver source support, the history reader rejects the value.
+    return JSON.parse(text, (_key, value, context?: { source?: string }) =>
+      typeof value === 'number' && !Number.isSafeInteger(value) && context?.source && /^\d+$/.test(context.source)
+        ? context.source : value
+    );
   } catch {
     throw new SolanaRpcError('invalid_json', response.status, text);
   }

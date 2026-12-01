@@ -26,11 +26,10 @@ import {
 } from './pendingSends';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
-import { UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS } from '@/consts/solanaRpc';
 import { isSameString } from '@/helpers';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 import { deriveSolanaAccount } from '@/util/solanaKeyring';
-import { isUsableSolanaRpcUrl } from '@/util/solanaRpcUrl';
+import { getSolanaNetworkKind, getSolanaRpcUrls } from '@/util/solanaRpcUrl';
 import {
   getSolanaSerializedMessageBase64,
   signSolanaSerializedTransaction,
@@ -923,34 +922,6 @@ function resolveSolanaTransferSource(state: State, from: string): SolanaTransfer
     solanaAddress,
     walletEcosystem: meta.walletEcosystem,
   };
-}
-
-function getSolanaNetworkKind(network: NetworkJson | undefined): SolanaRpcNetwork {
-  if (!isSolanaTransferNetwork(network)) throw new Error('unsupported_solana_network');
-
-  const descriptor = [network.name, network.key, network.chainId, ...(network.options ?? [])].join(' ').toLowerCase();
-
-  return descriptor.includes('devnet') || descriptor.includes('testnet') ? 'devnet' : 'mainnet';
-}
-
-/**
- * The node the user selected first, then their custom nodes, the registry
- * nodes and the built-in public mainnet (or devnet) nodes, so one unavailable
- * node never blocks balances or a send. The node screen stores the chosen
- * node's address as the current provider; a state that has never been touched
- * names a provider key instead.
- */
-function getSolanaRpcUrls(network: NetworkJson): string[] {
-  const { currentProvider } = network;
-  const nodes = [...(network.customNodes ?? []), ...(network.nodes ?? [])].map(({ url }) => url);
-  // An address that is no longer listed (a deleted custom node) is not trusted with balances or a signed transaction.
-  const selected =
-    network.providers?.[currentProvider] ??
-    network.customProviders?.[currentProvider] ??
-    (nodes.includes(currentProvider) ? currentProvider : undefined);
-  const candidates = [selected, ...nodes, ...UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS[getSolanaNetworkKind(network)]];
-
-  return [...new Set(candidates.filter((url): url is string => typeof url === 'string' && isUsableSolanaRpcUrl(url)))];
 }
 
 function getSolanaRpcUrl(network: NetworkJson): string {

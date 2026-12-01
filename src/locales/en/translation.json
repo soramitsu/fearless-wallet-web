@@ -771,6 +771,7 @@
     "transfer": "Transfer",
     "reward": "Reward",
     "extrinsic": "Extrinsic",
+    "historyUnavailable": "Transaction history is unavailable",
     "noHistory": "Your history will appear here",
     "history": "History",
     "balance": "Balance:",

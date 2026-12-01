@@ -155,7 +155,9 @@ export default defineComponent({
       return this.networksStore.getNetwork(this.selectedNetwork);
     },
     address() {
-      if (BaseApi.isEthereumNetwork(this.selectedNetwork)) return this.accountsStore.selectedWallet.ethereumAddress;
+      if (BaseApi.isEthereumNetwork(this.selectedNetwork) || this.networkProps?.ecosystem === 'ethereum') {
+        return this.accountsStore.selectedWallet.ethereumAddress;
+      }
       // A universal wallet's Substrate address is not its Bitcoin, Iroha or Solana account.
       if (
         BaseApi.isBitcoinNetwork(this.selectedNetwork) ||

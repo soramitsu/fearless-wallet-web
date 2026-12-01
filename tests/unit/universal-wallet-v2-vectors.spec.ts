@@ -182,7 +182,7 @@ describe('Universal Wallet V2 vectors', () => {
       chainId: 'solana:mainnet',
       name: 'Solana',
       indexerUrl: 'https://si.soramitsu.io',
-      rpcUrl: 'https://api.mainnet-beta.solana.com',
+      rpcUrl: 'https://solana-rpc.publicnode.com',
       historyApi: {
         type: 'solana',
         url: 'https://si.soramitsu.io',
@@ -198,11 +198,10 @@ describe('Universal Wallet V2 vectors', () => {
       id: 'solana-devnet',
       chainId: 'solana:devnet',
       name: 'Solana Devnet',
-      indexerUrl: 'https://si.soramitsu.io',
       rpcUrl: 'https://api.devnet.solana.com',
       historyApi: {
         type: 'solana',
-        url: 'https://si.soramitsu.io',
+        url: 'https://api.devnet.solana.com',
       },
       enabledByDefault: false,
       nativeAsset: {

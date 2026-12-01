@@ -555,6 +555,7 @@
     "transfer": "Переводы",
     "reward": "Награды",
     "extrinsic": "Экстринсики",
+    "historyUnavailable": "История транзакций недоступна",
     "noHistory": "Здесь появится история",
     "history": "История",
     "balance": "Баланс:",

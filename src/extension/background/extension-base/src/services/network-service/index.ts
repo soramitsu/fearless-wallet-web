@@ -94,6 +94,7 @@ export class NetworkService {
   private registryAvailable = false;
   private cacheReadable = false;
   private registryAttemptAt = 0;
+  private disabledRegistryChains = new Map<string, string>();
   private registryInitialization?: Promise<void>;
   private registryRetry?: Promise<boolean>;
   private registryAlarmUpdate = Promise.resolve();
@@ -274,7 +275,19 @@ export class NetworkService {
       });
       if (!rows.length) throw new Error('No usable registry networks');
       networks = rows.map((network) => withoutUntrustedPrices(network));
-      this.networksGithub = networks;
+      this.disabledRegistryChains = new Map(networks.filter((row) => row.disabled).map((row) => [row.name, row.chainId]));
+      // Bundled opt-in networks keep their own discovery policy. Retired v13 rows have no working built-in node.
+      this.networksGithub = networks.filter((row) => !row.disabled);
+      for (const [name, chainId] of this.disabledRegistryChains) {
+        const previous = this.networkMap[name];
+        if (!previous || previous.chainId !== chainId) continue;
+        if (previous.ecosystem === 'substrate' || previous.ecosystem === 'ethereumBased') {
+          this.substrateApiHandler.retireApi(name);
+        } else {
+          this.destroyApi(name);
+        }
+        delete this.networkMap[name];
+      }
       remote = true;
     } catch (error) {
       console.warn('Network registry unavailable; using cached and bundled networks', error);
@@ -289,9 +302,10 @@ export class NetworkService {
     }
     this.registryAvailable = remote;
 
+    const restored = new Set<string>();
     networks
       .filter((el) => {
-        if (el.disabled) return false;
+        if (el.disabled || this.disabledRegistryChains.get(el.name) === el.chainId) return false;
 
         const isTestnet = !!el.options?.some((option) => isSameString(option, 'testnet'));
 
@@ -313,7 +327,15 @@ export class NetworkService {
         const saved = (useCurrent ? this.networkMap[network.name] : undefined) ?? networksFromStorage?.[network.name];
         const favorite = Array.isArray(saved?.favorite) ? saved.favorite.filter((value) => typeof value === 'string') : [];
 
-        this.networkMap[network.name] = {
+        const selected = saved?.currentProvider;
+        const retired = remote && !!selected && saved.chainId === network.chainId &&
+          saved.nodes?.some(({ url }) => url === selected) &&
+          !network.nodes.some(({ url }) => url === selected) &&
+          !saved.customNodes?.some(({ url }) => url === selected) &&
+          !Object.values(saved.customProviders ?? {}).includes(selected);
+        restored.add(network.name);
+
+        const next: NetworkJson = {
           ...network,
           key: network.name,
           ecosystem: network.ecosystem,
@@ -325,14 +347,15 @@ export class NetworkService {
           isManual: saved?.isManual,
           favorite,
           providers,
-          currentProvider: saved?.currentProvider || currentProvider,
+          currentProvider: selected || currentProvider,
         };
+        this.networkMap[network.name] = retired ? migrateRetiredBuiltinProviders(next, currentProvider) : next;
       });
 
     if (!hadReadableCache) {
       // A recovered cache may contain settings for bundled chains absent from the remote response.
       for (const [name, saved] of Object.entries(networksFromStorage ?? {})) {
-        if (this.networkPreferenceRevision[name] > preferenceRevision) continue;
+        if (restored.has(name) || this.networkPreferenceRevision[name] > preferenceRevision) continue;
         const existing = this.networkMap[name];
         if (!existing) continue;
         existing.favorite = saved.favorite ?? existing.favorite;
@@ -409,7 +432,13 @@ export class NetworkService {
       // A queued explicit edit may reactivate a network before this operation starts.
       const catalog = structuredClone(this.networkMap);
       const current = readableSettings(stored);
-      return { ...current, ...Object.fromEntries(Object.entries(catalog).map(([name, network]) => [name,
+      const retained = { ...current };
+      // Keep saved preferences and balances accessible to recovery, without reviving a retired node on offline startup.
+      for (const [name, chainId] of this.disabledRegistryChains) {
+        const saved = retained[name];
+        if (saved?.chainId === chainId && !saved.disabled) retained[name] = { ...saved, disabled: true, active: false };
+      }
+      return { ...retained, ...Object.fromEntries(Object.entries(catalog).map(([name, network]) => [name,
         migrateRetiredBuiltinProviders({ ...network, ...(usableNetwork(current[name]) ? preferences(current[name]) : {}) }),
       ])) };
     }, () => this.networkMapStore.getSubject().next(this.networkMap), false)
@@ -432,7 +461,7 @@ export class NetworkService {
   updateNetworkStatus(networkName: string, status: NETWORK_STATUS) {
     const networkKey = this.getNetworkJson(networkName)?.name ?? '';
 
-    if (this.networkMap[networkKey].networkStatus === status) return;
+    if (!this.networkMap[networkKey] || this.networkMap[networkKey].networkStatus === status) return;
 
     this.networkMap[networkKey].networkStatus = status;
 
@@ -663,11 +692,13 @@ export class NetworkService {
     activate = false
   ): Promise<void> {
     await this.networkMapStore.updateAndWait('NetworkMap', (stored) => {
+      if (this.disabledRegistryChains.get(name) === catalog.chainId) throw new Error('Network unavailable');
       const current = readableSettings(stored);
       const saved = migrateRetiredBuiltinProviders({ ...catalog, ...(usableNetwork(current[name]) ? preferences(current[name]) : {}),
         ...(activate ? { active: true } : {}) });
       return { ...current, [name]: { ...current[name], ...saved, ...update(saved) } };
     }, (committed) => {
+      if (this.disabledRegistryChains.get(name) === catalog.chainId) return;
       const saved = committed[name];
       this.networkMap[name] = { ...(this.networkMap[name] ?? saved), ...preferences(saved),
         ...(activate ? { active: true } : {}) };

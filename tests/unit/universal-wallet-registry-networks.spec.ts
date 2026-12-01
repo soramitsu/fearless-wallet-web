@@ -29,7 +29,7 @@ describe('Universal Wallet registry network mapping', () => {
     });
     expect(byName.Solana.nodes[0]).toMatchObject({
       name: 'solana-mainnet-rpc',
-      url: 'https://api.mainnet-beta.solana.com',
+      url: 'https://solana-rpc.publicnode.com',
     });
     expect(byName['ton mainnet']).toMatchObject({
       chainId: 'ton:mainnet',
@@ -55,6 +55,23 @@ describe('Universal Wallet registry network mapping', () => {
       name: 'sora-nexus-mainnet-torii',
       url: 'https://minamoto.sora.org',
     });
+  });
+
+  it('ships a TON mainnet node when the remote catalog is unavailable and keeps devnet history on devnet', () => {
+    const byName = Object.fromEntries(createUniversalWalletRegistryNetworks().map((network) => [network.name, network]));
+    expect(byName['ton mainnet'].nodes).toContainEqual({ name: 'ton-mainnet-rpc', url: 'https://tonapi.io' });
+    expect(byName['Solana Devnet'].externalApi?.history?.url).toBe('https://api.devnet.solana.com');
+  });
+
+  it('updates the old built-in Solana node while preserving a user-supplied node with the same URL', () => {
+    const solana = createUniversalWalletRegistryNetworks().find(({ name }) => name === 'Solana')!;
+    const old = { name: 'solana-mainnet-rpc', url: 'https://api.mainnet-beta.solana.com' };
+    for (const customNodes of [[], [{ name: 'Personal', url: old.url }]]) {
+      const map = { Solana: { ...solana, currentProvider: old.url, nodes: [old], providers: { [old.name]: old.url }, customNodes } };
+      mergeUniversalWalletRegistryNetworks(map, undefined);
+      expect(map.Solana.providers[old.name]).toBe(solana.nodes[0].url);
+      expect(map.Solana.currentProvider).toBe(customNodes.length ? old.url : solana.nodes[0].url);
+    }
   });
 
   it('supplements missing networks and corrects stale registry-backed history endpoints', () => {

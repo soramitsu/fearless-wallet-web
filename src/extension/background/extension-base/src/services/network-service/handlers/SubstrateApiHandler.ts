@@ -95,6 +95,20 @@ export class SubstrateApiHandler {
     }));
   }
 
+  /** Invalidate queued reconnects and connection callbacks before removing an obsolete network. */
+  retireApi(name: string) {
+    const key = name.toLowerCase();
+    const entry = this.api[key];
+    this.connectionRevision[key] = (this.connectionRevision[key] ?? 0) + 1;
+    delete this.reconnectAttempts[key];
+    delete this.api[key];
+    if (!entry) return;
+    if (isSora(key) && entry.api && entry.api === SoraApiHandler.getApiInstance()) SoraApiHandler.disconnect();
+    void entry.api?.disconnect().catch(console.warn);
+    void entry.provider?.disconnect().catch(console.warn);
+    this.state.subscriptionService.cancelNetworkSubscription(name);
+  }
+
   refreshDotSamaApi(key: string) {
     const network = this.networkService.getNetworkJson(key);
 

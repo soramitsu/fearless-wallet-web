@@ -6,7 +6,8 @@ export type MutableAction =
   | 'polkamarkt'
   | 'crossChainXcm'
   | 'crossChainSoraBridge'
-  | 'crossChainLiberland';
+  | 'crossChainLiberland'
+  | 'hashiBridge';
 
 export type ActionCapabilityConfig = {
   schemaVersion: 2;
@@ -33,6 +34,8 @@ export const RELEASE_DEFAULT_ACTIONS: Readonly<Record<MutableAction, boolean>> =
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
+  /** Off until a funded round trip signed by this wallet is recorded, as for every fund-moving capability here. */
+  hashiBridge: false,
 });
 
 const MUTABLE_ACTIONS = Object.keys(RELEASE_DEFAULT_ACTIONS) as MutableAction[];
@@ -48,6 +51,7 @@ const disabledActions = (): Record<MutableAction, boolean> => ({
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
+  hashiBridge: false,
 });
 
 /** Used until the remembered vetoes have been read, and as the discovery `shadow` default. */

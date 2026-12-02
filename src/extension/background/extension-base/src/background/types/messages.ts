@@ -1,3 +1,15 @@
+import type {
+  RequestHashiAssets,
+  RequestHashiContinue,
+  RequestHashiContinueQuote,
+  RequestHashiQuote,
+  RequestHashiTransfer,
+  ResponseHashiAssets,
+  ResponseHashiContinueQuote,
+  ResponseHashiQuote,
+  ResponseHashiTransfer,
+  ResponseHashiTransfers,
+} from '@/hashi/types';
 import type { RecoveryRecordSummary } from '@extension-base/stores/WalletRecoveryRecords';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { EvmRequests, SolanaRequests, TonRequests } from '@extension-base/services/request-service/types';
@@ -335,6 +347,14 @@ export interface RequestSignatures {
   'pri(security.legacyExposure.update)': [RequestUpdateLegacyExposure, LegacyExposureStatus];
 
   'pri(accounts.soraFees.subscribe)': [null, SoraFees, SoraFees];
+
+  // HASHI: SORA ↔ Ethereum bridge
+  'pri(hashi.assets)': [RequestHashiAssets, ResponseHashiAssets];
+  'pri(hashi.quote)': [RequestHashiQuote, ResponseHashiQuote];
+  'pri(hashi.send)': [RequestHashiTransfer, ResponseHashiTransfer];
+  'pri(hashi.continueQuote)': [RequestHashiContinueQuote, ResponseHashiContinueQuote];
+  'pri(hashi.continue)': [RequestHashiContinue, ResponseHashiTransfer];
+  'pri(hashi.transfers)': [{ refresh?: boolean }, ResponseHashiTransfers];
   'pri(accounts.checkScamAddress)': [RequestCheckScam, ResponseCheckScam];
 
   // Staking

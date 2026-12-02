@@ -11,6 +11,7 @@ import { walletUpgradeMessages } from './walletUpgradeMessages';
 import { feelMessages } from './feelMessages';
 import { dappSigningMessages } from './dappSigningMessages';
 import { irohaConnectMessages } from './irohaConnectMessages';
+import { hashiBridgeMessages } from './hashiBridgeMessages';
 import { accountController } from '@/controllers';
 
 const messages = {
@@ -155,6 +156,7 @@ export const i18n = createI18n({
   balanceStatusMessages,
   dappSigningMessages,
   irohaConnectMessages,
+  hashiBridgeMessages,
 ].forEach((bundle) => {
   Object.entries(bundle).forEach(([locale, supplementalMessages]) => {
     i18n.global.mergeLocaleMessage(locale, supplementalMessages);

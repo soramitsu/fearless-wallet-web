@@ -297,7 +297,7 @@ describe('HASHI SORA transfers on the live runtime', () => {
       { section: 'system', method: 'ExtrinsicSuccess', data: [] },
     ];
 
-    expect(readSoraEventsOutcome(failed)).toEqual({ success: false, requestHash: null });
+    expect(readSoraEventsOutcome(failed)).toEqual({ success: false, requestHash: null, dispatchFailed: true });
     expect(readSoraEventsOutcome(twice)).toEqual({ success: false, requestHash: null });
     expect(readSoraEventsOutcome([{ section: 'system', method: 'ExtrinsicSuccess', data: [] }])).toEqual({ success: false, requestHash: null });
   });

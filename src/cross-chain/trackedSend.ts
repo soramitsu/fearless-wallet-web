@@ -127,8 +127,10 @@ export function sendAndTrackExtrinsic(
   {
     timeoutMs = CROSS_CHAIN_INCLUSION_TIMEOUT_MS,
     onIncluded,
+    finalizedOnly = false,
   }: {
     timeoutMs?: number;
+    finalizedOnly?: boolean;
     /** Receives the first in-block (or finalized) result, before the outcome settles: its block and own events. */
     onIncluded?: (result: TrackableResult) => void;
   } = {}
@@ -156,7 +158,7 @@ export function sendAndTrackExtrinsic(
     const onResult = (result: TrackableResult) => {
       const { status } = result;
 
-      if (status.isInBlock || status.isFinalized) {
+      if (status.isFinalized || (status.isInBlock && !finalizedOnly)) {
         if (!settled) onIncluded?.(result);
         settle(inBlockOutcome(extrinsic, hash, result));
       }

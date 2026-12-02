@@ -74,6 +74,8 @@ function createChain() {
     locked: 1_000n * E18,
     nonce: 7,
     best: 100,
+    finalized: 100,
+    finalizedNonce: 7,
     blocks: new Map<number, { hash: string; extrinsics: string[]; events: unknown[] }>(),
     sendResult: 'included' as 'included' | 'failed' | 'unknown' | 'dispatch-failed',
     signed: [] as unknown[][],
@@ -95,6 +97,7 @@ function createChain() {
 
   const extrinsic = (args: unknown[]) => ({
     hash: { toHex: () => '0x' + 'cd'.repeat(32) },
+    era: { isMortalEra: true, asMortalEra: { death: (block: number) => block + 64 } },
     registry: { findMetaError: () => ({ section: 'ethBridge', name: 'Error' }) },
     paymentInfo: vi.fn(async () => ({ partialFee: { toString: () => String(chain.soraFee) } })),
     signAsync: vi.fn(async (...signArgs: unknown[]) => {
@@ -108,7 +111,8 @@ function createChain() {
       const status = (type: string) => ({
         type,
         isInBlock: type === 'InBlock',
-        isFinalized: false,
+        isFinalized: type === 'Finalized',
+        asFinalized: { toHex: () => '0x' + 'bb'.repeat(32) },
         isDropped: type === 'Dropped',
         isInvalid: type === 'Invalid',
         isUsurped: false,
@@ -118,7 +122,10 @@ function createChain() {
       queueMicrotask(() => {
         if (chain.sendResult === 'failed') callback({ status: status('Invalid') });
         else if (chain.sendResult === 'unknown') callback({ status: status('Dropped') });
-        else callback({ status: status('InBlock'), events });
+        else {
+          callback({ status: status('InBlock'), events });
+          callback({ status: status('Finalized'), events });
+        }
       });
 
       return () => undefined;
@@ -149,7 +156,8 @@ function createChain() {
     rpc: {
       system: { accountNextIndex: vi.fn(async () => ({ toString: () => String(chain.nonce) })) },
       chain: {
-        getHeader: vi.fn(async () => ({ number: { toString: () => String(chain.best) } })),
+        getFinalizedHead: vi.fn(async () => ({ number: chain.finalized })),
+        getHeader: vi.fn(async (hash?: { number: number }) => ({ number: { toString: () => String(hash?.number ?? chain.best), toNumber: () => hash?.number ?? chain.best } })),
         getBlockHash: vi.fn(async (number: number) => ({ toHex: () => chain.blocks.get(number)?.hash ?? '0x' + '00'.repeat(32), number })),
         getBlock: vi.fn(async (hash: { number: number }) => ({
           block: { extrinsics: (chain.blocks.get(hash.number)?.extrinsics ?? []).map((value) => ({ hash: { toHex: () => value } })) },
@@ -157,7 +165,7 @@ function createChain() {
       },
     },
     at: vi.fn(async (hash: { number: number }) => ({
-      query: { system: { events: vi.fn(async () => chain.blocks.get(hash.number)?.events ?? []) } },
+      query: { system: { events: vi.fn(async () => chain.blocks.get(hash.number)?.events ?? []), account: vi.fn(async () => ({ nonce: chain.finalizedNonce })) } },
     })),
   };
 
@@ -224,10 +232,12 @@ function createChain() {
           return '0x30d40';
         case 'eth_getTransactionCount':
           return `0x${chain.latestNonce.toString(16)}`;
+        case 'eth_getBlockByNumber':
+          return { number: '0x64', hash: '0x' + 'bb'.repeat(32) };
         case 'eth_getTransactionReceipt': {
           const status = chain.receipts.get(String(params[0]));
 
-          return status ? { status } : null;
+          return status ? { status, transactionHash: params[0], blockNumber: '0x64', blockHash: '0x' + 'bb'.repeat(32) } : null;
         }
         case 'eth_getTransactionByHash':
           return chain.knownTransactions.has(String(params[0])) ? { hash: params[0] } : null;
@@ -251,6 +261,8 @@ function createService(chainOverrides: Partial<Chain['chain']> = {}, envOverride
   const saves: HashiTransferRecords[] = [];
   const pair = { address: WALLET.soraAddress };
   const env: HashiEnvironment = {
+    isResetting: () => false,
+    captureSigningGuard: () => () => {},
     isEnabled: () => true,
     isMainnet: () => true,
     sora: async () => ({ api: parts.api, rpc: parts.rpc }),
@@ -488,6 +500,7 @@ describe('HASHI SORA → Ethereum', () => {
     await found.service.send(WALLET, { ...outgoing, approvedSoraFee: quote.soraFee!, approvedEthereumFee: quote.ethereumFee! });
 
     found.chain.best = 103;
+    found.chain.finalized = 103;
     found.chain.blocks.set(102, {
       hash: '0x' + 'ee'.repeat(32),
       extrinsics: ['0x' + '00'.repeat(32), '0x' + 'cd'.repeat(32)],
@@ -503,6 +516,11 @@ describe('HASHI SORA → Ethereum', () => {
     lost.chain.best = 150;
     expect((await lost.service.list(WALLET)).records[0].status).toBe('sora-pending');
     lost.chain.best = 181;
+    expect((await lost.service.list(WALLET)).records[0].status).toBe('sora-pending');
+    lost.chain.finalized = 181;
+    lost.chain.finalizedNonce = 8;
+    expect((await lost.service.list(WALLET)).records[0].status).toBe('sora-pending');
+    lost.chain.finalizedNonce = 7;
     expect((await lost.service.list(WALLET)).records[0]).toMatchObject({ status: 'failed', error: 'hashi_sora_not_included' });
   });
 
@@ -540,7 +558,7 @@ describe('HASHI SORA → Ethereum', () => {
     }
   });
 
-  it('lets the user claim again after a reverted or dropped claim, and after a refused broadcast', async () => {
+  it('lets the user claim again after a finalized revert or a refused broadcast, while an unconfirmed claim stays pending', async () => {
     const harness = createService({ requestStatus: { approvalsReady: null } });
     const { service, chain } = harness;
     const quote = await service.quote(WALLET, outgoing);
@@ -564,11 +582,11 @@ describe('HASHI SORA → Ethereum', () => {
     const second = await service.continue(WALLET, { id: ready.id, approvedEthereumFee: String(E18) });
     expect(second.record).toMatchObject({ status: 'claim-pending', ethNonce: 6 });
     expect(second.record!.ethTxHash).not.toBe(first.record!.ethTxHash);
-    // Not mined, not known, nonce used by something else after the grace period: dropped.
+    // Missing receipts and a consumed nonce do not establish which transaction was mined.
     expect((await service.list(WALLET)).records[0].status).toBe('claim-pending');
     harness.advance(16 * 60 * 1000);
     chain.latestNonce = 7;
-    expect((await service.list(WALLET)).records[0]).toMatchObject({ status: 'ready-to-claim', error: 'hashi_broadcast_dropped' });
+    expect((await service.list(WALLET)).records[0]).toMatchObject({ status: 'claim-pending', ethTxHash: second.record!.ethTxHash });
   });
 
   it('asks to unlock the account when the Ethereum key waits for a password', async () => {
@@ -688,7 +706,43 @@ describe('HASHI Ethereum → SORA', () => {
     }
   });
 
-  it('records a reverted approval or deposit as failed, and a dropped deposit as ready again', async () => {
+  it('stops a signed transaction when the wallet changes during the durable write', async () => {
+    let valid = true;
+    const harness = createService({ allowance: 2n * E18 }, {
+      captureSigningGuard: () => () => { if (!valid) throw new Error('wallet changed'); },
+    });
+    const save = harness.env.save;
+    harness.env.save = async (records) => { await save(records); valid = false; };
+    const quote = await harness.service.quote(WALLET, incoming);
+    expect((await harness.service.send(WALLET, { ...incoming, approvedEthereumFee: quote.ethereumFee! })).ok).toBe(false);
+    expect(harness.env.broadcastEthereum).not.toHaveBeenCalled();
+    expect((await harness.service.list(WALLET, false)).records[0]).toHaveProperty('ethTxHash');
+  });
+
+  it('keeps historical deposits with a lost hash reserved across background restarts', async () => {
+    const harness = createService({ allowance: 2n * E18 });
+    const request = { ...incoming, approvedEthereumFee: String(E18) };
+    const { record } = await harness.service.send(WALLET, request);
+    harness.setStored({ [record!.id]: { ...record, status: 'ready-to-deposit', error: 'hashi_broadcast_dropped', ethTxHash: undefined, requestHash: undefined } });
+    const restarted = new HashiBridgeService(harness.env);
+    expect((await restarted.list(WALLET)).records[0].status).toBe('deposit-pending');
+    expect((await restarted.continue(WALLET, { id: record!.id, approvedEthereumFee: String(E18) })).errors).toContain('hashi_transfer_not_actionable');
+    expect((await restarted.send(WALLET, request)).errors).toContain('hashi_previous_transfer_unresolved');
+    expect(harness.chain.broadcasts).toHaveLength(1);
+  });
+
+  it('keeps history available offline when the release policy disables the bridge', async () => {
+    const harness = createService({ allowance: 2n * E18 });
+    const { record } = await harness.service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) });
+    harness.provider.send.mockClear();
+    harness.rpc.mockClear();
+    harness.env.isEnabled = () => false;
+    expect((await harness.service.list(WALLET)).records[0]).toEqual(record);
+    expect(harness.provider.send).not.toHaveBeenCalled();
+    expect(harness.rpc).not.toHaveBeenCalled();
+  });
+
+  it('records a finalized revert and keeps an unconfirmed deposit reserved', async () => {
     const reverted = createService();
     reverted.env.broadcastEthereum = vi.fn(async (serialized: string) => {
       const transaction = Transaction.from(serialized);
@@ -709,7 +763,7 @@ describe('HASHI Ethereum → SORA', () => {
     expect(sent.record!.status).toBe('deposit-pending');
     dropped.advance(16 * 60 * 1000);
     dropped.chain.latestNonce = 6;
-    expect((await dropped.service.list(WALLET)).records[0]).toMatchObject({ status: 'ready-to-deposit', error: 'hashi_broadcast_dropped' });
+    expect((await dropped.service.list(WALLET)).records[0]).toMatchObject({ status: 'deposit-pending', ethTxHash: sent.record!.ethTxHash });
 
     const failedOnChain = createService({ allowance: 2n * E18 });
     const sentAgain = await failedOnChain.service.send(WALLET, { ...incoming, approvedEthereumFee: depositQuote.ethereumFee! });

@@ -68,8 +68,10 @@ export interface HashiTransferRecord {
   /** SORA extrinsic hash, 0x-prefixed. */
   soraTxHash?: string;
   soraBlockHash?: string;
-  /** Best block when the SORA extrinsic was signed: the search for it starts there. */
+  /** Finalized block captured before signing. Older wallets stored the best block. */
   soraSignedAtBlock?: number;
+  soraScannedThrough?: number;
+  soraExpiresByBlock?: number;
   soraNonce?: number;
   /** HASHI request hash on SORA (for an incoming transfer, the deposit's Ethereum transaction hash). */
   requestHash?: string;
@@ -77,7 +79,7 @@ export interface HashiTransferRecord {
   approveTxHashes?: string[];
   /** The claim (outgoing) or the deposit (incoming), 0x-prefixed. */
   ethTxHash?: string;
-  /** Nonce of the last Ethereum transaction sent: a dropped transaction is told apart from a slow one by it. */
+  /** Nonce of the last signed Ethereum transaction. */
   ethNonce?: number;
   /** The largest network fee in wei the user approved for the next Ethereum transaction. */
   approvedEthereumFee?: string;

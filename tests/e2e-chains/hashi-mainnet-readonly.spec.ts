@@ -52,6 +52,8 @@ describe.skipIf(!ENABLED)('HASHI on SORA mainnet and Ethereum mainnet (read-only
       throw new Error('read-only run');
     };
     const environment: HashiEnvironment = {
+      isResetting: () => false,
+      captureSigningGuard: () => () => {},
       isEnabled: () => true,
       isMainnet: () => true,
       sora: async () => {

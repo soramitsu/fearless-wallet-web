@@ -1,14 +1,24 @@
+import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { getAddress } from 'ethers';
 import { u8aToHex } from '@polkadot/util';
 import { decodeAddress, encodeAddress, isEthereumAddress } from '@polkadot/util-crypto';
 import { storage } from '@extension-base/stores/Storage';
+import BaseExtensionStore from '@extension-base/stores/BaseExtension';
+import BaseWebStore from '@extension-base/stores/BaseWeb';
+import { EXTENSION_PREFIX } from '@extension-base/defaults';
 import { sendDappEvmTransaction } from '@extension-base/api/evm/transfer';
 import { HashiError, type HashiEnvironment, type HashiEthereumProvider, type HashiWallet } from './index';
+import type { HashiTransferRecords } from '@/hashi/types';
 import type State from '@extension-base/background/handlers/State';
+import { parseTransferRecords } from '@/hashi/protocol';
+import { IS_EXTENSION } from '@/consts/global';
 import { SORA_MAINNET, SORA_NETWORK_NAME } from '@/consts/sora';
 import { api as apiSora } from '@/sora';
 import { HASHI_ETHEREUM_REGISTRY_CHAIN_ID, HASHI_SORA_CHAIN_ID, SORA_SS58_PREFIX } from '@/hashi/constants';
 import { withTimeout } from '@/util/endpointFailover';
+
+class ExtensionLedger extends BaseExtensionStore<HashiTransferRecords> {}
+class WebLedger extends BaseWebStore<HashiTransferRecords> {}
 
 const SORA_READY_TIMEOUT_MS = 20_000;
 
@@ -38,7 +48,34 @@ export function resolveHashiWallet(state: State): HashiWallet {
 
 /** Connects the HASHI service to the wallet's own SORA and Ethereum connections, keyring, policy and storage. */
 export function createHashiEnvironment(state: State): HashiEnvironment {
+  const ledger = IS_EXTENSION ? new ExtensionLedger(EXTENSION_PREFIX) : new WebLedger(EXTENSION_PREFIX);
+  const legacy = IS_EXTENSION ? new ExtensionLedger(null) : null;
+
+  async function loadRecords() {
+    // Earlier experimental builds kept this ledger in unprefixed application storage.
+    // A reset archives and removes keys and their prefixed ledger in the same mutation.
+    const current = await ledger.getAndWait('hashiTransfers');
+    const previous = legacy ? await legacy.getAndWait('hashiTransfers') : (await storage.get(['hashiTransfers'])).hashiTransfers;
+    if (!previous || !Object.keys(previous).length) return current;
+    const records = { ...parseTransferRecords(previous), ...current };
+    await ledger.setAndWait('hashiTransfers', records);
+    if (legacy) await legacy.replaceAndWait({}, ['hashiTransfers']);
+    else await storage.set({ hashiTransfers: {} });
+    return records;
+  }
+
   return {
+    isResetting: () => state.keyringService.isResetting,
+    captureSigningGuard: (wallet) => {
+      const guard = captureWalletResetGuard(state);
+      return () => {
+        guard();
+        const selected = resolveHashiWallet(state);
+        if (selected.soraAccountId !== wallet.soraAccountId || selected.ethereumAddress !== wallet.ethereumAddress) {
+          throw new HashiError('hashi_account_not_signable');
+        }
+      };
+    },
     isEnabled: () => state.actionCapabilityService.isActionEnabled('hashiBridge'),
     isMainnet: () => SORA_NETWORK_NAME === SORA_MAINNET,
 
@@ -110,8 +147,8 @@ export function createHashiEnvironment(state: State): HashiEnvironment {
       return 'unknown';
     },
 
-    load: async () => (await storage.get(['hashiTransfers'])).hashiTransfers,
-    save: (records) => storage.set({ hashiTransfers: records }),
+    load: loadRecords,
+    save: (records) => ledger.setAndWait('hashiTransfers', records),
     now: () => Date.now(),
     newId: () => `hashi-${globalThis.crypto.randomUUID()}`,
     wait: (ms) => new Promise((resolve) => setTimeout(resolve, ms)),

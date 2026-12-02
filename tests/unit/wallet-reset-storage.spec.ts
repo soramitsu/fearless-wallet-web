@@ -155,6 +155,7 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     const sora = apiSora as unknown as { account?: { pair: unknown } };
     expect(sora.account?.pair).toBe(service.getPair(address));
     vi.mocked(state.poolsService.unsubscribePools).mockClear();
+    Object.assign(fixture.data, { 'fw:hashiTransfers': { 'pending-transfer': {} } });
     const result = track(new Extension(state).handle('public-reset', 'pri(keyring.reset)', null));
     await drain(false);
     expect(service.currentAccountSubject.value).toBeNull();
@@ -165,6 +166,7 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     expect(service.getPair(address)).not.toBeNull();
     await drain();
     expect(await result).toEqual({ value: true });
+    expect(fixture.data['fw:hashiTransfers']).toBeUndefined();
   });
 
   it('waits for storage before reporting reset or clearing the master password and live pair', async () => {

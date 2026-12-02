@@ -335,7 +335,7 @@ type EventLike = {
 export function readSoraExtrinsicOutcome(
   events: readonly EventLike[],
   extrinsicIndex: number
-): { success: boolean; requestHash: string | null } {
+): { success: boolean; requestHash: string | null; dispatchFailed?: true } {
   const own = events.filter(({ phase }) => phase.isApplyExtrinsic && phase.asApplyExtrinsic.toNumber() === extrinsicIndex);
 
   return readSoraEventsOutcome(own.map(({ event }) => event));
@@ -344,12 +344,13 @@ export function readSoraExtrinsicOutcome(
 /** The outcome of an extrinsic from its own events (polkadot-js passes these to `send` callbacks). */
 export function readSoraEventsOutcome(
   events: readonly { section: string; method: string; data: readonly { toHex?: () => string; toString: () => string }[] }[]
-): { success: boolean; requestHash: string | null } {
+): { success: boolean; requestHash: string | null; dispatchFailed?: true } {
   const success = events.some(({ section, method }) => section === 'system' && method === 'ExtrinsicSuccess');
   const failed = events.some(({ section, method }) => section === 'system' && method === 'ExtrinsicFailed');
   const registered = events.filter(({ section, method }) => section === 'ethBridge' && method === 'RequestRegistered');
 
-  if (!success || failed || registered.length !== 1) return { success: success && !failed && registered.length === 1, requestHash: null };
+  if (failed && !success) return { success: false, requestHash: null, dispatchFailed: true };
+  if (!success || failed || registered.length !== 1) return { success: false, requestHash: null };
 
   const value = registered[0].data[0];
   const hash = (value?.toHex?.() ?? value?.toString() ?? '').toLowerCase();
@@ -430,10 +431,20 @@ export function parseTransferRecords(value: unknown): HashiTransferRecords {
     // A record whose next step depends on a hash it does not have cannot be followed.
     if (status === 'sora-pending' && !item.soraTxHash) continue;
     if ((status === 'awaiting-approvals' || status === 'ready-to-claim') && !item.requestHash) continue;
-    if ((status === 'claim-pending' || status === 'deposit-pending' || status === 'awaiting-sora') && !item.ethTxHash) continue;
+    const missingDeposit = direction === 'ethereum-to-sora' && item.error === 'hashi_broadcast_dropped' &&
+      (status === 'ready-to-deposit' || status === 'deposit-pending');
+    if ((status === 'claim-pending' || status === 'deposit-pending' || status === 'awaiting-sora') && !item.ethTxHash && !missingDeposit) continue;
     if (status === 'approve-pending' && !(item.approveTxHashes as string[] | undefined)?.length) continue;
 
-    records[id] = item as unknown as HashiTransferRecord;
+    const record = { ...item } as unknown as HashiTransferRecord;
+    if (missingDeposit) record.status = 'deposit-pending';
+    for (const field of ['soraSignedAtBlock', 'soraNonce', 'soraScannedThrough', 'soraExpiresByBlock'] as const) {
+      const n = record[field];
+      if (n !== undefined && (!Number.isSafeInteger(n) || n < 0)) delete record[field];
+    }
+    if (record.soraScannedThrough !== undefined && record.soraScannedThrough < (record.soraSignedAtBlock ?? 0)) delete record.soraScannedThrough;
+    if (record.soraExpiresByBlock !== undefined && record.soraExpiresByBlock <= (record.soraSignedAtBlock ?? 0)) delete record.soraExpiresByBlock;
+    records[id] = record;
   }
 
   return records;

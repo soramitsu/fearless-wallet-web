@@ -1,6 +1,6 @@
-import type { HashiTransferRecords } from '@/hashi/types';
 import { type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type WordCount } from '../../services';
+import type { HashiTransferRecords } from '@/hashi/types';
 import type { NftTx, NftSettings } from '@extension-base/services/nft-service/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { ScamInfo } from '@extension-base/services/scam-service/types';

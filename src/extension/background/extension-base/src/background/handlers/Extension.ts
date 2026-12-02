@@ -2950,6 +2950,7 @@ export default class Extension extends FWExtensionBase {
       // There is no message that returns the master password: it stays in the background.
       case 'pri(keyring.reset)':
         return this.state.keyringService.resetWallet(async () => {
+          await this.hashi.prepareForWalletReset();
           await this.state.requestService.resetWallet();
           await this.state.tonConnectService?.resetWallet();
           await this.state.walletConnectDappService.resetWallet();

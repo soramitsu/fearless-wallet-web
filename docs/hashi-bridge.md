@@ -35,7 +35,7 @@ The recipient is always the same wallet's other account; the user cannot type an
   claims XOR through the bridge contract, as the XOR claims that succeeded on mainnet on 2026-11-24 did.
 - **No SubQuery.** The SORA indexer did not answer on 2026-11-25 (both gateways: "failure to get a peer"). The request
   hash comes from the block's events, and a SORA
-  transfer whose confirmation was lost is found by scanning its era (80 blocks from where it was signed).
+  transfer whose confirmation was lost is located by scanning finalized blocks in batches of up to 80. The wallet resumes from its saved position.
 - **TBCD** is left out: SORA multiplies and divides its bridge amounts by `denomination.denominator` (1e38).
 - **Pinned contracts.** The bridge contract `0x313416870A4da6F12505a550B67bB73c8E21D5d3` and the VAL master
   `0xd1eEB2f30016FFfd746233Ee12c486E7Ca8eFeF1` are compiled in. SORA's `bridgeContractAddress(0)` and
@@ -46,22 +46,20 @@ The recipient is always the same wallet's other account; the user cannot type an
 
 ## Records and recovery
 
-Transfers are stored in wallet storage (`hashiTransfers`), written before each transaction leaves the wallet, and
-followed while the screen is open (every 20 seconds):
+The wallet saves each transaction hash in `fw:hashiTransfers` before broadcast. It checks open transfers every 20 seconds while the bridge screen is open and the release policy permits it. A wallet reset clears the ledger with the account records.
 
 | Status | Next step |
 |---|---|
-| `sora-pending` | Found in its block → `awaiting-approvals`; past its era and in no block → `failed` (nothing moved) |
+| `sora-pending` | A finalized registration advances to `awaiting-approvals`. Expiry ends the transfer only after an uninterrupted search and a finalized nonce check. |
 | `awaiting-approvals` | `ApprovalsReady` → `ready-to-claim` (or `complete` if `used`) |
 | `ready-to-claim` | User claims → `claim-pending` |
-| `claim-pending` | Receipt 1 → `complete`; reverted or dropped → `ready-to-claim` again |
-| `approve-pending` | Receipt 1 → `ready-to-deposit`; reverted or refused → `failed` (nothing moved) |
+| `claim-pending` | Finalized success or confirmed contract use completes the claim. A finalized revert allows another claim. |
+| `approve-pending` | Finalized approval enables the deposit. A finalized revert or explicit refusal ends the attempt. |
 | `ready-to-deposit` | User sends the deposit → `deposit-pending` |
-| `deposit-pending` | Receipt 1 → `awaiting-sora`; reverted → `failed`; dropped → `ready-to-deposit` |
+| `deposit-pending` | Finalized success advances to `awaiting-sora`. A finalized revert ends the deposit. A missing receipt keeps the deposit pending. |
 | `awaiting-sora` | `Done` on SORA → `complete` |
 
-While a transfer's outcome is unknown (`*-pending`), nothing else is signed for that wallet. A claim can be sent again
-at any time; claiming twice is impossible because the contract marks the request as used.
+A pending transaction reserves the wallet against another send. The wallet checks the active account, authentication and release policy before signing and again before broadcast. An older deposit whose original hash was lost requires independent reconciliation.
 
 ## Policy
 
@@ -70,12 +68,6 @@ fund-moving capability on only with funded route evidence, and none exists. Remo
 
 ## Open before it can be turned on
 
-- No wallet-reset guard (`captureWalletResetGuard`): every other send path checks one before signing.
-- A deposit one node does not know, after its nonce was used, returns to `ready-to-deposit`. A lagging node can say
-  that of a mined deposit, so sending again could deposit twice.
-- `hashi_sora_not_included` is decided from one node's unfinalized blocks without checking the account nonce, so a
-  retry could send twice. Inclusion is recorded before finality, and a retracted request waits forever.
-- `hashiTransfers` is cached in memory and not handled by a wallet reset.
 - VAL: no claim under signature version V3 and no VAL deposit was checked.
 - A full round trip signed by this wallet with real funds.
 

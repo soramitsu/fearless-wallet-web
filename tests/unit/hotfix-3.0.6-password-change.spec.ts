@@ -515,6 +515,7 @@ describe('3.0.6 review: queued writes, committed changes and reset', () => {
   it('archives native wallets, retains TON and removes active records before clearing memory', async () => {
     const stored = {
       ...structuredClone(records),
+      'fw:hashiTransfers': { 'pending-transfer': {} },
       'fw:address:0x01': { address: 'contact' },
       'fw:contract:0x02': { address: 'contract' },
       'fw:ton:one': { name: 'TON', address: 'one', cipherSeed: 'x', publicKeyHex: '0'.repeat(64) },
@@ -534,6 +535,7 @@ describe('3.0.6 review: queued writes, committed changes and reset', () => {
         'fw:address:0x01',
         'fw:contract:0x02',
         'fw:legacyPasswordPrompt',
+        'fw:hashiTransfers',
       ].sort()
     );
     const archives = Object.keys(vi.mocked(writeWalletRecords).mock.calls[0][0]);

@@ -10,7 +10,7 @@ import Extension from '@extension-base/background/handlers/Extension';
 import type State from '@extension-base/background/handlers/State';
 
 let order: string[];
-let ledger: ReturnType<typeof vi.fn>;
+let ledger: ReturnType<typeof vi.fn<() => Promise<void>>>;
 let extension: Extension;
 let requests: ReturnType<typeof vi.fn>;
 let incoming: ReturnType<typeof vi.fn>;

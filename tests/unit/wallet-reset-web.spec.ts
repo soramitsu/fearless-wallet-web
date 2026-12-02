@@ -19,7 +19,6 @@ vi.mock('@extension-base/services/keyring-service/LegacyNetworkEnrollment', () =
 vi.mock('@extension-base/services', () => ({}));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 
-import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import { createHashiEnvironment } from '@extension-base/services/hashi-bridge-service/environment';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
@@ -33,6 +32,7 @@ import Extension from '@extension-base/background/handlers/Extension';
 import WalletConnectRetiredSessions from '@extension-base/stores/WalletConnectRetiredSessions';
 import { enrollLegacyAccountNetworks } from '@extension-base/services/keyring-service/LegacyNetworkEnrollment';
 import { WEB_PASSWORD_RECORD_KEY, WEB_RESET_PASSWORD_KEY } from '@extension-base/stores/WebPasswordRecord';
+import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import { bulkReads, stubStringKeyRange } from '../helpers/string-key-range';
 import historical from '../fixtures/upgrade/s1-2.6.3-per-account-passwords.json';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';

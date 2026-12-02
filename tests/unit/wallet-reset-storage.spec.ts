@@ -49,7 +49,6 @@ vi.mock('@extension-base/services', () => ({}));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
-import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import { createHashiEnvironment } from '@extension-base/services/hashi-bridge-service/environment';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import Extension from '@extension-base/background/handlers/Extension';
@@ -61,6 +60,7 @@ import AccountsStore from '@extension-base/stores/Accounts';
 import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import CurrentAccountStore from '@extension-base/stores/CurrentAccountStore';
 import KeyringStore from '@extension-base/stores/KeyringStore';
+import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import type { TonStoreAccount } from '@extension-base/stores/TonStore';
 import type { KeyringPair$Json as KeyringPairJson, KeypairType } from '@subwallet/keyring/types';
 import { api as apiSora } from '@/sora';

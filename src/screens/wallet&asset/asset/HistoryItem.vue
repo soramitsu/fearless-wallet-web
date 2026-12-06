@@ -46,7 +46,9 @@ export default defineComponent({ name: 'HistoryItem' ,
       return getSignTransfer(this.historyElement, this.address, this.network);
     },
     address() {
-      if (BaseApi.isEthereumNetwork(this.network.toLowerCase())) return this.accountsStore.selectedWallet.ethereumAddress;
+      if (BaseApi.isEthereumNetwork(this.network.toLowerCase()) || this.networksStore.getNetwork(this.network)?.ecosystem === 'ethereum') {
+        return this.accountsStore.selectedWallet.ethereumAddress;
+      }
       // A universal wallet's Substrate address is not its Bitcoin, Iroha or Solana account.
       if (
         BaseApi.isBitcoinNetwork(this.network) ||

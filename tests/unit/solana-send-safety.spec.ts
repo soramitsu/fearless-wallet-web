@@ -961,7 +961,7 @@ describe('Solana RPC endpoints and balances', () => {
     const fetchFn = vi.fn(async (url: string | URL, init?: RequestInit) => {
       urls.push(url.toString());
 
-      if (url.toString().includes('api.mainnet-beta')) return new Response('rate limited', { status: 429 });
+      if (url.toString().includes('solana-rpc.publicnode.com')) return new Response('rate limited', { status: 429 });
 
       const { id } = JSON.parse(init?.body as string);
 
@@ -970,7 +970,7 @@ describe('Solana RPC endpoints and balances', () => {
     const client = new SolanaRpcClient({ fetchFn });
 
     await expect(client.getBalance(recipient)).resolves.toBe(42);
-    expect(urls).toEqual(['https://api.mainnet-beta.solana.com', 'https://solana-rpc.publicnode.com']);
+    expect(urls).toEqual(['https://solana-rpc.publicnode.com', 'https://public.rpc.solanavibestation.com']);
     expect(client.rpcUrls.some((url) => url.includes('soramitsu'))).toBe(false);
   });
 

@@ -31,7 +31,7 @@ const CONNECT_TIMEOUT_MS = 30_000;
 const PAGE_TIMEOUT_MS = 20_000;
 const EVALUATION_TIMEOUT_MS = 5_000;
 const RDP_REQUEST_TIMEOUT_MS = 5_000;
-const EXPECTED_EXTENSION_ID = '{23b9f52e-e9d7-4180-9126-fc9063e57c1a}';
+const EXPECTED_EXTENSION_ID = require('../src/extension/makeManifest.cjs')('firefox').browser_specific_settings.gecko.id;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 

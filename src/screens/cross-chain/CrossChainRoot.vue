@@ -10,6 +10,12 @@
     <ContentForm fillHeight>
       <Scroll>
         <div class="route-builder">
+          <section v-if="hashiAvailable" class="hashi-entry" data-testid="crossChainHashiEntry">
+            <strong>{{ t('hashiBridge.entryTitle') }} · {{ t('hashiBridge.title') }}</strong>
+            <span>{{ t('hashiBridge.entryBody') }}</span>
+            <FButton type="secondary" width="100%" text="hashiBridge.open" data-testid="crossChainOpenHashi" @click="openHashi()" />
+          </section>
+
           <section v-if="crossChainPaused" class="paused-state" role="status" data-testid="crossChainPaused">
             <Icon icon="info" className="state-icon" :hover="false" />
             <strong>{{ t('crossChainPage.pausedTitle') }}</strong>
@@ -91,7 +97,15 @@
 
             <small v-for="(warning, index) in localizedWarnings" :key="index">{{ warning }}</small>
 
-            <span v-if="!selectedRoute.enabled" class="route-disabled">{{ localizedDisabledReason }}</span>
+            <FButton
+              v-if="selectedRoute.providerId === 'sora-evm-bridge' && hashiAvailable"
+              type="secondary"
+              width="100%"
+              text="hashiBridge.open"
+              data-testid="crossChainRouteOpenHashi"
+              @click="openHashi(selectedRoute.originChainId === '1' ? 'ethereum-to-sora' : 'sora-to-ethereum')"
+            />
+            <span v-else-if="!selectedRoute.enabled" class="route-disabled">{{ localizedDisabledReason }}</span>
             <span v-else-if="!accountCapability.signable" class="route-disabled">{{ accountCapability.reason }}</span>
           </div>
 
@@ -118,11 +132,18 @@
                   <strong>{{ provider.displayName }}</strong>
                   <small>{{ provider.protocol }}</small>
                 </span>
-                <em :class="`provider-status provider-status--${provider.availability}`">
-                  {{ providerStatus(provider.availability) }}
+                <em :class="`provider-status provider-status--${providerAvailability(provider)}`">
+                  {{ providerStatus(providerAvailability(provider)) }}
                 </em>
               </div>
               <p>{{ providerReason(provider) }}</p>
+              <FButton
+                v-if="provider.id === 'sora-evm-bridge' && hashiAvailable"
+                type="secondary"
+                size="small"
+                text="hashiBridge.open"
+                @click="openHashi()"
+              />
             </article>
 
             <p class="other-ecosystems">{{ t('crossChainPage.otherEcosystems') }}</p>
@@ -183,6 +204,8 @@ const network = computed(() =>
 );
 const actions = computed(() => extensionStore.features?.actions ?? {});
 const providerCapabilities = computed(() => buildCrossChainProviderCapabilities(actions.value));
+/** HASHI runs SORA ↔ Ethereum in its own screen (claim and recovery included), outside the one-transaction routes. */
+const hashiAvailable = computed(() => extensionStore.features?.actions?.hashiBridge === true);
 const reviewedRoutes = computed(() => {
   if (!selectedAsset.value || !network.value) return [];
 
@@ -264,7 +287,7 @@ const localizedEstimatedTime = computed(() => {
 const localizedWarnings = computed(() => {
   if (!selectedRoute.value) return [];
   if (selectedRoute.value.providerId === 'sora-evm-bridge') {
-    return [t('crossChainPage.route.noFundsSubmitted')];
+    return hashiAvailable.value ? [] : [t('crossChainPage.route.noFundsSubmitted')];
   }
 
   return [
@@ -295,6 +318,8 @@ const crossChainPaused = computed(() => {
 
   const policyRoutes = reviewedRoutes.value.filter(({ providerId }) => providerId !== 'sora-evm-bridge');
   if (policyRoutes.length) return policyRoutes.every((route) => isRoutePausedByCapability(route, actions.value));
+  // Before an asset is chosen, HASHI is a transfer between networks this version does make.
+  if (!selectedAsset.value && hashiAvailable.value) return false;
 
   return (
     providerCapabilities.value.some(({ availability }) => availability === 'action-disabled') &&
@@ -307,6 +332,8 @@ const sendAlternative = computed(() => {
 
   return { assetId: selectedAsset.value.assetId, network: network.value.name };
 });
+const providerAvailability = (provider: CrossChainProviderCapability): CrossChainProviderAvailability =>
+  provider.id === 'sora-evm-bridge' && hashiAvailable.value ? 'available' : provider.availability;
 const providerStatus = (availability: CrossChainProviderAvailability): string => {
   if (availability === 'available') return t('crossChainPage.providerStatus.reviewed');
   if (availability === 'action-disabled') return t('crossChainPage.providerStatus.disabled');
@@ -314,6 +341,7 @@ const providerStatus = (availability: CrossChainProviderAvailability): string =>
   return t('crossChainPage.providerStatus.unavailable');
 };
 const providerReason = (provider: CrossChainProviderCapability): string => {
+  if (provider.id === 'sora-evm-bridge' && hashiAvailable.value) return t('hashiBridge.entryBody');
   if (provider.availability === 'unavailable') {
     return t(
       provider.id === 'sora-evm-bridge'
@@ -357,6 +385,10 @@ watch(
 function openSendAlternative(): void {
   if (!sendAlternative.value) return;
   router.push({ name: Components.SendForm, params: sendAlternative.value });
+}
+
+function openHashi(direction?: 'sora-to-ethereum' | 'ethereum-to-sora'): void {
+  router.push({ name: Components.HashiBridge, query: direction ? { direction } : {} });
 }
 
 function continueRoute(): void {
@@ -532,6 +564,21 @@ select {
   background: $default-background-color;
   color: $plain-white;
   font: inherit;
+}
+
+.hashi-entry {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 14px 16px;
+  border: $default-border;
+  border-left: 2px solid $success-color;
+  border-radius: 10px;
+
+  span {
+    color: $gray-color;
+    line-height: 1.4;
+  }
 }
 
 .paused-state {

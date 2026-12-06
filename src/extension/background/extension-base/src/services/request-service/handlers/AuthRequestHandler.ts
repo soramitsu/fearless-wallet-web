@@ -135,7 +135,7 @@ export class AuthRequestHandler {
     // Explicit replacement (including reset) supersedes an outstanding startup
     // read. Its new grants still remain unavailable until the write commits.
     if (!this.authorizeWrites) this.initializeAuthorizations({});
-    return this.authorizeWrites!.replace(structuredClone(data), true).then(() => { callback?.(); });
+    return this.authorizeWrites!.replace(data, true).then(() => { callback?.(); });
   }
 
   private trackEvmAuthorization(data: AuthUrls, initial = false): void {
@@ -237,22 +237,25 @@ export class AuthRequestHandler {
     update(await this.getAuthList());
   }
 
-  public async getAuthList(): Promise<AuthUrls> {
-    if (!this.authorizeLoaded) {
-      if (!this.authorizeLoading) {
-        this.authorizeLoading = this.authorizeStore.getAndWait(AUTH_URLS_KEY).then((data) => {
-          if (!this.authorizeLoaded) this.initializeAuthorizations(data ?? {});
-        }).finally(() => { this.authorizeLoading = undefined; });
-      }
-      await this.authorizeLoading;
+  private async loadAuthorizations(): Promise<void> {
+    if (this.authorizeLoaded) return;
+    if (!this.authorizeLoading) {
+      this.authorizeLoading = this.authorizeStore.getAndWait(AUTH_URLS_KEY).then((data) => {
+        if (!this.authorizeLoaded) this.initializeAuthorizations(data ?? {});
+      }).finally(() => { this.authorizeLoading = undefined; });
     }
+    await this.authorizeLoading;
+  }
+
+  public async getAuthList(): Promise<AuthUrls> {
+    if (!this.authorizeLoaded) await this.loadAuthorizations();
     return structuredClone(this.authorizeCached);
   }
 
   public async mutateAuthorizations(update: (entries: AuthUrls) => void): Promise<AuthUrls> {
     const resetRevision = this.keyringService.walletResetRevision;
     this.assertWalletAvailable(resetRevision);
-    await this.getAuthList();
+    await this.loadAuthorizations();
     await this.authorizeWrites!.mutate((entries) => { this.assertWalletAvailable(resetRevision); update(entries); });
     return structuredClone(this.authorizeCached);
   }
@@ -350,7 +353,7 @@ export class AuthRequestHandler {
     this.assertWalletAvailable(resetRevision);
     // Every connect path ends here, and a site can skip the page's own check.
     if (await checkIfDenied(url)) throw new Error('This site is blocked by the phishing protection');
-    await this.getAuthList();
+    await this.loadAuthorizations();
     this.assertWalletAvailable(resetRevision);
     const authList = this.authorizeCached;
 
@@ -424,7 +427,7 @@ export class AuthRequestHandler {
 
   public async ensureUrlAuthorized(url: string): Promise<boolean> {
     const idStr = stripUrl(url);
-    await this.getAuthList();
+    await this.loadAuthorizations();
     const entry = this.authorizeCached[idStr];
 
     if (!entry || entry.isAllowed !== true) {
@@ -435,7 +438,7 @@ export class AuthRequestHandler {
   }
 
   public async ensureAccountAuthorized(url: string, address: string): Promise<boolean> {
-    await this.getAuthList();
+    await this.loadAuthorizations();
     this.getSigningAuthorizationRevision(url, 'substrate', address);
     return true;
   }

@@ -29,6 +29,9 @@ export type TrackableResult = {
     isDropped: boolean;
     isInvalid: boolean;
     isUsurped: boolean;
+    /** The block that includes the extrinsic, while `isInBlock` (or `isFinalized`) holds. */
+    asInBlock?: { toHex: () => string };
+    asFinalized?: { toHex: () => string };
   };
   dispatchError?: {
     isModule: boolean;
@@ -121,7 +124,16 @@ function inBlockOutcome(extrinsic: TrackableExtrinsic, hash: string, result: Tra
 
 export function sendAndTrackExtrinsic(
   extrinsic: TrackableExtrinsic,
-  { timeoutMs = CROSS_CHAIN_INCLUSION_TIMEOUT_MS }: { timeoutMs?: number } = {}
+  {
+    timeoutMs = CROSS_CHAIN_INCLUSION_TIMEOUT_MS,
+    onIncluded,
+    finalizedOnly = false,
+  }: {
+    timeoutMs?: number;
+    finalizedOnly?: boolean;
+    /** Receives the first in-block (or finalized) result, before the outcome settles: its block and own events. */
+    onIncluded?: (result: TrackableResult) => void;
+  } = {}
 ): Promise<TrackedSendOutcome> {
   const hash = normalizeExtrinsicHash(extrinsic.hash.toHex());
 
@@ -146,7 +158,10 @@ export function sendAndTrackExtrinsic(
     const onResult = (result: TrackableResult) => {
       const { status } = result;
 
-      if (status.isInBlock || status.isFinalized) settle(inBlockOutcome(extrinsic, hash, result));
+      if (status.isFinalized || (status.isInBlock && !finalizedOnly)) {
+        if (!settled) onIncluded?.(result);
+        settle(inBlockOutcome(extrinsic, hash, result));
+      }
       // This node's revalidation found it invalid; see CROSS_CHAIN_EXTRINSIC_INVALID for why that is not final.
       else if (status.isInvalid) {
         settle({ kind: 'failed', hash, reason: CROSS_CHAIN_EXTRINSIC_INVALID, included: false });

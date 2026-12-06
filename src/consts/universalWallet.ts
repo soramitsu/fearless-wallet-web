@@ -31,7 +31,7 @@ const UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS = {
 } as const;
 
 const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
-  mainnet: 'https://api.mainnet-beta.solana.com',
+  mainnet: 'https://solana-rpc.publicnode.com',
   devnet: 'https://api.devnet.solana.com',
 } as const;
 
@@ -39,7 +39,7 @@ const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
 // node. Balances, blockhashes, simulation and broadcast all come from these;
 // nothing on the send path depends on the si.soramitsu.io indexer.
 const UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS = {
-  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://solana-rpc.publicnode.com', 'https://solana.drpc.org'],
+  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://public.rpc.solanavibestation.com'],
   devnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet],
 } as const;
 
@@ -147,11 +147,10 @@ const UNIVERSAL_WALLET_SOLANA_NETWORKS = {
     id: 'solana-devnet',
     chainId: 'solana:devnet',
     name: 'Solana Devnet',
-    indexerUrl: UNIVERSAL_WALLET_INDEXERS.solana,
     rpcUrl: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     historyApi: {
       type: 'solana',
-      url: UNIVERSAL_WALLET_INDEXERS.solana,
+      url: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     },
     enabledByDefault: false,
     nativeAsset: {
@@ -232,6 +231,12 @@ const UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY: UniversalWalletChainRegistryE
   slip44CoinType: 607,
   endpoints: [
     {
+      id: 'ton-mainnet-rpc',
+      kind: 'rpc',
+      url: 'https://tonapi.io',
+      readOnly: false,
+    },
+    {
       id: 'ton-mainnet-indexer',
       kind: 'indexer',
       url: UNIVERSAL_WALLET_INDEXERS.ton,
@@ -282,12 +287,6 @@ const UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY: UniversalWalletChainRegistr
   derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.solanaDefault,
   slip44CoinType: 501,
   endpoints: [
-    {
-      id: 'solana-devnet-indexer',
-      kind: 'indexer',
-      url: UNIVERSAL_WALLET_SOLANA_NETWORKS.devnet.indexerUrl,
-      readOnly: true,
-    },
     {
       id: 'solana-devnet-rpc',
       kind: 'rpc',

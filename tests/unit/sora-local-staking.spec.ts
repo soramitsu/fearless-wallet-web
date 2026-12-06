@@ -256,6 +256,28 @@ describe('wallet-owned staking adapter', () => {
     expect((await adapter.getElectedValidators('0'))[0].address).toBe('legacy');
   });
 
+  it('fills missing pages once per overview and keeps legacy exposures for other validators', async () => {
+    const { adapter, staking } = setup();
+    const overview = option({ total: '10', own: '3' });
+    staking.erasStakersOverview = { entries: vi.fn().mockResolvedValue([
+      [key(1, 'solo1'), overview], [key(1, 'paged'), overview], [key(1, 'solo2'), overview],
+    ]) };
+    staking.erasStakersPaged = { entries: vi.fn().mockResolvedValue([
+      [key(1, 'solo2', 0), option(null)],
+      [key(1, 'paged', 0), option({ pageTotal: '7', others: [{ who: 'alice', value: '7' }] })],
+      [key(1, 'paged', 1), option({ pageTotal: '0', others: [] })],
+    ]) };
+    staking.erasStakersClipped.entries.mockResolvedValue([
+      [key(1, 'solo1'), exposure(1n, [])], [key(1, 'legacy'), exposure(4n, [])],
+    ]);
+    expect(await adapter.getElectedValidators('1')).toEqual([
+      { address: 'paged', total: '10', own: '3', others: [{ who: 'alice', value: '7' }] },
+      { address: 'solo1', total: '10', own: '3', others: [] },
+      { address: 'solo2', total: '10', own: '3', others: [] },
+      { address: 'legacy', total: '4', own: '4', others: [] },
+    ]);
+  });
+
   it('keeps recovery payee change and unclaimed payout pages in one atomic batch', async () => {
     const { adapter, staking, tx, client, pair } = setup();
     tx.payoutStakersByPage = call('payoutStakersByPage', 3);

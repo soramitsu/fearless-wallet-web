@@ -31,7 +31,10 @@ next connection to the same chain. A worker that wakes up or restarts downloads 
   chain's runtime has been upgraded since, the connection uses the node's new metadata, which then replaces the saved
   one.
 - A downloaded runtime is saved 5 s after its connection is ready (`METADATA_SAVE_DELAY_MS`), once its first balances
-  have been asked for. It is saved only if the node serves the chain the registry lists.
+  have been asked for. It is saved only if the node serves the chain the registry lists. The wallet checks the
+  1 KiB–16 MiB size limit before serializing it. New records store SCALE bytes with a SHA-256 checksum covering the
+  chain, spec version and payload. Existing hexadecimal records keep their original checksum and are replaced on
+  the next runtime save. Browsers without native hex conversion use a 64 KiB scratch buffer for the conversion.
 - A record that is malformed, cut short, does not match its SHA-256 digest or holds a metadata version the wallet
   cannot read is deleted, and the node's own metadata is used. If a saved runtime passes those checks but the API still
   cannot set it up ("Unable to initialize the API"), it is deleted too, and the network connects again without it.

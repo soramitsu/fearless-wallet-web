@@ -203,6 +203,7 @@ build/reports/bitcoin-broadcast-evidence-template.json`,
 - Verify the packed Chrome artifact matches the tagged commit: its
   `extension-build-metadata.json` `sourceCommit` is the tagged commit and
   `sourceDirty` is `false`.
+- Set `FIREFOX_LISTING=fearless-wallet` for the original Mozilla listing when building the ZIP, reproducing it from source and running the Firefox smoke test. The default targets `fearless-wallet-extension`. Check the add-on ID against the intended listing before uploading.
 - Firefox packages carry no Git provenance, so AMO reviewers can rebuild them
   from a source archive. Verify the uploaded Firefox ZIP by rebuilding
   `yarn build:extension:firefox:zip` from `git archive <tag>` (the AMO source

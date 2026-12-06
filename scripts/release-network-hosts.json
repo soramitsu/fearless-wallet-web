@@ -47,8 +47,14 @@
         "api.devnet.solana.com",
         "solana-rpc.publicnode.com",
         "public.rpc.solanavibestation.com",
-        "solana.drpc.org",
         "solscan.io"
+      ]
+    },
+    {
+      "reason": "Block explorers the HASHI bridge screen (src/screens/hashi/HashiBridgeRoot.vue) links to: a transfer's SORA extrinsic on Subscan and its Ethereum transaction on Etherscan. Opened in a browser tab on the user's request; the wallet requests nothing from them.",
+      "hosts": [
+        "sora.subscan.io",
+        "etherscan.io"
       ]
     },
     {
@@ -344,7 +350,17 @@
         "api-shiden.n.dwellir.com",
         "api-unique.dwellir.com",
         "api-unique.n.dwellir.com",
+        "asset-hub-kusama-rpc.n.dwellir.com",
+        "asset-hub-polkadot-rpc.n.dwellir.com",
+        "astar-rpc.n.dwellir.com",
+        "bridge-hub-kusama-rpc.n.dwellir.com",
+        "bridge-hub-polkadot-rpc.n.dwellir.com",
         "darwinia-rpc.dwellir.com",
+        "heima-rpc.n.dwellir.com",
+        "karura-rpc.n.dwellir.com",
+        "kusama-rpc.n.dwellir.com",
+        "polkadot-rpc.n.dwellir.com",
+        "shiden-rpc.n.dwellir.com",
         "westend-rpc.dwellir.com",
         "westend-rpc.n.dwellir.com",
         "xxnetwork-rpc.dwellir.com",

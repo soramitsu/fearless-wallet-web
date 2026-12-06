@@ -185,6 +185,7 @@ export class SoraStaking {
       overviews.map(([key, value]: Runtime) => [this.address(key.args[1]), opt(value)])
     );
     const result: Page[] = [];
+    const withPages = new Set<string>();
     for (const [key, optional] of pageEntries) {
       const page = opt(optional);
       if (!page) continue;
@@ -193,6 +194,7 @@ export class SoraStaking {
       if (!overview) throw new Error('Staking exposure overview is missing');
       const index = integer(key.args[2]);
       const own = index === 0 ? raw(overview.own) : 0n;
+      withPages.add(address);
       result.push({
         address,
         page: index,
@@ -207,7 +209,7 @@ export class SoraStaking {
     }
     // Validators without nominators still have an own-stake reward on page 0.
     for (const [address, overview] of metadata) {
-      if (overview && !result.some((page) => page.address === address))
+      if (overview && !withPages.has(address))
         result.push({
           address,
           page: 0,

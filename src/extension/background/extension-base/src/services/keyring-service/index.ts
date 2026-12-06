@@ -23,6 +23,7 @@ import KeyringStore from '@extension-base/stores/KeyringStore';
 import KeyringStoreWeb from '@extension-base/stores/KeyringStoreWeb';
 import { WEB_PASSWORD_RECORD_KEY } from '@extension-base/stores/WebPasswordRecord';
 import { TonKeyringService } from './TonKeyring';
+import { isEthereumAddressRemembered as isAccountEthereumAddress } from './EthereumAddressCheck';
 import { commitMasterEncryptedCopy, upgradeLegacyAccountPassword } from './LegacyPasswordUpgrade';
 import { alreadyPersistedAccountStore, isCurrentAccountPair, updateAccountMetadata } from './AccountMetadata';
 import { removePublicAddress, updatePublicAddress, type PublicAddressUpdateOptions } from './AddressMetadata';
@@ -490,7 +491,7 @@ export class KeyringService {
   getAllSubstrateAccounts() {
     return this.getAllAccounts().filter(
       ({ address, meta }) =>
-        !isEthereumAddress(address) &&
+        !isAccountEthereumAddress(address) &&
         meta.walletEcosystem !== WalletEcosystem.Bitcoin &&
         meta.walletEcosystem !== WalletEcosystem.Solana &&
         meta.walletEcosystem !== WalletEcosystem.Iroha
@@ -498,7 +499,7 @@ export class KeyringService {
   }
 
   getAllEthereumAccounts() {
-    return this.getAllAccounts().filter(({ address }) => isEthereumAddress(address));
+    return this.getAllAccounts().filter(({ address }) => isAccountEthereumAddress(address));
   }
 
   // A linked EVM child is displayed with its parent. An independently imported
@@ -506,12 +507,12 @@ export class KeyringService {
   getAllMainAccounts() {
     const accounts = this.getAllAccounts();
     const linkedEthereumAddresses = new Set(accounts
-      .filter(({ address }) => !isEthereumAddress(address))
+      .filter(({ address }) => !isAccountEthereumAddress(address))
       .map(({ meta }) => (meta.ethereumAddress as string | undefined)?.toLowerCase())
       .filter(Boolean));
     const mainAccounts = accounts
-      .filter(({ address }) => !isEthereumAddress(address) || !linkedEthereumAddresses.has(address.toLowerCase()))
-      .map((account) => isEthereumAddress(account.address) ? {
+      .filter(({ address }) => !isAccountEthereumAddress(address) || !linkedEthereumAddresses.has(address.toLowerCase()))
+      .map((account) => isAccountEthereumAddress(account.address) ? {
         ...account,
         meta: { ...account.meta, walletEcosystem: WalletEcosystem.Evm, ethereumAddress: account.address },
       } : account);
@@ -1302,7 +1303,7 @@ export class KeyringService {
   }
 
   getSubstrateAddress(address: string) {
-    if (!isEthereumAddress(address)) return address;
+    if (!isAccountEthereumAddress(address)) return address;
 
     const accounts = this.getAllSubstrateAccounts();
 
@@ -1312,7 +1313,7 @@ export class KeyringService {
   }
 
   getEthereumAddress(address: string) {
-    if (isEthereumAddress(address)) return address;
+    if (isAccountEthereumAddress(address)) return address;
 
     const accounts = this.getAllAccounts();
     const addresses = this.getAddresses();

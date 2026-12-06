@@ -24,6 +24,7 @@ import type {
   GetNominateNetworkFeeRequest,
   getRewardsRequest,
 } from '@extension-base/services/staking-service/types';
+import type { ValidatorExposure } from '@/sora/types';
 import { soraSubmissionUnknownResponse } from '@/sora/submission';
 import { FPNumber, api as apiSora } from '@/sora';
 import { getUtilityProps } from '@/extension/background/extension-base/src/background/handlers/utils';
@@ -34,6 +35,32 @@ import { IS_EXTENSION } from '@/consts/global';
 import { assertWalletAllowsRecoveryAction, isRecoveryStakingAction, isStoredWalletRecoveryOnly } from '@/util/walletRecoveryActions';
 import { isCapturedSoraPairStillSelected, isLocallySignableSelectedSoraPair } from '@/defi/soraAccountBinding';
 export * from '@/sora/types';
+
+// Legacy runtimes reward only the first 'limit' entries in stable, descending stake order.
+function nominatorRewardStatus(others: ValidatorExposure['others'], address: string, limit: number) {
+  let bestIndex = -1;
+  let bestStake = 0n;
+  for (let i = 0; i < others.length; i++) {
+    if (others[i].who !== address) continue;
+    if (!limit || others.length <= limit) return 'active';
+    const stake = BigInt(others[i].value);
+    if (bestIndex < 0 || stake > bestStake) {
+      bestIndex = i;
+      bestStake = stake;
+    }
+  }
+  if (bestIndex < 0) return 'absent';
+
+  let ahead = 0;
+  for (let i = 0; i < others.length; i++) {
+    const stake = BigInt(others[i].value);
+    if (stake > bestStake || (stake === bestStake && i < bestIndex)) {
+      ahead++;
+      if (ahead === limit) return 'oversubscribed';
+    }
+  }
+  return 'active';
+}
 
 export class StakingService {
   constructor(private state: State) {}
@@ -179,52 +206,40 @@ export class StakingService {
     network: NetworkName,
     myValidators: string[]
   ): Promise<ValidatorStatuses> {
+    const result: ValidatorStatuses = {
+      validatorsOversubscribed: [], validatorsWaiting: [], validatorsActive: [], validatorsInactive: [],
+    };
+    if (!myValidators.length) return result;
+
     const substrateAddress = this.state.keyringService.getSubstrateAddress(_address);
     const ethereumAddress = this.state.keyringService.getEthereumAddress(_address);
-    const address = this.state.formatAddress({ address: substrateAddress, ethereumAddress }, network);
+    // Compare the same case-sensitive SS58 representation that the staking adapter returns.
+    const address = apiSora.formatAddress(this.state.formatAddress({ address: substrateAddress, ethereumAddress }, network));
     const max = this.maxNominatorRewardedPerValidator();
     const activeEra = await apiSora.staking.getCurrentEra();
     const submittedIn = (await apiSora.staking.getNominations(address))?.submittedIn;
     const electedValidators = await apiSora.staking.getElectedValidators(activeEra);
 
-    // all nominations that are oversubscribed
-    const validatorsOversubscribed = electedValidators
-      .map((exposure) => {
-        if (!max) return null;
+    const defaultStatus = (submittedIn ?? 0) >= +activeEra ? 'waiting' : 'inactive';
+    const statuses = new Map<string, 'active' | 'waiting' | 'inactive' | 'oversubscribed'>();
+    for (const validator of myValidators) statuses.set(validator, defaultStatus);
 
-        const others = [...exposure.others].sort((a, b) => +(b.value ?? 0) - +(a.value ?? 0));
+    for (const { address: validator, others, total } of electedValidators) {
+      if (!statuses.has(validator)) continue;
+      const position = nominatorRewardStatus(others, address, max);
+      if (position === 'oversubscribed') result.validatorsOversubscribed.push(validator);
+      statuses.set(validator, position === 'absent' ? (total === '0' ? 'waiting' : defaultStatus) : position);
+    }
 
-        if (max > others.map(({ who }) => who.toString()).indexOf(address)) return null;
-
-        return myValidators.find((address) => isSameString(address, exposure.address));
-      })
-      .filter((validator): validator is string => !!validator); // && !nomsChilled.includes(nominee)
-
-    // first a blanket find of nominations not in the active set
-    const allValidatorsInactive = myValidators.filter((validator) => {
-      const exposure = electedValidators.find((entry) => isSameString(entry.address, validator));
-      return !exposure?.others.some(({ who }) => isSameString(who, address));
-    });
-
-    // Nominations outside the elected set cannot be active. A newly submitted
-    // nomination is still waiting until the next era, even without an exposure.
-    const validatorsWaiting = allValidatorsInactive.filter((validator) => {
-      if (validatorsOversubscribed.includes(validator)) return false;
-      const exposure = electedValidators.find((entry) => isSameString(entry.address, validator));
-      return exposure?.total === '0' || (submittedIn ?? 0) >= +activeEra;
-    });
-
-    // filter based on all inactives
-    const validatorsActive = myValidators.filter(
-      (validator) => !allValidatorsInactive.includes(validator) && !validatorsOversubscribed.includes(validator) // && !nomsChilled.includes(nominee)
-    );
-
-    // inactive also contains waiting, remove those
-    const validatorsInactive = allValidatorsInactive.filter(
-      (validator) => !validatorsWaiting.includes(validator) && !validatorsOversubscribed.includes(validator) // && !nomsChilled.includes(nominee)
-    );
-
-    return { validatorsOversubscribed, validatorsWaiting, validatorsActive, validatorsInactive };
+    // Oversubscribed validators follow election order. The other lists follow nomination order.
+    for (const validator of myValidators) {
+      switch (statuses.get(validator)) {
+        case 'active': result.validatorsActive.push(validator); break;
+        case 'waiting': result.validatorsWaiting.push(validator); break;
+        case 'inactive': result.validatorsInactive.push(validator); break;
+      }
+    }
+    return result;
   }
 
   public async getRewards({ address, network }: getRewardsRequest): Promise<RewardsResponse> {
@@ -326,17 +341,16 @@ export class StakingService {
   }
 
   public async getMinNominatorBond(validators: FWValidatorInfoFull[], networkName: NetworkName) {
-    const haveFreeValidators = validators.some(({ isOversubscribed }) => !isOversubscribed);
-
-    if (haveFreeValidators || !validators.length || validators.some(({ nominators }) => !nominators.length)) {
-      return await apiSora.staking.getMinNominatorBond();
+    let min: bigint | undefined;
+    for (const { isOversubscribed, nominators } of validators) {
+      if (!isOversubscribed || !nominators.length) return apiSora.staking.getMinNominatorBond();
+      const cutoff = BigInt(nominators[nominators.length - 1].value);
+      if (min === undefined || cutoff < min) min = cutoff;
     }
-
-    const lastNominators = validators.map(({ nominators }) => +nominators[nominators.length - 1].value);
-    const min = Math.min(...lastNominators);
+    if (min === undefined) return apiSora.staking.getMinNominatorBond();
     const precision = getUtilityProps(networkName, this.state).precision;
 
-    return FPNumber.fromCodecValue(min + 1, precision).toNumber();
+    return FPNumber.fromCodecValue(min + 1n, precision).toNumber();
   }
 
   public getMaxNominations() {

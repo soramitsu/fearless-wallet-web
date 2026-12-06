@@ -74,6 +74,20 @@ describe('asset history lifecycle and filtering', () => {
     boundary.networks.history.nodes = [{ id: 'reward', method: 'rewarded' }, { id: 'send', method: 'transfer' }];
     const { vm, wrapper } = form(); vm.filterHistoryValueUpdate('reward'); await flushPromises(); expect(vm.filteredHistory.map((item: { id: string }) => item.id)).toEqual(['reward']); expect(vm.historyDropdownOption).toHaveLength(3); expect(wrapper.find('[data-testid="historyFilter"]').exists()).toBe(false);
   });
+  it.each([
+    ['Atleta Olympia', 'ethereum', 'evm-address'],
+    ['solana-devnet', 'solana', 'solana-address'],
+  ])('loads non-native token history from the asset screen on %s', async (name, ecosystem, expectedAddress) => {
+    registry[name] = { name, ecosystem, assets: [] };
+    boundary.route.params.selectedNetwork = name;
+    boundary.route.params.assetId = 'selected-token';
+    const { vm } = form();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(vm.isMainNetwork).toBe(false);
+    expect(vm.address).toBe(expectedAddress);
+    expect(boundary.fetch).toHaveBeenCalledWith({ networkName: name, assetId: 'selected-token' });
+  });
+
   it('provides the correct explorer fallback for Solana mainnet and devnet', async () => {
     boundary.route.params.selectedNetwork = 'solana-devnet'; boundary.accounts.balances = []; const { wrapper } = form();
     expect(wrapper.get('[data-testid="solanaExplorerHistory"]').attributes('href')).toBe('https://solscan.io/account/solana-address?cluster=devnet');

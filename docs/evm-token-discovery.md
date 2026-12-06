@@ -50,7 +50,7 @@ passes on the production build unchanged.
   an EVM network that is not a testnet. It also checks for unique addresses in address order, decimals from 0 to 36 and
   no registry asset, and that the index matches the files (token count, SHA-256) and names only MIT sources.
 - Today: Ethereum 2,396, Polygon 966, Arbitrum One 532, BNB Smart Chain 495, OP Mainnet 324, Avalanche C-Chain 294,
-  Polygon zkEVM 30, ZetaChain 8, X Layer 3. Kaia, Viction and Oasys have no open list yet.
+  ZetaChain 8, X Layer 3. Kaia, Viction and Oasys have no open list yet.
 
 ## Reading
 

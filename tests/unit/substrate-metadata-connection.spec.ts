@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { hexToBytes } from '@noble/hashes/utils';
 import polkadotMetadata from '@polkadot/types-support/metadata/static-polkadot';
 import kusamaMetadata from '@polkadot/types-support/metadata/static-kusama';
 import {
@@ -23,7 +24,7 @@ const io = vi.hoisted(() => ({
     emit(event: string, value?: unknown): void;
     chain: { genesisHash: string; specVersion: number; hex: string };
     disconnect: ReturnType<typeof vi.fn>;
-    runtimeMetadata: { toHex: ReturnType<typeof vi.fn> };
+    runtimeMetadata: { initialU8aLength?: number; encodedLength: number; toU8a: ReturnType<typeof vi.fn> };
   }>,
   // What the node the next connection reaches reports.
   chain: { genesisHash: '', specVersion: 0, hex: '' },
@@ -42,7 +43,7 @@ vi.mock('@polkadot/api', () => ({
     readonly disconnect = vi.fn().mockResolvedValue(undefined);
     readonly genesisHash = { toHex: () => this.chain.genesisHash };
     readonly runtimeVersion = { specVersion: { toNumber: () => this.chain.specVersion } };
-    readonly runtimeMetadata = { toHex: vi.fn(() => this.chain.hex) };
+    readonly runtimeMetadata = { initialU8aLength: 0, encodedLength: (this.chain.hex.length - 2) / 2, toU8a: vi.fn(() => hexToBytes(this.chain.hex.slice(2))) };
     constructor(readonly options: { metadata?: Record<string, string> }) { io.apis.push(this as never); }
     on(event: string, listener: Listener) {
       this.listeners.set(event, [...(this.listeners.get(event) ?? []), listener]);
@@ -120,7 +121,7 @@ describe('Substrate connections and saved runtime metadata', () => {
     // Once ready, the runtime is decoded: the hex is not kept in memory.
     await vi.waitFor(() => expect(io.apis[0].options.metadata).toEqual({}));
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);
-    expect(io.apis[0].runtimeMetadata.toHex).not.toHaveBeenCalled();
+    expect(io.apis[0].runtimeMetadata.toU8a).not.toHaveBeenCalled();
     expect(storage.put).not.toHaveBeenCalled();
   });
 
@@ -130,13 +131,18 @@ describe('Substrate connections and saved runtime metadata', () => {
     await handler.initApi(polkadot);
     await settled();
     expect(io.apis[0].options.metadata).toEqual({});
+    const metadata = io.apis[0].runtimeMetadata;
+    metadata.initialU8aLength = metadata.encodedLength;
+    const sizeTraversal = vi.fn(() => { throw new Error('unnecessary size traversal'); });
+    Object.defineProperty(metadata, 'encodedLength', { get: sizeTraversal });
 
     vi.useFakeTimers();
     io.apis[0].emit('ready');
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS - 1);
     expect(storage.put).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(1);
-    await vi.waitFor(() => expect(storage.records.get(GENESIS)).toMatchObject({ specVersion: 1002005, hex: polkadotMetadata }));
+    await vi.waitFor(() => expect(storage.records.get(GENESIS)).toMatchObject({ format: 2, specVersion: 1002005 }));
+    expect(sizeTraversal).not.toHaveBeenCalled();
   });
 
   it('replaces the saved runtime once the chain has upgraded (spec upgrade)', async () => {
@@ -204,8 +210,20 @@ describe('Substrate connections and saved runtime metadata', () => {
     io.apis[0].emit('connected');
     io.apis[0].emit('ready');
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);
-    await vi.waitFor(() => expect(storage.records.get(SORA)).toMatchObject({ specVersion: 100, hex: polkadotMetadata }));
+    await vi.waitFor(() => expect(storage.records.get(SORA)).toMatchObject({ format: 2, specVersion: 100 }));
     expect(handler.api[SORA_NETWORK_NAME].api).toBe(io.apis[0]);
+  });
+
+  it.each(['initialU8aLength', 'encodedLength'] as const)('skips an oversized runtime before serialization using its %s', async (field) => {
+    const { handler, settled, storage } = connect();
+    await handler.initApi(polkadot);
+    await settled();
+    io.apis[0].runtimeMetadata[field] = 16 * 1024 * 1024 + 1;
+    vi.useFakeTimers();
+    io.apis[0].emit('ready');
+    await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);
+    expect(io.apis[0].runtimeMetadata.toU8a).not.toHaveBeenCalled();
+    expect(storage.put).not.toHaveBeenCalled();
   });
 
   it('saves nothing from a node that serves another chain than the registry lists', async () => {
@@ -217,7 +235,7 @@ describe('Substrate connections and saved runtime metadata', () => {
     vi.useFakeTimers();
     io.apis[0].emit('ready');
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);
-    expect(io.apis[0].runtimeMetadata.toHex).not.toHaveBeenCalled();
+    expect(io.apis[0].runtimeMetadata.toU8a).not.toHaveBeenCalled();
     expect(storage.put).not.toHaveBeenCalled();
   });
 
@@ -276,7 +294,7 @@ describe('Substrate connections and saved runtime metadata', () => {
 
     await handler.initApi(polkadot);
     await settled();
-    io.apis[0].runtimeMetadata.toHex.mockImplementation(() => { throw new Error('not decorated'); });
+    io.apis[0].runtimeMetadata.toU8a.mockImplementation(() => { throw new Error('not decorated'); });
     vi.useFakeTimers();
     io.apis[0].emit('ready');
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);

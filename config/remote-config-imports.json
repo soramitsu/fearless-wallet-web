@@ -96,7 +96,7 @@
       "commit": "f2ed4ccf1d3a6376b60ebd69d823a3f7748ddc4b",
       "sourcePath": "chains/v13/chains_dev.json",
       "upstreamSha256": "5726b01a5364d955e250939c71082c03f97da0dc9512ac9d120c6a2085173d05",
-      "ownedSha256": "d404503519fa03257659ba0cbaef68d18af1fb822b51db2790f223f7e3dffb77"
+      "ownedSha256": "95a0df6f5a7008f684733caf48156e5cef802220e124528cebb172bccde517c2"
     },
     {
       "path": "development/fiat/fiats.json",
@@ -3264,7 +3264,7 @@
       "commit": "ca1c2655ff541ae5942d820423962d34fd29d7f9",
       "sourcePath": "chains/v13/chains.json",
       "upstreamSha256": "79a583f08f71139a31e00c825c746891cef50c04aa81318aaa492807757b9cec",
-      "ownedSha256": "7676aab9b30174e44a18542e4ad8bacf844b945a4150978a79e82c2d1fa7deb6"
+      "ownedSha256": "4296f76bcf150131c43871a2af4491230790dc9f84d4feee585a0d56c50e52e8"
     },
     {
       "path": "production/fiat/fiats.json",

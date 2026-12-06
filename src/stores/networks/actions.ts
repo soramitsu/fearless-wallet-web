@@ -22,6 +22,7 @@ import { getFormattedHistory } from '@/helpers/history';
 import { SORA_VAL_ASSET_ID, SORA_XOR_ASSET_ID } from '@/consts/sora';
 import { getFiats } from '@/extension/messaging/price';
 import { UNIVERSAL_WALLET_INDEXERS, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { getSolanaRpcUrls } from '@/util/solanaRpcUrl';
 import { getCanonicalAssetId } from '@/portfolio/assetIdentity';
 
 type Actions = {
@@ -98,15 +99,17 @@ export const actions: Actions = {
       this.history = { ...this.history, [assetId]: historyForAssetId };
     };
 
-    if (serviceType === 'sora') {
+    if (serviceType === 'sora' || serviceType === 'soraSubquery') {
+      const networkAssets = this.getNetwork(networkName)?.assets ?? [];
+      const nativeAsset = networkAssets.find((asset) => asset.isUtility)?.id ?? SORA_XOR_ASSET_ID;
+      const rewardAsset = networkAssets.find((asset) => isSameString(asset.symbol, 'val'))?.id ?? SORA_VAL_ASSET_ID;
       const typedHistory = history as SoraHistoryElement[];
       const historyAssets = typedHistory.reduce(
         (result, item) => {
           const baseAssetId = item.data?.baseAssetId ?? item.data?.assetId;
 
-          const networkJson = this.networks.find(({ name }) => isSora(name));
-          const asset = networkJson?.assets.find(({ currencyId }) => currencyId === baseAssetId);
-          const id = item.method === 'rewarded' ? SORA_VAL_ASSET_ID : (asset?.id ?? SORA_XOR_ASSET_ID);
+          const asset = baseAssetId && networkAssets.find(({ currencyId }) => currencyId === baseAssetId);
+          const id = item.method === 'rewarded' ? rewardAsset : (asset?.id ?? nativeAsset);
 
           if (result[id] === undefined) result[id] = [];
 
@@ -172,15 +175,16 @@ export const actions: Actions = {
 
     if (!externalApi?.history && !isUniversalIndexerNetwork) return;
 
-    const formattedAddress = isSolanaNetwork
-      ? (address ?? wallet.solanaAddress)
-      : isBitcoinNetwork
-        ? (address ?? BaseApi.formatAddress(wallet, networkName))
-        : isIrohaNetwork
-          ? (address ?? BaseApi.formatAddress(wallet, networkName))
+    const isNativeEvm = network.ecosystem === 'ethereum' || isNativeEVMNetwork(networkName);
+    const formattedAddress = isNativeEvm
+      ? wallet.ethereumAddress
+      : isSolanaNetwork
+        ? wallet.solanaAddress
+        : (isBitcoinNetwork || isIrohaNetwork) && address
+          ? address
           : BaseApi.formatAddress(wallet, networkName);
 
-    if (!formattedAddress) return;
+    if (!formattedAddress || (isNativeEvm && !BaseApi.isEthereumAddress(formattedAddress))) return;
 
     const { type, url: historyUrl } = externalApi?.history ?? {
       type: isBitcoinNetwork ? ('bitcoin' as const) : isIrohaNetwork ? ('iroha' as const) : ('solana' as const),
@@ -190,33 +194,27 @@ export const actions: Actions = {
           ? getIrohaHistoryUrl(network.chainId)
           : UNIVERSAL_WALLET_INDEXERS.solana,
     };
-    const url = isSora(networkName) ? externalApi.staking!.url : historyUrl; // TODO remove
 
-    const isNativeEvm = isNativeEVMNetwork(networkName);
     const balances = (accountsStore.balances ?? []) as unknown as TokenGroup[];
 
-    // Prefer the group that holds this network's balance: networks sharing an asset id may be cached apart.
-    const asset = isUniversalIndexerNetwork
-      ? (balances.find(({ balances }) =>
-          balances.some(
-            (balance) =>
-              isSameString(balance.name, networkName) &&
-              (balance.id === assetId || getCanonicalAssetId(balance) === assetId)
-          )
-        ) ?? balances.find(({ groupId }) => groupId === assetId))
-      : isNativeEvm
-        ? balances.find(({ balances, groupId }) =>
-            balances.some(
-              (balance) =>
-                isSameString(balance.name, networkName) &&
-                (groupId === assetId || balance.id === assetId || getCanonicalAssetId(balance) === assetId)
-            )
-          )
-        : getUtilityAsset(balances, networkName);
-
-    if (!asset) return;
-
-    const searchedAsset = asset.balances.find(({ name }) => isSameString(name, networkName));
+    // Group IDs may be shared by chains or alias the token. Prefer the requested identifier on this chain,
+    // then fall back to the matching group's local balance for older caches.
+    const matchesNetwork = (balance: TokenGroup['balances'][number]) => isSameString(balance.name, networkName);
+    let searchedAsset: TokenGroup['balances'][number] | undefined;
+    if (isUniversalIndexerNetwork || isNativeEvm) {
+      for (const group of balances) {
+        const exact = group.balances.find((balance) =>
+          matchesNetwork(balance) && (balance.id === assetId || getCanonicalAssetId(balance) === assetId)
+        );
+        if (exact) {
+          searchedAsset = exact;
+          break;
+        }
+        if (group.groupId === assetId) searchedAsset ??= group.balances.find(matchesNetwork);
+      }
+    } else {
+      searchedAsset = getUtilityAsset(balances, networkName)?.balances.find(matchesNetwork);
+    }
     if (!searchedAsset) return;
 
     const utilityGroup = balances.find(({ balances }) =>
@@ -237,7 +235,7 @@ export const actions: Actions = {
     // сейчас эндпоинт истории парсит только историю утилити токена
     // TODO: когда появится история других токенов отрефаткорить данную логику
     if (!isSora(networkName))
-      if (!isUtility && type !== 'etherscan' && type !== 'solana' && type !== 'bitcoin' && type !== 'iroha') return;
+      if (!isUtility && type !== 'etherscan' && type !== 'blockscout' && type !== 'solana' && type !== 'bitcoin' && type !== 'iroha') return;
 
     const bitcoinAddresses =
       isBitcoinNetwork && !address
@@ -250,15 +248,18 @@ export const actions: Actions = {
             .filter((item): item is string => typeof item === 'string' && item.length > 0)
         : undefined;
 
+    // Legacy SORA catalogs use the staking service for their activity query.
+    const url = type === 'sora' && isSora(networkName) ? (externalApi?.staking?.url ?? historyUrl) : historyUrl;
     const history = await fetchHistory(
       url,
       formattedAddress,
       type,
       networkName,
-      searchedAsset.id,
+      isSolanaNetwork ? (searchedAsset.solanaTokenMint ?? searchedAsset.id) : searchedAsset.id,
       isUtility,
       bitcoinAddresses,
-      network.chainId
+      network.chainId,
+      ...(isSolanaNetwork ? [getSolanaRpcUrls(network)] : [])
     );
 
     if (history) {

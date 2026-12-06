@@ -347,10 +347,8 @@ describe('background Solana transfer adapter', () => {
     expect(getSolanaRpcUrls(mainnet)).toEqual([
       'https://provider.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrls(devnet)).toEqual(['https://node.solana.example', 'https://api.devnet.solana.com']);
     expect(getSolanaRpcUrls(mainnet).some((url) => url.includes('si.soramitsu.io'))).toBe(false);
@@ -372,10 +370,8 @@ describe('background Solana transfer adapter', () => {
       chosen,
       'https://first.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrl(stored)).toBe(chosen);
   });
@@ -390,10 +386,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(deleted)).toEqual([
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     // A registry node the user picked is listed, so it is still tried first.
     expect(getSolanaRpcUrls(registry)[0]).toBe('https://node.solana.example');
@@ -412,10 +406,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(network)).toEqual([
       'http://localhost:8899',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
   });
 

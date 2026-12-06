@@ -1,8 +1,8 @@
 {
   "name": "minimatch",
-  "version": "11.0.9",
+  "version": "11.0.10",
   "private": true,
-  "description": "Fearless wrapper of minimatch 11.0.9 (GHSA-g3hv-75wg-m249) that keeps the 10.x makeRe export as a fail-closed stub",
+  "description": "Fearless wrapper of minimatch 11.0.10 (GHSA-g3hv-75wg-m249, GHSA-3924-r96c-gp9w) that keeps the 10.x makeRe export as a fail-closed stub",
   "main": "index.cjs",
   "types": "index.d.ts",
   "exports": {
@@ -19,7 +19,7 @@
     "./package.json": "./package.json"
   },
   "dependencies": {
-    "minimatch-upstream": "npm:minimatch@11.0.9"
+    "minimatch-upstream": "npm:minimatch@11.0.10"
   },
   "license": "Apache-2.0"
 }

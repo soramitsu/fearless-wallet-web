@@ -28,11 +28,6 @@
       "tokens": 3,
       "sha256": "67b5e5e23df9781a2701d950116086c0dc455b21a938b521a74bc6cf65306339"
     },
-    "1101": {
-      "network": "Polygon zkEVM",
-      "tokens": 30,
-      "sha256": "77792d5943c8fa61326b200916549b03917309bc9176c3e02e4bc26cff91f267"
-    },
     "7000": {
       "network": "ZetaChain Mainnet",
       "tokens": 8,
@@ -73,12 +68,6 @@
       "license": "MIT",
       "url": "https://raw.githubusercontent.com/SmolDapp/tokenLists/7b90414375de48d6d02b6e427d49913ae17cec6d/lists/137.json",
       "sha256": "dc7604506abec8977d761c1a173855588bbd17c0a07190d65ec8ffa7899d5629"
-    },
-    {
-      "id": "smoldapp",
-      "license": "MIT",
-      "url": "https://raw.githubusercontent.com/SmolDapp/tokenLists/7b90414375de48d6d02b6e427d49913ae17cec6d/lists/1101.json",
-      "sha256": "ef1117d0351ab2a410a43c7a29d6ae3f661dafe81e07cfa1c1d4fc480efabac4"
     },
     {
       "id": "smoldapp",

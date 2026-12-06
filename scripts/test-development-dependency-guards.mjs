@@ -172,10 +172,10 @@ check('real ADB public key parser cannot reach RSA verification', () => {
   assert.throws(() => require('@devicefarmer/adbkit/dist/src/adb/auth').default.readPublicKeyFromStruct(struct, 'test'), disabled);
 });
 
-// minimatch resolves to vendor/minimatch: the patched upstream 11.0.9, with the removed makeRe kept as a refusing stub.
+// minimatch resolves to vendor/minimatch: the patched upstream 11.0.10, with the removed makeRe kept as a refusing stub.
 const minimatchModule = require('minimatch');
 const minimatchEsm = await import('minimatch');
-check('minimatch wraps the patched upstream 11.0.9', () => assert.equal(require('minimatch-upstream/package.json').version, '11.0.9'));
+check('minimatch wraps the patched upstream 11.0.10', () => assert.equal(require('minimatch-upstream/package.json').version, '11.0.10'));
 check('minimatch matches through its CommonJS and ES module entries', () => {
   assert.equal(minimatchModule.minimatch('src/a/b.ts', 'src/**/*.ts'), true);
   assert.equal(new minimatchModule.Minimatch('*.js').match('a.ts'), false);

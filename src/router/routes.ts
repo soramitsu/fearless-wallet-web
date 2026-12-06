@@ -15,7 +15,6 @@ import Welcome from '@/screens/welcome/Welcome.vue';
 import Main from '@/screens/main/Main.vue';
 import Asset from '@/screens/wallet&asset/asset/Asset.vue';
 import Wallet from '@/screens/wallet&asset/wallet/Wallet.vue';
-import AccountsLayout from '@/screens/accounts/AccountsLayout.vue';
 import DAppsAuths from '@/screens/extension-ui/DAppsAuths.vue';
 import Currencies from '@/screens/wallet&asset/wallet/Currencies.vue';
 
@@ -28,6 +27,9 @@ const NftCollection = () => import('@/screens/wallet&asset/nft/NftCollection.vue
 const NftCollectionList = () => import('@/screens/wallet&asset/nft/NftCollectionList.vue');
 const NftSendForm = () => import('@/screens/wallet&asset/nft/NftSendForm.vue');
 
+// Loaded with the settings it shows: its export form brings the TON and BIP-39 mnemonic libraries (src/util/tonKeyring.ts,
+// with every BIP-39 wordlist), which no other screen of a popup start needs.
+const AccountsLayout = () => import('@/screens/accounts/AccountsLayout.vue');
 const AccountSetting = () => import('@/screens/accounts/AccountSetting.vue');
 const ChainAccounts = () => import('@/screens/accounts/Accounts.vue');
 const Export = () => import('@/screens/accounts/Export.vue');
@@ -74,6 +76,7 @@ const Pools = () => import(/* webpackChunkName: "pools */ '@/screens/pools/Pools
 const PoolDetails = () => import(/* webpackChunkName: "pools */ '@/screens/pools/PoolDetails.vue');
 const DeFi = () => import('@/screens/defi/DeFiHub.vue');
 const CrossChain = () => import('@/screens/cross-chain/CrossChainRoot.vue');
+const HashiBridge = () => import('@/screens/hashi/HashiBridgeRoot.vue');
 const Settings = () => import('@/screens/settings/SettingsPage.vue');
 const NetworksAssetsSettings = () => import('@/screens/settings/NetworksAssetsSettings.vue');
 const AccountAccessRecovery = () => import('@/screens/settings/AccountAccessRecovery.vue');
@@ -136,6 +139,7 @@ export enum Components {
   ReceiveForm = 'ReceiveForm',
   CrossChainForm = 'CrossChainForm',
   CrossChain = 'CrossChain',
+  HashiBridge = 'HashiBridge',
   Staking = 'Staking',
   MyStake = 'MyStake',
   Pools = 'Pools',
@@ -694,6 +698,13 @@ const routes: Array<RouteRecordRaw> = [
           requestedOriginChainId: firstQueryValue(route.query.originChainId),
           requestedAssetKey: firstQueryValue(route.query.assetKey),
         }),
+        meta: { title: 'crossChain', primaryNavigation: 'cross-chain' },
+      },
+      {
+        path: 'cross-chain/hashi',
+        name: Components.HashiBridge,
+        component: HashiBridge,
+        props: (route) => ({ requestedDirection: firstQueryValue(route.query.direction) }),
         meta: { title: 'crossChain', primaryNavigation: 'cross-chain' },
       },
       {

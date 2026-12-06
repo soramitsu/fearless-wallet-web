@@ -255,7 +255,11 @@ function getFormattedHistory(history: History, serviceType: HistoryServiceType):
     return { nodes, pageInfo: { endCursor: '', startCursor: '' }, timestamp: Date.now() };
   }
 
-  if (serviceType === 'sora' || serviceType === 'oklink' || serviceType === 'zeta') {
+  if (serviceType === 'oklink' || serviceType === 'zeta' || serviceType === 'blockscout' || serviceType === 'vicscan') {
+    return { nodes: history as HistoryElement[], pageInfo: { endCursor: '', startCursor: '' }, timestamp: Date.now() };
+  }
+
+  if (serviceType === 'sora' || serviceType === 'soraSubquery') {
     const nodes: HistoryElement[] = (history as SoraHistoryElement[]).map((historyElement) => {
       return {
         ...historyElement,

@@ -1,0 +1,18 @@
+{
+  "hashi-old-0001": {
+    "id": "hashi-old-0001",
+    "direction": "ethereum-to-sora",
+    "status": "deposit-pending",
+    "assetId": "0x0200000000000000000000000000000000000000000000000000000000000000",
+    "symbol": "XOR",
+    "soraAmount": "100",
+    "ethereumAmount": "100",
+    "soraPrecision": 18,
+    "ethereumPrecision": 18,
+    "soraAddress": "cnPublicFixture",
+    "ethereumAddress": "0x1111111111111111111111111111111111111111",
+    "ethTxHash": "0x2222222222222222222222222222222222222222222222222222222222222222",
+    "createdAt": 1000,
+    "updatedAt": 1010
+  }
+}

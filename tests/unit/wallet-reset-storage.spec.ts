@@ -49,6 +49,7 @@ vi.mock('@extension-base/services', () => ({}));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
+import { createHashiEnvironment } from '@extension-base/services/hashi-bridge-service/environment';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import Extension from '@extension-base/background/handlers/Extension';
 import State from '@extension-base/background/handlers/State';
@@ -59,6 +60,7 @@ import AccountsStore from '@extension-base/stores/Accounts';
 import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import CurrentAccountStore from '@extension-base/stores/CurrentAccountStore';
 import KeyringStore from '@extension-base/stores/KeyringStore';
+import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import type { TonStoreAccount } from '@extension-base/stores/TonStore';
 import type { KeyringPair$Json as KeyringPairJson, KeypairType } from '@subwallet/keyring/types';
 import { api as apiSora } from '@/sora';
@@ -121,6 +123,26 @@ afterEach(async () => {
 });
 
 describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000 }, () => {
+  it('migrates the earlier HASHI ledger and keeps it cleared after a whole-wallet reset', async () => {
+    Object.assign(fixture.data, { hashiTransfers: legacyTransfers });
+    const state = { keyringService: service, setCurrentAccount: vi.fn(),
+      requestService: { resetWallet: vi.fn() }, walletConnectDappService: { resetWallet: vi.fn() },
+      walletConnectService: { resetWallet: vi.fn() } } as unknown as State;
+    const environment = createHashiEnvironment(state);
+    const migrated = track(environment.load());
+    await drain();
+    expect(await migrated).toEqual({ value: legacyTransfers });
+    expect(fixture.data['fw:hashiTransfers']).toEqual(legacyTransfers);
+    expect(fixture.data.hashiTransfers).toBeUndefined();
+    const reset = track(new Extension(state).handle('public-reset', 'pri(keyring.reset)', null));
+    await drain();
+    expect(await reset).toEqual({ value: true });
+    expect(fixture.data['fw:hashiTransfers']).toBeUndefined();
+    const reopened = track(createHashiEnvironment(state).load());
+    await drain();
+    expect(await reopened).toEqual({ value: undefined });
+  });
+
   it.each([false, true])('permanently invalidates an admitted transfer when actual reset starts (prerequisite fails: %s)', async fails => {
     const address = await native();
     const guard = captureWalletResetGuard({ keyringService: service } as State);
@@ -155,6 +177,7 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     const sora = apiSora as unknown as { account?: { pair: unknown } };
     expect(sora.account?.pair).toBe(service.getPair(address));
     vi.mocked(state.poolsService.unsubscribePools).mockClear();
+    Object.assign(fixture.data, { 'fw:hashiTransfers': { 'pending-transfer': {} } });
     const result = track(new Extension(state).handle('public-reset', 'pri(keyring.reset)', null));
     await drain(false);
     expect(service.currentAccountSubject.value).toBeNull();
@@ -165,6 +188,7 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     expect(service.getPair(address)).not.toBeNull();
     await drain();
     expect(await result).toEqual({ value: true });
+    expect(fixture.data['fw:hashiTransfers']).toBeUndefined();
   });
 
   it('waits for storage before reporting reset or clearing the master password and live pair', async () => {

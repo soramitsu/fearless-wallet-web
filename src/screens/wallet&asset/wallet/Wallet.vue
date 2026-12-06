@@ -106,8 +106,6 @@ import { defineAsyncComponent, defineComponent, markRaw } from 'vue';
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import type { TabWallet } from '@/interfaces';
 import WalletSettings from '@/screens/wallet&asset/wallet/WalletSettings.vue';
-import ReceiveForm from '@/screens/wallet&asset/ReceiveForm.vue';
-import SendForm from '@/screens/wallet&asset/SendForm.vue';
 import WalletBalance from '@/screens/main/WalletBalance.vue';
 import NetworkManagement from '@/screens/wallet&asset/wallet/NetworkManagement.vue';
 import NetworkUnavailablePopup from '@/screens/wallet&asset/wallet/NetworkUnavailablePopup.vue';
@@ -135,8 +133,6 @@ const MANAGE_ASSETS = 'ManageAssets';
 
 export default defineComponent({ name: 'Wallet',
   components: {
-    SendForm,
-    ReceiveForm,
     WalletBalance,
     WalletSettings,
     NetworkManagement,

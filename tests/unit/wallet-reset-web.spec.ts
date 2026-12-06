@@ -19,6 +19,7 @@ vi.mock('@extension-base/services/keyring-service/LegacyNetworkEnrollment', () =
 vi.mock('@extension-base/services', () => ({}));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 
+import { createHashiEnvironment } from '@extension-base/services/hashi-bridge-service/environment';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
 import { accountStoreKey } from '@extension-base/services/keyring-service/DeletedWallets';
@@ -31,6 +32,7 @@ import Extension from '@extension-base/background/handlers/Extension';
 import WalletConnectRetiredSessions from '@extension-base/stores/WalletConnectRetiredSessions';
 import { enrollLegacyAccountNetworks } from '@extension-base/services/keyring-service/LegacyNetworkEnrollment';
 import { WEB_PASSWORD_RECORD_KEY, WEB_RESET_PASSWORD_KEY } from '@extension-base/stores/WebPasswordRecord';
+import legacyTransfers from '../fixtures/hashi/legacy-transfer-records.json';
 import { bulkReads, stubStringKeyRange } from '../helpers/string-key-range';
 import historical from '../fixtures/upgrade/s1-2.6.3-per-account-passwords.json';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
@@ -67,8 +69,8 @@ function database(): IDBDatabase {
       objectStore: () => ({
         ...bulkReads(fixture.data),
         get: (key: string) => {
-          const request = { result: structuredClone(fixture.data[key]), onsuccess: undefined as (() => void) | undefined };
-          queueMicrotask(() => request.onsuccess?.());
+          const request = { result: structuredClone(fixture.data[key]), onsuccess: undefined as ((event: unknown) => void) | undefined };
+          queueMicrotask(() => request.onsuccess?.({ target: request }));
           return request;
         },
         put: (value: unknown, key: string) => { entries[key] = structuredClone(value); },
@@ -177,6 +179,26 @@ afterEach(async () => {
 });
 
 describe('web reset with one IndexedDB password/account commit', { timeout: 60_000 }, () => {
+  it('migrates the earlier HASHI ledger and keeps it cleared after a whole-wallet reset', async () => {
+    fixture.data.storageItem = { hashiTransfers: legacyTransfers, selectedNetworks: ['sora'] };
+    const state = { keyringService: service, setCurrentAccount: vi.fn(),
+      requestService: { resetWallet: vi.fn() }, walletConnectDappService: { resetWallet: vi.fn() },
+      walletConnectService: { resetWallet: vi.fn() } } as unknown as State;
+    const environment = createHashiEnvironment(state);
+    const migrated = track(environment.load());
+    await drain();
+    expect(await migrated).toEqual({ value: legacyTransfers });
+    expect(fixture.data['fw:hashiTransfers']).toEqual(legacyTransfers);
+    expect(fixture.data.storageItem).toEqual({ hashiTransfers: {}, selectedNetworks: ['sora'] });
+    const reset = track(new Extension(state).handle('public-reset', 'pri(keyring.reset)', null));
+    await drain();
+    expect(await reset).toEqual({ value: true });
+    expect(fixture.data['fw:hashiTransfers']).toBeUndefined();
+    const reopened = track(createHashiEnvironment(state).load());
+    await drain();
+    expect(await reopened).toEqual({ value: undefined });
+  });
+
   it('loads healthy TON records while preserving malformed records without detached callback failures', async () => {
     await drain();
     const malformed = { name: 'Public unreadable TON', cipherSeed: 'original retained ciphertext' };

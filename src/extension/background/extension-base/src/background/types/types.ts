@@ -1,5 +1,6 @@
 import { type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type WordCount } from '../../services';
+import type { HashiTransferRecords } from '@/hashi/types';
 import type { NftTx, NftSettings } from '@extension-base/services/nft-service/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { ScamInfo } from '@extension-base/services/scam-service/types';
@@ -1046,6 +1047,8 @@ export type IState = {
   bitcoinPendingSends: BitcoinPendingSend[];
   solanaPendingSends: SolanaPendingSend[];
   crossChainSendsInDoubt: CrossChainSendRecords;
+  /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */
+  hashiTransfers: HashiTransferRecords;
   soraDisclaimerAcceptance: SoraDisclaimerAcceptance;
   legacyExposure: LegacyExposureRecord;
   /** Written by 3.0.3-3.0.5 only. Read once for the security notice and never written. */

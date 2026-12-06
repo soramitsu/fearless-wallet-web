@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "candidateSource": "7cb62cec7e1cedcd7d42877cc85f5f9c441f92a6",
+  "node": "24.19.0",
+  "webExt": "10.6.0",
+  "checks": {
+    "firefox-webext-warning-baseline.json": {
+      "previousSHA256": "5f8518db458bd524fffdc7324532f75a0dbdb6492cb1cc87ef4bbe29981a6f8a",
+      "warningSetSHA256": "330f645c22792699d51056d62fa4cac7089611cb1423eb87d452394e9bdd2889",
+      "warnings": 36,
+      "identicalExpressions": 35,
+      "matchingExpressionTrees": 36
+    },
+    "firefox-webext-warning-baseline-ci.json": {
+      "previousSHA256": "96ad31a4753e54d6b3f80bb3c95b9f6d24931157574584c4b05ffca45402f0f3",
+      "warningSetSHA256": "330f645c22792699d51056d62fa4cac7089611cb1423eb87d452394e9bdd2889",
+      "warnings": 36,
+      "identicalExpressions": 36,
+      "matchingExpressionTrees": 36
+    }
+  },
+  "review": "Both local builds retain 35 dynamic-evaluation warnings and one Vue static-content insertion warning. The keyless build preserves all 36 flagged expressions byte for byte. In the provider-configured build the Vue insertion moved to the NFT chunk with renamed local bindings. Its assignment, trusted template conversion, branches and literals match the reviewed expression."
+}

@@ -76,6 +76,8 @@ export const launch = ({ profileDir, extDir, port, hostRules = [], args = [] }) 
       `--remote-debugging-port=${port}`,
       `--load-extension=${extDir}`,
       `--disable-extensions-except=${extDir}`,
+      // The throwaway macOS profile must not wait on the user's login keychain.
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       '--no-first-run',
       '--no-default-browser-check',
       `--host-resolver-rules=${[...hostRules, NO_NETWORK].join(' , ')}`,

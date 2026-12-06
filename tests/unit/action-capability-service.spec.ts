@@ -22,6 +22,7 @@ const releaseDefaults = {
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
+  hashiBridge: false,
 };
 
 const allEnabled = Object.fromEntries(Object.keys(releaseDefaults).map((key) => [key, true])) as Record<

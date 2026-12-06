@@ -106,6 +106,8 @@ import {
   exportUniversalWalletSecret,
   probeUniversalWalletLegacyAccounts,
 } from '@extension-base/services/keyring-service/UniversalWalletPassword';
+import { HashiBridgeService, HashiError, type HashiWallet } from '@extension-base/services/hashi-bridge-service';
+import { createHashiEnvironment, resolveHashiWallet } from '@extension-base/services/hashi-bridge-service/environment';
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, maxTonTransferFee } from '../../api/ton/transfer';
@@ -236,6 +238,18 @@ import type { HexString } from '@polkadot/util/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { PolkamarktMutationRequest, PolkamarktQuoteRequest } from '@/defi/polkamarkt/types';
 import type { DerivationPath, GoogleAuthTypes, ICreateFile, RequestGoogleToken } from '@/interfaces';
+import type {
+  RequestHashiAssets,
+  RequestHashiContinue,
+  RequestHashiContinueQuote,
+  RequestHashiQuote,
+  RequestHashiTransfer,
+  ResponseHashiAssets,
+  ResponseHashiContinueQuote,
+  ResponseHashiQuote,
+  ResponseHashiTransfer,
+  ResponseHashiTransfers,
+} from '@/hashi/types';
 import { DappSigningPausedError, type DappSigningFamily } from '@/util/dappSigningKillSwitch';
 import { api as apiSora, FPNumber, Operation } from '@/sora';
 import { soraSubmissionUnknownResponse } from '@/sora/submission';
@@ -1311,6 +1325,76 @@ export default class Extension extends FWExtensionBase {
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => soraFeesSubscription.unsubscribe(), port);
 
     port?.onDisconnect.addListener(() => this.cancelSubscription(id, port));
+  }
+
+  private hashiService?: HashiBridgeService;
+
+  /** HASHI, SORA's bridge to Ethereum: one service per background, over the wallet's own connections. */
+  private get hashi(): HashiBridgeService {
+    this.hashiService ??= new HashiBridgeService(createHashiEnvironment(this.state));
+
+    return this.hashiService;
+  }
+
+  /** The selected wallet's SORA and Ethereum accounts, or the error code saying which one it lacks. */
+  private hashiWallet(): HashiWallet | HashiError {
+    try {
+      return resolveHashiWallet(this.state);
+    } catch (error) {
+      return error instanceof HashiError ? error : new HashiError('hashi_no_sora_account');
+    }
+  }
+
+  private async hashiAssets({ direction }: RequestHashiAssets): Promise<ResponseHashiAssets> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { assets: [], soraAddress: '', ethereumAddress: '', errors: [wallet.code] };
+
+    return this.hashi.listAssets(wallet, direction);
+  }
+
+  private async hashiQuote(request: RequestHashiQuote): Promise<ResponseHashiQuote> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) {
+      return { ok: false, errors: [wallet.code], direction: request.direction, soraAddress: '', ethereumAddress: '' };
+    }
+
+    return this.hashi.quote(wallet, request);
+  }
+
+  private async hashiSend(request: RequestHashiTransfer): Promise<ResponseHashiTransfer> {
+    this.assertNormalWalletUse(this.state.getAccountAddress());
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.send(wallet, request);
+  }
+
+  private async hashiContinueQuote({ id }: RequestHashiContinueQuote): Promise<ResponseHashiContinueQuote> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.continueQuote(wallet, id);
+  }
+
+  private async hashiContinue(request: RequestHashiContinue): Promise<ResponseHashiTransfer> {
+    this.assertNormalWalletUse(this.state.getAccountAddress());
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.continue(wallet, request);
+  }
+
+  private async hashiTransfers({ refresh }: { refresh?: boolean }): Promise<ResponseHashiTransfers> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { records: [] };
+
+    return this.hashi.list(wallet, refresh !== false);
   }
 
   private async checkSwap(options: RequestCheckSwap): Promise<ResponseCheckSwap> {
@@ -2866,6 +2950,7 @@ export default class Extension extends FWExtensionBase {
       // There is no message that returns the master password: it stays in the background.
       case 'pri(keyring.reset)':
         return this.state.keyringService.resetWallet(async () => {
+          await this.hashi.prepareForWalletReset();
           await this.state.requestService.resetWallet();
           await this.state.tonConnectService?.resetWallet();
           await this.state.walletConnectDappService.resetWallet();
@@ -3063,6 +3148,24 @@ export default class Extension extends FWExtensionBase {
 
       case 'pri(accounts.soraFees.subscribe)':
         return this.soraFeesSubscribe(id, port);
+
+      case 'pri(hashi.assets)':
+        return this.hashiAssets(request as RequestHashiAssets);
+
+      case 'pri(hashi.quote)':
+        return this.hashiQuote(request as RequestHashiQuote);
+
+      case 'pri(hashi.send)':
+        return this.hashiSend(request as RequestHashiTransfer);
+
+      case 'pri(hashi.continueQuote)':
+        return this.hashiContinueQuote(request as RequestHashiContinueQuote);
+
+      case 'pri(hashi.continue)':
+        return this.hashiContinue(request as RequestHashiContinue);
+
+      case 'pri(hashi.transfers)':
+        return this.hashiTransfers(request as { refresh?: boolean });
 
       case 'pri(defi.polkamarkt.snapshot)':
         return this.getPolkamarktSnapshot(request as { marketId?: string });

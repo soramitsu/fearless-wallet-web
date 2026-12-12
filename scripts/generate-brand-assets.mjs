@@ -16,7 +16,7 @@ export const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex'
 // the masters included, is byte-identical to v2. Kit v4 (2026-11-15) adds the shikiban tokens (the launch flight, the
 // sync dial, the seal, the loader and the lattice); every v3 file is byte-identical to v3.
 export const KIT = {
-  manifestSha256: '19675ac743881b28bcae83a24f3ee15702c5a8af2b7a5d901c858848c4d74cd7',
+  manifestSha256: '3c3c5af31a3cbffe81485951a9891efdd5d62b71b486543563e65dcb69c625ce',
   designPackage: 'design/yatagarasu-20261110 (package r3)',
 };
 // Kit files the interface ships as they are, each pinned to its entry in the kit manifest: the launch (src/feel), the
@@ -33,7 +33,7 @@ export const KIT_COPIES = {
   },
   'src/assets/brand/audio/send.m4a': {
     kitPath: 'audio/send.m4a',
-    sha256: 'f1fb4969c2e4bdd8eeb93352ae10d6e39c884b297e44ffb7122c7f5ed4b8e8be',
+    sha256: '9e258cf65db8e91d8200b9522b1327eebf63c6a625007be956e010ad0438e8ec',
   },
   'src/assets/brand/audio/receive.m4a': {
     kitPath: 'audio/receive.m4a',
@@ -174,11 +174,11 @@ async function main() {
   const provenanceFile = 'docs/release/brand-asset-provenance.json';
   const provenance = {
     provenance: {
-      recordedAt: '2026-11-15T00:00:00.000Z',
+      recordedAt: '2026-12-12T00:00:00.000Z',
       source:
         '2026-11-10 approved Yatagarasu brand: crest, wordmark and app icon masters copied verbatim from the Fearless brand kit; ' +
         'kit v3 (2026-11-13) adds the launch, the transfer sounds, the solar geometry and the sky card, and kit v4 ' +
-        '(2026-11-15) the shikiban tokens, also verbatim',
+        '(2026-11-15) the shikiban tokens. The 2026-12-12 kit updates the send sound to the Yatagarasu field recording mix.',
       kit: KIT,
       masterDirectory: 'scripts/brand/masters',
       masterSha256: masterHashes,

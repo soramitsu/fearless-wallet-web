@@ -71,6 +71,7 @@ type IrohaTransactionStatusBody = {
 type IrohaSubmissionReceipt = {
   payload?: {
     entrypoint_hash?: string;
+    tx_hash?: string;
     signed_transaction_hash?: string;
     submitted_at_height?: number;
     submitted_at_ms?: number;
@@ -221,7 +222,7 @@ class IrohaToriiWalletClient {
     assertOk(response, body);
     requireJsonResponseMediaType(response, body);
 
-    return normalizeTransactionStatus(body, normalizedHash);
+    return normalizeTransactionStatus(body, normalizedHash, scope);
   }
 
   async submitTransaction(signedTransaction: ArrayBuffer | ArrayBufferView, expectedHash: string): Promise<void> {
@@ -243,15 +244,17 @@ class IrohaToriiWalletClient {
     }
     assertOk(response, body);
 
-    const receipt = body as IrohaSubmissionReceipt | null;
-    const receiptHash = receipt?.payload?.signed_transaction_hash ?? receipt?.payload?.entrypoint_hash;
+    requireJsonResponseMediaType(response, body);
+    // The external entrypoint and signed transaction have one canonical identity.
+    // A malformed 2xx is ambiguous. Reconcile only the locally computed hash.
+    const receipt = (body as IrohaSubmissionReceipt | null)?.payload;
 
-    if (receiptHash !== undefined) {
-      try {
-        if (hashLiteralToHex(receiptHash) !== hash) throw new Error('receipt hash mismatch');
-      } catch {
-        throw new IrohaToriiError('iroha_transaction_receipt_mismatch', response.status, body);
-      }
+    if (
+      !matchesTransactionHash(hash, receipt?.entrypoint_hash) ||
+      !matchesTransactionHash(hash, receipt?.signed_transaction_hash) ||
+      (receipt?.tx_hash !== undefined && !matchesTransactionHash(hash, receipt.tx_hash))
+    ) {
+      throw new IrohaToriiError('iroha_transaction_receipt_mismatch', response.status, body);
     }
   }
 
@@ -384,7 +387,17 @@ function createIrohaToriiWalletClient(
 }
 
 function assertOk(response: Response, body: unknown): void {
-  if (response.ok) return;
+  if (response.ok) {
+    for (const route of ['failed', 'denied', 'unavailable', 'not-found']) {
+      const count = response.headers.get('x-iroha-fanout-routes-' + route);
+
+      if (count !== null && count !== '0') {
+        throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
+      }
+    }
+
+    return;
+  }
 
   const code = isRecord(body) && typeof body.code === 'string' ? body.code : undefined;
   const message = isRecord(body) && typeof body.message === 'string' ? body.message : undefined;
@@ -405,15 +418,20 @@ function isAmbiguousSubmissionError(error: unknown): boolean {
     (error.status !== undefined && (error.status >= 500 || (error.status >= 200 && error.status < 300)));
 }
 
-function normalizeTransactionStatus(value: unknown, expectedHash: string): IrohaTransactionStatusBody {
+function normalizeTransactionStatus(
+  value: unknown,
+  expectedHash: string,
+  scope: IrohaToriiTransactionStatusScope
+): IrohaTransactionStatusBody {
   if (
     !isRecord(value) ||
-    typeof value.hash !== 'string' ||
-    value.hash.toLowerCase() !== expectedHash ||
-    (value.scope !== 'global' && value.scope !== 'local') ||
+    !matchesTransactionHash(expectedHash, value.hash) ||
+    value.scope !== scope ||
     typeof value.resolved_from !== 'string' ||
     !isRecord(value.status) ||
-    typeof value.status.kind !== 'string'
+    typeof value.status.kind !== 'string' ||
+    (value.status.kind === 'Applied' &&
+      (!Number.isSafeInteger(value.status.block_height) || Number(value.status.block_height) < 1))
   ) {
     throw new IrohaToriiError('invalid_iroha_transaction_status', undefined, value);
   }
@@ -430,10 +448,23 @@ function extractRejectionReason(status: IrohaTransactionStatusBody): string | un
   return undefined;
 }
 
-function hashLiteralToHex(value: string): string {
-  const match = /^hash:([0-9A-Fa-f]{64})#[0-9A-Fa-f]{4}$/u.exec(value);
+function matchesTransactionHash(hash: string, reported: unknown): boolean {
+  if (typeof reported !== 'string') return false;
+  if (reported.length === 64) return reported.toLowerCase() === hash;
 
-  return (match ? match[1] : value).toLowerCase();
+  const prefix = 'hash:' + hash.toUpperCase();
+
+  if (!reported.startsWith(prefix + '#') || reported.length !== prefix.length + 5) return false;
+
+  // Torii's typed hash includes a CRC-16/CCITT-FALSE over the ASCII prefix and digest.
+  let crc = 0xffff;
+
+  for (let i = 0; i < prefix.length; i++) {
+    crc ^= prefix.charCodeAt(i) << 8;
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff;
+  }
+
+  return reported === prefix + '#' + crc.toString(16).toUpperCase().padStart(4, '0');
 }
 
 function requireJsonResponseMediaType(response: Response, body: unknown): void {

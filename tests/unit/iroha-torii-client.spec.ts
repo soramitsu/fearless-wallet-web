@@ -182,7 +182,7 @@ describe('Iroha Torii REST client', () => {
   });
 
   it('submits exact versioned Norito bytes and checks the receipt hash', async () => {
-    const receipt = { payload: { signed_transaction_hash: `hash:${HASH.toUpperCase()}#ABCD` } };
+    const receipt = { payload: { entrypoint_hash: HASH, signed_transaction_hash: `hash:${HASH.toUpperCase()}#F76A` } };
     const { calls, client } = createClient([
       jsonResponse(receipt, 202),
       jsonResponse({ payload: { signed_transaction_hash: `hash:${'cd'.repeat(31)}c1#ABCD` } }, 202),
@@ -203,6 +203,44 @@ describe('Iroha Torii REST client', () => {
       status: 422,
     });
     await expect(client.submitTransaction(Uint8Array.of(2, 1), HASH)).rejects.toThrow('invalid_signed_transaction');
+  });
+
+  it('requires all external receipt hashes to identify the signed action', async () => {
+    const other = 'cd'.repeat(32);
+    const payload = { entrypoint_hash: HASH, signed_transaction_hash: HASH };
+
+    for (const response of [
+      {}, { entrypoint_hash: HASH }, { signed_transaction_hash: HASH },
+      { ...payload, entrypoint_hash: other }, { ...payload, signed_transaction_hash: other },
+      { ...payload, tx_hash: other }, { ...payload, tx_hash: null },
+      { ...payload, entrypoint_hash: 'hash:' + HASH.toUpperCase() + '#0000' },
+    ]) {
+      const { client } = createClient([jsonResponse({ payload: response }, 202)]);
+
+      await expect(client.submitTransaction(SIGNED_TRANSACTION, HASH)).rejects.toThrow('iroha_transaction_receipt_mismatch');
+    }
+  });
+
+  it('ignores local, partial, and heightless terminal answers until global state confirms the payment', async () => {
+    const { client, calls } = createClient([
+      jsonResponse({ ...statusBody('Applied'), scope: 'local' }),
+      jsonResponse({ ...statusBody('Rejected'), scope: 'local' }),
+      jsonResponse(statusBody('Applied'), 200, { 'x-iroha-fanout-routes-unavailable': '1' }),
+      ...[0, -1, 1.2, undefined, '3'].map(block_height => jsonResponse(statusBody('Applied', 'state', { block_height }))),
+      jsonResponse(statusBody('Applied', 'state', { block_height: 45 })),
+    ]);
+
+    await expect(client.waitForTransactionApplied(HASH, { pollIntervalMs: 50, timeoutMs: 5000 }))
+      .resolves.toMatchObject({ hash: HASH, blockHeight: 45 });
+    expect(calls).toHaveLength(9);
+  });
+
+  it.each(['denied', 'failed', 'not-found', 'unavailable'])('rejects incomplete routed reads for %s', async route => {
+    for (const count of ['1', '0, 1', '-1', 'unknown']) {
+      const { client } = createClient([jsonResponse({}, 200, { ['x-iroha-fanout-routes-' + route]: count })]);
+
+      await expect(client.getParameters()).rejects.toThrow('iroha_incomplete_route_response');
+    }
   });
 
   it('waits for state-resolved Applied finality, ignoring cached and pending answers', async () => {

@@ -1,3 +1,6 @@
+/** Provisional network updates. Only the submission result establishes the outcome. */
+export type SoraSubmissionProgress = 'queued' | 'broadcast' | 'inBlock' | 'retracted';
+
 /** A send may have reached the chain even when its confirmation was lost. */
 export class SoraSubmissionUnknownError extends Error {
   readonly outcome = 'unknown';

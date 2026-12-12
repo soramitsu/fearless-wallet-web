@@ -19,7 +19,10 @@ interface Handler {
   resolve: (data: unknown) => void;
   reject: (error: Error) => void;
   subscriber?: (value: unknown) => void;
+  progress?: (value: unknown) => void;
 }
+
+export class BackgroundDisconnectedError extends Error {}
 
 type Handlers = Record<string, Handler>;
 
@@ -46,6 +49,9 @@ function connectCallback(data: Message['data']) {
     return;
   }
 
+  // Progress belongs to a single request. Its final response or a disconnect releases the handler.
+  if (handler.progress && data.subscription !== undefined) return handler.progress(data.subscription);
+
   if (!handler.subscriber) delete handlers[data.id];
 
   if (data.subscription && handler.subscriber) handler.subscriber(data.subscription);
@@ -60,7 +66,7 @@ function rejectPendingRequests() {
     if (handler.subscriber) return;
 
     delete handlers[id];
-    handler.reject(new Error('Wallet background disconnected'));
+    handler.reject(new BackgroundDisconnectedError('Wallet background disconnected'));
   });
 }
 
@@ -115,7 +121,15 @@ function sendMessage<TMessageType extends MessageTypes>(
   request?: RequestTypes[TMessageType],
   subscriber?: (data: unknown) => void
 ): Promise<ResponseTypes[TMessageType]> {
-  return createMessage(message, request, subscriber).response;
+  return createMessage(message, request, { subscriber }).response;
+}
+
+export function sendMessageWithProgress<TMessageType extends MessageTypesWithSubscriptions>(
+  message: TMessageType,
+  request: RequestTypes[TMessageType],
+  progress: (data: SubscriptionMessageTypes[TMessageType]) => void
+): Promise<ResponseTypes[TMessageType]> {
+  return createMessage(message, request, { progress }).response;
 }
 
 // Callers must separately cancel the corresponding background operation. This
@@ -123,11 +137,11 @@ function sendMessage<TMessageType extends MessageTypes>(
 function createMessage<TMessageType extends MessageTypes>(
   message: TMessageType,
   request?: RequestTypes[TMessageType],
-  subscriber?: (data: unknown) => void
+  callbacks: Pick<Handler, 'subscriber' | 'progress'> = {}
 ): { response: Promise<ResponseTypes[TMessageType]>; unsubscribe: () => void } {
   const id = getId(message);
   const response = new Promise<ResponseTypes[TMessageType]>((resolve, reject) => {
-    handlers[id] = { reject, resolve, subscriber };
+    handlers[id] = { reject, resolve, ...callbacks };
     if (IS_EXTENSION) port?.postMessage({ id, message, request: request ?? {} });
     else {
       navigator.serviceWorker?.ready.then((registration) =>
@@ -148,7 +162,7 @@ export function subscribeMessage<TMessageType extends MessageTypesWithSubscripti
   request: RequestTypes[TMessageType],
   subscriber: (data: SubscriptionMessageTypes[TMessageType]) => void
 ) {
-  return createMessage(message, request, subscriber);
+  return createMessage(message, request, { subscriber });
 }
 
 connect();

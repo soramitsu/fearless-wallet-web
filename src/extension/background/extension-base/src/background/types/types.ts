@@ -52,6 +52,7 @@ import type {
 import type { BitcoinRecipientType } from '@/util/bitcoin';
 import type { LegacyExposureRecord } from '@extension-base/services/legacy-exposure-service';
 import type { SoraDisclaimerAcceptance } from '@/defi/soraDisclaimer';
+import type { SoraSubmissionProgress } from '@/sora/submission';
 import { type FinalEncryptedStructure as SoraFinalEncryptedStructure } from '@/sora/cosigner';
 
 type KeysWithDefinedValues<T> = {
@@ -520,6 +521,8 @@ export interface ResponseCheckSwap {
 export type ActivityRequestSign<T extends BaseRequestSign> = T & {
   isMobile: boolean;
 };
+
+export type SwapProgress = 'quote' | 'fee' | 'balances' | 'signing' | SoraSubmissionProgress;
 
 export interface ResponseMakeSwap extends BasicTxResponse {
   status: boolean;

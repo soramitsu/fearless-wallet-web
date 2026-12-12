@@ -53,7 +53,7 @@ describe('Polkaswap final execution guard', () => {
       resolve(__dirname, '../../src/extension/background/extension-base/src/background/handlers/Extension.ts'),
       'utf8'
     );
-    const start = source.indexOf('private async makeSwap(options: RequestSwap)');
+    const start = source.indexOf('private async makeSwap(');
     const end = source.indexOf('private createPolkamarktService()', start);
     const handler = source.slice(start, end);
     const disclaimer = handler.indexOf('!this.state.soraDisclaimerService.isAccepted()');

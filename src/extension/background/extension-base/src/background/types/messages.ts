@@ -146,6 +146,7 @@ import type {
   RequestCheckSwap,
   ResponseCheckSwap,
   ResponseMakeSwap,
+  SwapProgress,
   RequestUpdateMeta,
   RequestTotalBalances,
   ResponseTotalBalances,
@@ -337,7 +338,7 @@ export interface RequestSignatures {
   'pri(accounts.makeCrossChain)': [RequestCrossChain, BasicTxResponse, BasicTxResponse];
 
   'pri(accounts.checkSwap)': [RequestCheckSwap, ResponseCheckSwap];
-  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap];
+  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap, SwapProgress];
 
   'pri(policy.soraDisclaimer.status)': [null, SoraDisclaimerStatus];
   'pri(policy.soraDisclaimer.accept)': [{ version: number }, SoraDisclaimerStatus];

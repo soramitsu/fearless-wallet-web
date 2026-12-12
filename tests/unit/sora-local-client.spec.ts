@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
+import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse, type SoraSubmissionProgress } from '@/sora/submission';
 import { SoraClient, amount, observe, XOR, VAL, type Runtime } from '@/sora/client';
 import { type Asset } from '@/sora/types';
 import { poolMarkerForAmount, poolWithdrawal } from '@/sora/pools';
@@ -151,6 +151,29 @@ describe('local signing boundary', () => {
     await pending;
     expect(stop).toHaveBeenCalledOnce();
   });
+  it.each(['isReady', 'isFuture'])('reports swap progress from %s through retraction and reinclusion', async (first) => {
+    const { client } = fixture();
+    const progress = vi.fn();
+    const stop = vi.fn();
+    let callback!: (result: Runtime) => void;
+    const signAndSend = vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); });
+    client.api.tx.liquidityProxy.swap.mockReturnValue({ signAndSend });
+    const pending = client.swap.execute(asset(XOR), asset(VAL), '1', '2', '0.5', false, '', 0, progress);
+    expect(progress).not.toHaveBeenCalled();
+    for (const status of [first, 'isReady', 'isBroadcast', 'isBroadcast', 'isReady', 'isInBlock', 'isBroadcast',
+      'isInBlock', 'isRetracted', 'isRetracted', 'isReady', 'isInBlock']) {
+      callback({ status: { [status]: true } });
+    }
+    await Promise.resolve();
+    expect(progress.mock.calls.flat()).toEqual(['queued', 'broadcast', 'inBlock', 'retracted', 'inBlock']);
+    expect(stop).not.toHaveBeenCalled();
+    callback({ status: { isFinalized: true }, events: [] });
+    await pending;
+    callback({ status: { isRetracted: true } });
+    expect(progress).toHaveBeenCalledTimes(5);
+    expect(signAndSend).toHaveBeenCalledOnce();
+    expect(stop).toHaveBeenCalledOnce();
+  });
   it('rejects dispatch errors and batch failures', async () => {
     for (const failure of [{ dispatchError: {} }, { events: [{ event: { section: 'utility', method: 'BatchInterrupted' } }] }]) {
       const { client } = fixture();
@@ -239,7 +262,7 @@ describe('SORA submission uncertainty after broadcasting', () => {
   const hash = `0x${'ab'.repeat(32)}`;
   afterEach(() => vi.useRealTimers());
 
-  function pendingSend() {
+  function pendingSend(onProgress?: (progress: SoraSubmissionProgress) => void) {
     const { client } = fixture();
     const stop = vi.fn();
     let callback!: (result: Runtime) => void;
@@ -247,9 +270,20 @@ describe('SORA submission uncertainty after broadcasting', () => {
       isSigned: true, hash: { toHex: () => hash },
       signAndSend: vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); }),
     };
-    const pending = client.submit(tx);
+    const pending = client.submit(tx, undefined, onProgress);
     return { callback: (result: Runtime) => callback(result), pending, stop, tx };
   }
+
+  it('preserves uncertainty after a retraction even if the progress observer throws', async () => {
+    const progress = vi.fn(() => { throw new Error('view closed'); });
+    const { callback, pending, stop } = pendingSend(progress);
+    callback({ status: { isInBlock: true } });
+    callback({ status: { isRetracted: true } });
+    callback({ status: { isInvalid: true } });
+    await expect(pending).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
+    expect(progress.mock.calls.flat()).toEqual(['inBlock', 'retracted']);
+    expect(stop).toHaveBeenCalledOnce();
+  });
 
   it('retains an included transaction hash when confirmation times out, without broadcasting again', async () => {
     vi.useFakeTimers();

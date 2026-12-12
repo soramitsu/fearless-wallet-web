@@ -6,7 +6,7 @@ export { amount, codec, observe, slippageFactor, text, unwrap, XOR, VAL, type Ru
 import { Operation, type Asset, type AccountAsset, type NetworkFeesObject } from './types';
 import { SoraPools } from './pools';
 import { SoraStaking } from './staking';
-import { SoraSubmissionUnknownError } from './submission';
+import { SoraSubmissionUnknownError, type SoraSubmissionProgress } from './submission';
 import schema from './schema/types.json';
 import type { ApiInterfaceEvents } from '@polkadot/api/types';
 import type { KeyringPair } from '@polkadot/keyring/types';
@@ -59,7 +59,11 @@ export class SoraClient {
     const address = this.account?.pair?.address ?? encodeAddress(new Uint8Array(32), 69);
     return codec((await extrinsic.paymentInfo(address)).partialFee);
   }
-  async submit(extrinsic: Runtime, expectedPair = this.account?.pair): Promise<void> {
+  async submit(
+    extrinsic: Runtime,
+    expectedPair = this.account?.pair,
+    onProgress?: (progress: SoraSubmissionProgress) => void
+  ): Promise<void> {
     if (!expectedPair || expectedPair !== this.account?.pair || expectedPair.isLocked) throw new Error('SORA signer changed or is locked');
     if (!this.connected) throw new Error('SORA is disconnected');
     // The extrinsic is signed for the genesis of the node it was built with. A node of another chain (a wrong custom or
@@ -72,6 +76,20 @@ export class SoraClient {
       let settled = false;
       let receivedStatus = false;
       let wasInBlock = false;
+      let progress: SoraSubmissionProgress | undefined;
+      const reportProgress = (status: Runtime) => {
+        if (!onProgress) return;
+        // A retraction can be followed by another inclusion. Late pool updates
+        // must not move the display back to an earlier stage.
+        let next: SoraSubmissionProgress | undefined;
+        if (status.isInBlock) next = 'inBlock';
+        else if (status.isRetracted) next = 'retracted';
+        else if (status.isBroadcast && !wasInBlock) next = 'broadcast';
+        else if ((status.isReady || status.isFuture) && !progress) next = 'queued';
+        if (!next || next === progress) return;
+        progress = next;
+        try { onProgress(next); } catch { /* A missing progress view cannot change the outcome. */ }
+      };
       let transactionHash: string | undefined;
       const captureHash = (value: Runtime) => {
         try {
@@ -108,7 +126,7 @@ export class SoraClient {
           }
           // Inclusion and dispatch results can be retracted. Only finalization
           // establishes success or an on-chain failure.
-          if (!result.status.isFinalized) return;
+          if (!result.status.isFinalized) return reportProgress(result.status);
           if (result.internalError) return finish(unknown());
           if (result.dispatchError) return finish(new Error('SORA transaction failed on chain'));
           if (result.events?.some(({ event }: Runtime) => (event.section === 'system' && event.method === 'ExtrinsicFailed') || (event.section === 'utility' && ['BatchInterrupted', 'ItemFailed'].includes(event.method)))) {
@@ -165,11 +183,15 @@ export class SoraClient {
       if (!quote || !Array.isArray(quote.route)) throw new Error('Invalid SORA quote');
       return { amount: codec(quote.amount), route: quote.route.map((id: Runtime) => text(id)) as string[] };
     },
-    execute: async (a: Asset, b: Asset, amountA: string, amountB: string, tolerance: string | number, output = false, source = '', dexId = 0) => {
+    execute: async (
+      a: Asset, b: Asset, amountA: string, amountB: string, tolerance: string | number,
+      output = false, source = '', dexId = 0, onProgress?: (progress: SoraSubmissionProgress) => void
+    ) => {
       const limit = this.swap.getMinMaxValue(a, b, amountA, amountB, output, tolerance);
       const variant = output ? { WithDesiredOutput: { desiredAmountOut: amount(amountB, b.decimals), maxAmountIn: limit } } : { WithDesiredInput: { desiredAmountIn: amount(amountA, a.decimals), minAmountOut: limit } };
       if (BigInt(limit) <= 0n) throw new Error('Swap limit must be positive');
-      await this.submit(this.api.tx.liquidityProxy.swap(dexId, a.address, b.address, variant, source ? [source] : [], source ? 'AllowSelected' : 'Disabled'));
+      const extrinsic = this.api.tx.liquidityProxy.swap(dexId, a.address, b.address, variant, source ? [source] : [], source ? 'AllowSelected' : 'Disabled');
+      await this.submit(extrinsic, this.account?.pair, onProgress);
     },
   };
   async calcStaticNetworkFees(): Promise<void> {

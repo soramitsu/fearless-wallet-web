@@ -148,6 +148,7 @@ import type {
   ResponseCheckSwap,
   ResponseCheckCrossChain,
   ResponseMakeSwap,
+  SwapProgress,
   AccountJson,
   SignRequest,
   AuthorizeRequest,
@@ -1415,8 +1416,17 @@ export default class Extension extends FWExtensionBase {
     };
   }
 
-  private async makeSwap(options: RequestSwap): Promise<ResponseMakeSwap> {
+  private async makeSwap(id: string, options: RequestSwap, port?: Port): Promise<ResponseMakeSwap> {
     this.assertNormalWalletUse(this.state.getAccountAddress());
+    const progress = this.state.subscriptionService.createSubscription<'pri(accounts.makeSwap)'>(id, port);
+    try {
+      return await this.executeSwap(options, progress);
+    } finally {
+      this.cancelSubscription(id, port);
+    }
+  }
+
+  private async executeSwap(options: RequestSwap, progress: (stage: SwapProgress) => void): Promise<ResponseMakeSwap> {
     if (!this.state.actionCapabilityService.isActionEnabled('polkaswap')) {
       return {
         status: false,
@@ -1471,6 +1481,7 @@ export default class Extension extends FWExtensionBase {
     let swapOptions;
     let maximumSourceAmount;
     try {
+      progress('quote');
       ({ swapOptions, maximumSourceAmount } = await prepareSwapExecution(options, apiSora, this.state));
     } catch {
       return {
@@ -1490,8 +1501,10 @@ export default class Extension extends FWExtensionBase {
 
     let authoritativeError: BasicTxError | null;
     try {
+      progress('fee');
       await apiSora.calcStaticNetworkFees();
       const networkFee = FPNumber.fromCodecValue(apiSora.NetworkFee[Operation.Swap]).toString();
+      progress('balances');
       const [source, destination, xor] = await Promise.all([
         apiSora.assets.getAccountAsset(assetA.address),
         apiSora.assets.getAccountAsset(assetB.address),
@@ -1575,7 +1588,8 @@ export default class Extension extends FWExtensionBase {
     apiSora.shouldPairBeLocked = false;
 
     try {
-      await apiSora.swap.execute(assetA, assetB, amountA, amountB, slippage, isExchangeB, liquiditySource, swapDexId);
+      progress('signing');
+      await apiSora.swap.execute(assetA, assetB, amountA, amountB, slippage, isExchangeB, liquiditySource, swapDexId, progress);
     } catch (ex) {
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
@@ -3129,7 +3143,7 @@ export default class Extension extends FWExtensionBase {
         return this.checkSwap(request as RequestCheckSwap);
 
       case 'pri(accounts.makeSwap)':
-        return this.makeSwap(request as RequestSwap);
+        return this.makeSwap(id, request as RequestSwap, port);
 
       case 'pri(policy.soraDisclaimer.status)':
         return this.state.soraDisclaimerService.status;

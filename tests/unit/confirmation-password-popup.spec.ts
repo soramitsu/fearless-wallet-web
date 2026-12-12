@@ -66,8 +66,10 @@ const mountPopup = async (rejectDirectRequest: boolean | Error = false, props: R
       mocks: {
         $n: (value: number) => String(value),
         $router: router,
-        $t: (key: string, params?: Record<string, string>) =>
-          key === 'assets.insufficientBalance' ? `Insufficient balance ${params?.asset ?? ''}`.trim() : key,
+        $t: (key: string, params?: Record<string, string>) => {
+          if (key === 'swapProgress.elapsed') return params?.time;
+          return key === 'assets.insufficientBalance' ? `Insufficient balance ${params?.asset ?? ''}`.trim() : key;
+        },
       },
       stubs: {
         ExternalLogo: { template: '<span />' },
@@ -86,6 +88,58 @@ const mountPopup = async (rejectDirectRequest: boolean | Error = false, props: R
 
   return wrapper;
 };
+
+describe('swap progress', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('advances the seal only on network evidence and waits for the final result across a retraction', async () => {
+    const { promise, resolve } = Promise.withResolvers<BasicTxResponse>();
+    makeSwap.mockReturnValueOnce(promise);
+    const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+    const progress = makeSwap.mock.calls[0][1];
+    const status = () => wrapper.get('[role="status"]');
+    const stage = () => wrapper.get('[data-testid="sealFigure"]').attributes('data-stage');
+    expect(status().text()).toContain('swapProgress.preparing');
+    expect(status().find('[role="timer"]').exists()).toBe(false);
+    for (const [step, seal] of [
+      ['quote', 'ready'], ['fee', 'ready'], ['balances', 'ready'], ['signing', 'ready'],
+      ['queued', 'signed'], ['broadcast', 'sent'], ['inBlock', 'sent'], ['retracted', 'sent'], ['inBlock', 'sent'],
+    ]) {
+      progress(step);
+      await nextTick();
+      expect(status().text()).toContain(`swapProgress.${step}`);
+      expect(stage()).toBe(seal);
+      expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+    }
+    vi.advanceTimersByTime(65_000);
+    await nextTick();
+    expect(wrapper.get('[role="timer"]').text()).toBe('1:05');
+    expect(status().text()).toContain('swapProgress.included');
+    expect(stage()).toBe('sent');
+
+    resolve({ status: true });
+    await flushPromises();
+    progress('retracted');
+    await nextTick();
+    expect(stage()).toBe('accepted');
+    expect(wrapper.find('[data-testid="swapStatus"]').exists()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(makeSwap).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it('stops the elapsed clock when the popup closes during a swap', async () => {
+    makeSwap.mockReturnValueOnce(new Promise(() => undefined));
+    const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+    expect(vi.getTimerCount()).toBe(1);
+    wrapper.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
 
 describe('confirmation password transaction failures', () => {
   beforeEach(() => vi.clearAllMocks());

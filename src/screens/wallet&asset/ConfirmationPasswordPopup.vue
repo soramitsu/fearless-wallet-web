@@ -1,7 +1,7 @@
 <template>
   <Popup :headerType="headerType" sizeWidth="big" :headerText="popupHeader" @handlerClose="close" :zIndex="399">
     <div class="popup-content">
-      <SignMobile v-if="!transactionState" @onSign="onSignMobile" @onCancel="close" />
+      <SignMobile v-if="!transactionState" @onSign="makeExtrinsic" @onCancel="close" />
 
       <!-- Every operation shows its seal while it is on its way (brand kit v4); the loader stays for anything else. -->
       <Loader v-if="isTransactionPending && !showsSeal" />
@@ -64,6 +64,7 @@
 
             <div class="transfer-value" data-testid="confirmedTransferValue">{{ transferValueString }}</div>
           </template>
+          <SwapStatus v-else-if="isTransactionPending && extrinsicType === 'swap'" :stage="swapProgress" />
           <!-- While the seal waits, the amount's lines keep their room, so the figure does not move when they arrive. -->
           <template v-else-if="showsSeal && isTransactionPending">
             <div class="transfer-amount transfer-room" aria-hidden="true">&nbsp;</div>
@@ -170,6 +171,7 @@ import type {
   RequestTransfer,
   RequestCrossChain,
   RequestSwap,
+  SwapProgress,
   ResponseNftTransfer,
   BasicTxResponse,
 } from '@extension-base/background/types/types';
@@ -179,6 +181,7 @@ import { type StakingOperation } from '@/interfaces';
 import { makeSwap, makeTransfer, makeCrossChain, makeStaking, makePool } from '@/extension/messaging';
 import BaseApi from '@/util/BaseApi';
 import SignMobile from '@/screens/wallet&asset/SignMobile.vue';
+import SwapStatus from '@/screens/polkaswap/swap/SwapStatus.vue';
 import SealFigure from '@/components/SealFigure.vue';
 import { playSound, prepareSounds } from '@/feel/sound';
 import { IS_EXTENSION } from '@/consts/global';
@@ -203,7 +206,7 @@ const ACCOUNT_ACCESS_ROUTE = 'AccountAccessRecovery';
 
 export default defineComponent({
   name: 'ConfirmationPasswordPopup',
-  components: { SignMobile, SealFigure },
+  components: { SignMobile, SealFigure, SwapStatus },
   props: {
     amount: { type: String, default: '0' },
     value: { type: String, default: '0' },
@@ -225,6 +228,7 @@ export default defineComponent({
       hash: undefined,
       signedPayload: null,
       transactionState: null,
+      swapProgress: null as SwapProgress | null,
       transactionResponse: null as BasicTxResponse | ResponseNftTransfer | null,
       // Small enough to stay inside the popup's scroll box around the success mark.
       IGNITE_SIZE: 112,
@@ -325,7 +329,7 @@ export default defineComponent({
 
       if (this.isUnconfirmed) return 'assets.transactionUnconfirmed';
 
-      if (this.isTransactionPending) return 'assets.transactionPending';
+      if (this.isTransactionPending) return this.extrinsicType === 'swap' ? 'swapProgress.title' : 'assets.transactionPending';
 
       return '';
     },
@@ -361,9 +365,7 @@ export default defineComponent({
     showsIgnite() {
       return this.isSuccess && SENDS.includes(this.extrinsicType);
     },
-    // Every operation here (a send, a swap, staking, a pool) shows its seal from the moment it is on its way. The popup
-    // learns only the outcome, so the seal is ready, with its comet, until then; an outcome the wallet cannot tell
-    // (unconfirmed) shows no seal. Only a send has a sound (showsIgnite).
+    // An outcome the wallet cannot tell (unconfirmed) shows no seal.
     showsSeal() {
       return this.isTransactionPending || this.isSuccess || this.isFailed;
     },
@@ -371,7 +373,11 @@ export default defineComponent({
       return this.secondIcon ? this.IGNITE_SIZE_WIDE : this.IGNITE_SIZE;
     },
     sealStage() {
-      return this.isSuccess ? 'accepted' : 'ready';
+      if (this.isSuccess) return 'accepted';
+      // Block inclusion can be reversed. The swap is still sent even if it needs a new block.
+      if (this.swapProgress === 'queued') return 'signed';
+      if (this.swapProgress === 'broadcast' || this.swapProgress === 'inBlock' || this.swapProgress === 'retracted') return 'sent';
+      return 'ready';
     },
     isTon() {
       return this.accountsStore.selectedWallet.isTon;
@@ -407,6 +413,7 @@ export default defineComponent({
     resetTxStatus() {
       this.transactionState = null;
       this.transactionResponse = null;
+      this.swapProgress = null;
     },
     close() {
       this.$emit('close', this.isTransactionInit);
@@ -422,10 +429,6 @@ export default defineComponent({
     copySettledHash() {
       setClipboard(this.settledTransactionHash ?? '');
     },
-    async onSignMobile() {
-      if (this.extrinsicType === 'swap') await makeSwap(this.request as RequestSwap);
-      else this.makeExtrinsic();
-    },
     async makeExtrinsic() {
       const callback = (data: BasicTxResponse) => {
         // транзакция может не пройти даже после отправки в блокчейн
@@ -436,7 +439,11 @@ export default defineComponent({
 
       if (this.extrinsicType === 'crossChain') return makeCrossChain(this.request as RequestCrossChain, callback);
 
-      if (this.extrinsicType === 'swap') return makeSwap(this.request as RequestSwap);
+      if (this.extrinsicType === 'swap') {
+        return makeSwap(this.request as RequestSwap, (stage) => {
+          if (this.isTransactionPending) this.swapProgress = stage;
+        });
+      }
 
       if (this.extrinsicType === 'nft') return sendNft(this.request as NftTx);
 
@@ -620,8 +627,7 @@ export default defineComponent({
 
   // The larger figure and its stars' glow reach about 56 px above and below the pill.
   .descriptions--ignite-wide {
-    margin-top: 40px;
-    margin-bottom: 56px;
+    margin-block: 56px;
   }
 
   .send-ignite {

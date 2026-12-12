@@ -15,7 +15,8 @@ const { connect, port } = vi.hoisted(() => {
 
 vi.mock('@extension-base/utils/crossenv', () => ({ chrome: { runtime: { connect } } }));
 
-import { sendMessage } from '@/extension/messaging';
+import type { RequestSwap } from '@extension-base/background/types/types';
+import { makeSwap, sendMessage } from '@/extension/messaging';
 import { watchWalletLock } from '@/bootstrap/walletLock';
 
 const send = sendMessage as unknown as (message: string, request?: unknown, subscriber?: unknown) => Promise<unknown>;
@@ -50,6 +51,29 @@ describe('extension messaging', () => {
     await Promise.resolve();
 
     expect(settled).not.toHaveBeenCalled();
+  });
+
+  it('keeps swap progress separate from the result and releases the callback at settlement', async () => {
+    const progress = vi.fn();
+    const result = makeSwap({} as RequestSwap, progress);
+    const id = lastRequestId();
+    reply({ id, subscription: 'quote' });
+    reply({ id, subscription: 'inBlock' });
+    reply({ id, response: { status: true } });
+    await expect(result).resolves.toEqual({ status: true });
+    const warning = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    reply({ id, subscription: 'retracted' });
+    warning.mockRestore();
+    expect(progress.mock.calls.flat()).toEqual(['quote', 'inBlock']);
+  });
+
+  it('reports lost swap confirmation as unknown when the worker disconnects', async () => {
+    const result = makeSwap({} as RequestSwap);
+    reply({ id: lastRequestId(), subscription: 'broadcast' });
+    disconnect();
+    await expect(result).resolves.toMatchObject({
+      status: false, outcome: 'unknown', errors: [{ message: 'sora_broadcast_ambiguous' }],
+    });
   });
 
   it('discards an open wallet after its acknowledged lock subscription loses the worker', async () => {

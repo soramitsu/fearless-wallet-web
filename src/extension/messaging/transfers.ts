@@ -10,11 +10,13 @@ import type {
   RequestCheckSwap,
   ResponseCheckSwap,
   ResponseMakeSwap,
+  SwapProgress,
   RequestCheckScam,
   ResponseCheckScam,
 } from '@extension-base/background/types/types';
 import type { SoraFees } from '@/interfaces';
-import { sendMessage } from '@/extension/messaging/index';
+import { BackgroundDisconnectedError, sendMessage, sendMessageWithProgress } from '@/extension/messaging/index';
+import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
 
 export function checkTransfer(request: RequestCheckTransfer): Promise<ResponseCheckTransfer> {
   return sendMessage('pri(accounts.checkTransfer)', request);
@@ -42,8 +44,14 @@ export function checkSwap(request: RequestCheckSwap): Promise<ResponseCheckSwap>
   return sendMessage('pri(accounts.checkSwap)', request);
 }
 
-export function makeSwap(request: RequestSwap): Promise<ResponseMakeSwap> {
-  return sendMessage('pri(accounts.makeSwap)', request);
+export async function makeSwap(request: RequestSwap, onProgress?: (stage: SwapProgress) => void): Promise<ResponseMakeSwap> {
+  try {
+    return await sendMessageWithProgress('pri(accounts.makeSwap)', request, (stage) => onProgress?.(stage));
+  } catch (error) {
+    // Losing the worker can also lose the final reply for a swap already on its way.
+    if (error instanceof BackgroundDisconnectedError) return soraSubmissionUnknownResponse(new SoraSubmissionUnknownError());
+    throw error;
+  }
 }
 
 export function soraFeesSubscribe(callback: (value: SoraFees) => void): Promise<SoraFees> {

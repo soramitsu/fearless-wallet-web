@@ -210,6 +210,8 @@ describe('Iroha Torii REST client', () => {
       jsonResponse({ code: 'pipeline_transaction_status_not_found', message: 'none' }, 404),
       jsonResponse(statusBody('Queued', 'cache')),
       jsonResponse(statusBody('Applied', 'cache')),
+      jsonResponse(statusBody('Rejected', 'cache')),
+      jsonResponse(statusBody('Expired', 'queue')),
       new TypeError('Failed to fetch'),
       jsonResponse(statusBody('Applied')),
     ]);

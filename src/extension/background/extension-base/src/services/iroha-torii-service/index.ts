@@ -289,7 +289,7 @@ class IrohaToriiWalletClient {
           status,
         };
       }
-      if (status && (kind === 'Rejected' || kind === 'Expired')) {
+      if (status?.resolved_from === 'state' && (kind === 'Rejected' || kind === 'Expired')) {
         throw new IrohaTransactionRejectedError(normalizedHash, kind, extractRejectionReason(status));
       }
       if (Date.now() >= deadline) throw new IrohaTransactionStatusUnknownError(normalizedHash);

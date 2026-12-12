@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -240,6 +241,15 @@ export function commonViteConfig({ mode, outDir, emptyOutDir = true, publicDir =
     'iroha_transfer_evidence_missing',
     'Iroha transfers'
   );
+
+  if (mode === 'production' && process.env.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true') {
+    // A flag in a JSON file cannot certify these actual inputs. Check the working tree
+    // immediately before each production bundle, including standalone Vite entry points.
+    execFileSync(process.execPath, [path.join(__dirname, 'scripts/audit-iroha-send-readiness.mjs'), '--require-ready'], {
+      cwd: __dirname,
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+  }
 
   return {
     publicDir,

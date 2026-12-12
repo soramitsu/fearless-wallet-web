@@ -94,7 +94,7 @@ function validateManifestShape(manifest) {
   if (taira.networkPrefix !== 369) fail('networks.taira.networkPrefix must be 369');
   requireString(taira.feeAssetDefinitionId, 'networks.taira.feeAssetDefinitionId', /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u);
   if (nexus.releaseEnabled !== false || nexus.enabledByDefault !== false) {
-    fail('SORA Nexus sends must stay disabled until it has an approved endpoint and pinned network identity');
+    fail('SORA Minamoto sends must stay disabled until independently validated');
   }
 
   const artifact = requireRecord(manifest.artifact, 'artifact');
@@ -116,6 +116,13 @@ function validateManifestShape(manifest) {
   }
   if (!Array.isArray(policy.transferPathFiles) || policy.transferPathFiles.length === 0) {
     fail('evidencePolicy.transferPathFiles must list the transfer path');
+  }
+  for (const required of [CONSTANTS_PATH, CODEC_PATH, VITE_CONFIG_PATH, 'src/util/releaseFeatures.ts',
+    'src/extension/background/extension-base/src/api/iroha/transfer.ts',
+    'src/extension/background/extension-base/src/services/iroha-torii-service/index.ts',
+    'src/util/iroha.ts', 'src/util/irohaKeyring.ts', 'src/util/irohaQuantity.ts', 'src/util/slip10Ed25519.ts',
+    artifact.browserAddressBinding, artifact.path]) {
+    if (!policy.transferPathFiles.includes(required)) fail(`transferPathFiles must include ${required}`);
   }
   if (!Array.isArray(manifest.evidence)) fail('manifest evidence must be an array');
   if (manifest.status === 'ready' && manifest.evidence.length === 0) fail('a ready manifest requires live transfer evidence');
@@ -160,7 +167,20 @@ async function auditSource(root, manifest) {
   if (!constants.includes(`signedTransactionSchemaHash: '${manifest.wire.signedTransactionSchemaHash}'`)) {
     fail(`${CONSTANTS_PATH} must pin the manifest signed-transaction schema hash`);
   }
-  if (!/nexus: \{[^}]*enabledByDefault: false,/su.test(constants)) fail('SORA Nexus must stay disabled by default');
+  const { nexus } = manifest.networks;
+  const minamoto = constants.match(/nexus: \{([^}]*)/su)?.[1] ?? '';
+  if (!minamoto.includes('enabledByDefault: false,')) fail('Minamoto send profile must stay disabled by default');
+  requireString(nexus.networkId, 'networks.nexus.networkId', NETWORK_ID);
+  if (nexus.networkPrefix !== 753 || nexus.toriiBaseUrl !== 'https://minamoto.sora.org' || nexus.networkId === taira.networkId ||
+      !minamoto.includes(`networkId: '${nexus.networkId}'`) || !minamoto.includes(`toriiBaseUrl: '${nexus.toriiBaseUrl}'`) ||
+      !minamoto.includes(`chainDiscriminant: ${nexus.networkPrefix},`)) fail('Minamoto deployment identity mismatch');
+  const features = await readText(root, 'src/util/releaseFeatures.ts');
+  const transfer = await readText(root, 'src/extension/background/extension-base/src/api/iroha/transfer.ts');
+  if (!features.includes('return chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId && isIrohaTransfersEnabled();') ||
+      !features.includes('return isIrohaSendNetwork(network.chainId);') ||
+      transfer.split("if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');").length !== 3) {
+    fail('Iroha send and estimate must enforce Taira-only release evidence');
+  }
   if (!codec.includes("from '@iroha/iroha-js/transaction-codec'")) {
     fail(`${CODEC_PATH} must use the vendored @iroha/iroha-js/transaction-codec`);
   }
@@ -217,7 +237,11 @@ function auditEvidenceEntries(root, manifest, now) {
     } catch {
       fail(`${label}.commit is not an ancestor of HEAD`);
     }
-    const changed = git(root, ['diff', '--name-only', entry.commit, 'HEAD', '--', ...manifest.evidencePolicy.transferPathFiles]);
+    // Both staged and unstaged edits reach Vite, even when HEAD still matches the receipt.
+    const files = manifest.evidencePolicy.transferPathFiles;
+    const changed = git(root, ['diff', '--name-only', entry.commit, '--', ...files]) ||
+      git(root, ['diff', '--cached', '--name-only', entry.commit, '--', ...files]) ||
+      git(root, ['diff', '--name-only', entry.commit, 'HEAD', '--', ...files]);
 
     if (changed) fail(`${label} predates transfer-path changes (${changed.split('\n').join(', ')}); record fresh evidence`);
   }

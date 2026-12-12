@@ -79,7 +79,15 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
     chainId: 'sora:nexus:global',
     chainDiscriminant: 753,
     toriiBaseUrl: 'https://minamoto.sora.org',
+    networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
+    // Minamoto is enrolled for reads. The transfer profile remains off.
     enabledByDefault: false,
+    nativeAsset: {
+      id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
+      symbol: 'XOR',
+      decimals: 9,
+      name: 'XOR',
+    },
   },
 } as const;
 
@@ -321,17 +329,18 @@ const UNIVERSAL_WALLET_NEXUS_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry =
   id: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.id,
   ecosystem: WalletEcosystem.Iroha,
   chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId,
-  displayName: 'SORA Nexus',
-  enabledByDefault: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.enabledByDefault,
+  displayName: 'SORA Minamoto Mainnet',
+  nativeAsset: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset,
+  enabledByDefault: true,
   derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
   slip44CoinType: 617,
-  features: ['transfer', 'offline-cash', 'sccp', 'governance'],
+  features: ['receive'],
   endpoints: [
     {
       id: 'sora-nexus-mainnet-torii',
       kind: 'torii',
       url: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.toriiBaseUrl,
-      readOnly: false,
+      readOnly: true,
     },
   ],
 };

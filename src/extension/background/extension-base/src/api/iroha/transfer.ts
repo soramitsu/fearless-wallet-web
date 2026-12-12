@@ -3,6 +3,7 @@ import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-ser
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
+import { isIrohaSendNetwork, isIrohaTransfersEnabled } from '@/util/releaseFeatures';
 import {
   IROHA_TRANSACTION_WIRE,
   UNIVERSAL_WALLET_DERIVATION_PATHS,
@@ -113,7 +114,7 @@ function isIrohaTransferNetwork(network: NetworkJson | undefined): boolean {
 }
 
 function isIrohaTransferEnabled(): boolean {
-  return process.env.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true';
+  return isIrohaTransfersEnabled();
 }
 
 async function estimateIrohaTransferFee(
@@ -121,7 +122,7 @@ async function estimateIrohaTransferFee(
   frameSizer: IrohaTransferFrameSizer,
   client?: IrohaToriiWalletClient
 ): Promise<string> {
-  if (!isIrohaTransferEnabled()) throw new Error('iroha_transfer_disabled');
+  if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');
 
   const prepared = prepareIrohaFeeEstimate(params);
   const torii = client ?? createTransferClient(prepared);
@@ -167,7 +168,7 @@ async function makeIrohaTransfer(
   frameSizer: IrohaTransferFrameSizer,
   client?: IrohaToriiWalletClient
 ): Promise<void> {
-  if (!isIrohaTransferEnabled()) throw new Error('iroha_transfer_disabled');
+  if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');
 
   const prepared = prepareIrohaTransfer(params);
 
@@ -246,9 +247,6 @@ async function quoteIrohaTransfer(
   creationTimeMs: number
 ): Promise<IrohaTransferQuote> {
   const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[prepared.network];
-  const pinnedNetworkId = 'networkId' in profile ? profile.networkId : undefined;
-
-  if (!pinnedNetworkId) throw new Error('iroha_network_identity_unavailable');
 
   const [networkId, capabilities, parameters, definition] = await Promise.all([
     client.getNetworkId(),
@@ -257,12 +255,12 @@ async function quoteIrohaTransfer(
     client.getAssetDefinition<unknown>(prepared.assetDefinitionId),
   ]);
 
-  if (networkId !== pinnedNetworkId) throw new Error('iroha_network_reset');
+  if (networkId !== profile.networkId) throw new Error('iroha_network_reset');
   assertSupportedWire(capabilities.body);
   assertAmountPrecision(prepared, definition.body);
 
   const schedule = parseFeeSchedule(parameters.body);
-  if (schedule.assetDefinitionId !== UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id) {
+  if (schedule.assetDefinitionId !== profile.nativeAsset.id) {
     throw new Error('iroha_fee_estimation_unavailable');
   }
   let quote: IrohaTransferQuote = {
@@ -385,7 +383,7 @@ function prepareIrohaTransfer({ amount, assetId, from, networkKey, state, to }: 
   if (!configuredToriiBaseUrl) throw new Error('iroha_network_unavailable');
 
   const source = resolveIrohaTransferSource(state, from, network);
-  const assetDefinitionId = normalizeIrohaAssetDefinitionId(assetId, network);
+  const assetDefinitionId = normalizeIrohaAssetDefinitionId(assetId);
 
   return {
     amount: normalizeIrohaTransferAmount(amount),
@@ -536,10 +534,8 @@ function normalizeIrohaTransferAmount(amount: string): string {
   return canonical;
 }
 
-function normalizeIrohaAssetDefinitionId(assetId: string, network: IrohaNetworkKey = 'taira'): string {
-  const valid = network === 'taira'
-    ? /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(assetId)
-    : /^[^\s%/?:#]+#[^\s%/?:#]+$/u.test(assetId);
+function normalizeIrohaAssetDefinitionId(assetId: string): string {
+  const valid = /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(assetId);
 
   if (assetId !== assetId.trim() || !valid) {
     throw new Error('invalid_iroha_asset_id');

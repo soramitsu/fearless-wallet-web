@@ -167,7 +167,7 @@ class IrohaToriiWalletClient {
   }
 
   async getAssetDefinition<TBody = JsonValue>(assetId: string): Promise<IrohaToriiRouteResponse<TBody>> {
-    const id = encodeURIComponent(normalizeAssetDefinitionId(assetId, this.network));
+    const id = encodeURIComponent(normalizeAssetDefinitionId(assetId));
 
     return this.getJson<TBody>(`/v1/assets/definitions/${id}`);
   }
@@ -195,6 +195,15 @@ class IrohaToriiWalletClient {
     }
 
     return body.hash;
+  }
+
+  async verifyNetwork(): Promise<void> {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[this.network];
+    const { body } = await this.getJson<unknown>('/v1/accounts/capabilities');
+
+    if (!isRecord(body) || body.network_id !== profile.networkId || body.network_prefix !== profile.chainDiscriminant) {
+      throw new IrohaToriiError('iroha_network_reset');
+    }
   }
 
   async getTransactionStatus(
@@ -452,7 +461,7 @@ function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey): s
   }
 }
 
-function normalizeAssetDefinitionId(value: unknown, network: IrohaNetworkKey): string {
+function normalizeAssetDefinitionId(value: unknown): string {
   if (
     typeof value !== 'string' ||
     !value ||
@@ -462,7 +471,7 @@ function normalizeAssetDefinitionId(value: unknown, network: IrohaNetworkKey): s
   ) {
     throw new IrohaToriiError('invalid_asset_id');
   }
-  if (network === 'taira' && !/^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value)) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value)) {
     throw new IrohaToriiError('invalid_asset_id');
   }
 

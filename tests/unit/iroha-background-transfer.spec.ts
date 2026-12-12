@@ -11,6 +11,7 @@ import {
   normalizeIrohaToriiBaseUrl,
   normalizeIrohaTransferAmount,
   prepareIrohaTransfer,
+  quoteIrohaTransfer,
   type IrohaTransferCodec,
   type IrohaTransferCodecInput,
   type IrohaTransferFrameSizer,
@@ -325,6 +326,25 @@ describe('background Iroha transfer', () => {
         600
       )
     ).toBe('0.5106');
+  });
+
+  it('quotes Minamoto fees only for its own genesis and XOR definition', async () => {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    const params = transferParams(createState(), {
+      networkKey: 'Nexus', assetId: profile.nativeAsset.id, from: STORED_ACCOUNT, to: NEXUS_COUNTERPARTY,
+    });
+    const script = {
+      genesis: profile.networkId, definitions: { [profile.nativeAsset.id]: 9 },
+      fees: { ...TAIRA_FEES, fee_asset_id: profile.nativeAsset.id },
+    };
+    await expect(estimateIrohaTransferFee(params, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    await expect(makeIrohaTransfer(params, undefined, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    const quote = (overrides: ToriiScript) =>
+      quoteIrohaTransfer(scriptedTorii({ ...script, ...overrides }).client, prepareIrohaTransfer(params), getIrohaTransferFrameBytes, Date.now());
+    await expect(quote({})).resolves.toMatchObject({ fee: '0.01' });
+    await expect(quote({ genesis: NETWORK_ID })).rejects.toThrow('iroha_network_reset');
+    await expect(quote({ fees: TAIRA_FEES })).rejects.toThrow('iroha_fee_estimation_unavailable');
+    expect(() => prepareIrohaTransfer({ ...params, to: TAIRA_COUNTERPARTY })).toThrow();
   });
 
   it('prices an incomplete send form as a placeholder transfer', async () => {

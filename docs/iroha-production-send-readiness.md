@@ -2,13 +2,16 @@
 
 Taira testnet sends are built in the extension background and submitted
 directly to Torii's REST API. The wallet does not use Torii's MCP endpoint.
-SORA Nexus sends stay disabled: Nexus has no approved production endpoint or
-pinned network identity, and `enabledByDefault` remains `false`.
+SORA Minamoto uses its pinned Torii origin for account reads. The release
+manifest's `nexus` entry covers sends only. The wallet refuses estimates and
+direct sends on Minamoto until there is independent transfer evidence.
 
 The machine-readable state is `config/iroha-production-send-readiness.json`.
-Production builds enable Iroha sends exactly when that manifest is `ready` and
-`releaseEnabled` (`scripts/release-transfer-flags.mjs`); the environment cannot
-override it.
+Production builds require a ready manifest, a Taira-specific enablement and
+current evidence. Vite runs the offline audit before each enabled production
+bundle. Changes in HEAD, the Git index or the working tree invalidate older
+evidence. The `historicalEvidence` archive is excluded from release decisions.
+Release preparation also verifies settlement on the live network.
 
 ## Transfer path
 
@@ -55,7 +58,7 @@ FEARLESS_TAIRA_EVIDENCE_OUT=build/reports/taira-transfer-evidence.json yarn test
 Use a funded, testnet-only account (Taira's faucet provides XOR). Record the
 output, the producing commit and the operator under `evidence` in the manifest.
 
-`bash scripts/audit-iroha-production-send-readiness.sh` (offline, CI) checks:
+`bash scripts/audit-iroha-production-send-readiness.sh` (offline) checks:
 
 - the vendored SDK archive's size and SHA-256 and the `package.json` pin;
 - the pinned Taira network ID, Torii URL and wire constants in
@@ -63,7 +66,7 @@ output, the producing commit and the operator under `evidence` in the manifest.
 - that the production codec imports the vendored transaction codec and the
   build routes its native import to the wallet binding;
 - that no wallet source calls Torii MCP or reintroduces a global native seam;
-- that Nexus stays disabled; and
+- that Minamoto’s deployment is pinned and only Taira may use this send gate; and
 - that every evidence entry was recorded on the pinned genesis within the last
   30 days, by a commit that is an ancestor of the audited one, with no changes
   since then to the transfer-path files listed in the manifest. Changing any of

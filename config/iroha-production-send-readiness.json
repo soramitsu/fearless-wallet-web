@@ -1,13 +1,15 @@
 {
   "schemaVersion": 2,
   "platform": "browser-extension",
-  "status": "ready",
-  "releaseEnabled": true,
-  "blockers": [],
+  "status": "blocked",
+  "releaseEnabled": false,
+  "blockers": [
+    "taira-transfer-evidence-stale"
+  ],
   "transport": "torii-rest",
   "networks": {
     "taira": {
-      "releaseEnabled": true,
+      "releaseEnabled": false,
       "toriiBaseUrl": "https://taira.sora.org",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
       "networkPrefix": 369,
@@ -16,7 +18,10 @@
     "nexus": {
       "releaseEnabled": false,
       "enabledByDefault": false,
-      "blocker": "no approved production Torii endpoint or pinned network identity"
+      "toriiBaseUrl": "https://minamoto.sora.org",
+      "networkId": "hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85",
+      "networkPrefix": 753,
+      "blocker": "Minamoto transfers have no reviewed live settlement evidence"
     }
   },
   "artifact": {
@@ -52,10 +57,12 @@
       "src/util/irohaSdkBrowserBinding.ts",
       "src/util/slip10Ed25519.ts",
       "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-      "vite.config.shared.mjs"
+      "vite.config.shared.mjs",
+      "src/util/releaseFeatures.ts"
     ]
   },
-  "evidence": [
+  "evidence": [],
+  "historicalEvidence": [
     {
       "amount": "0.5",
       "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",

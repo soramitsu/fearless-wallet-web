@@ -13,6 +13,8 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const manifestPath = 'config/iroha-production-send-readiness.json';
 const copiedFiles = [
   manifestPath,
+  'src/util/releaseFeatures.ts',
+  'src/extension/background/extension-base/src/api/iroha/transfer.ts',
   'src/consts/universalWallet.ts',
   'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts',
   'src/util/irohaSdkBrowserBinding.ts',
@@ -123,9 +125,6 @@ function liveFetch({ genesis, kind = 'Applied', resolvedFrom = 'state', schema =
 const fixtures = [];
 
 try {
-  // The checked-in manifest passes as it stands, judged at the current time rather than the fixture date.
-  await expectPass(rootDir, { now: Date.now() });
-
   const blocked = await createFixture();
   fixtures.push(blocked.directory);
   await expectPass(blocked.directory);
@@ -164,11 +163,15 @@ try {
       bytes[64] ^= 1;
       await fs.writeFile(archive, bytes);
     }, /SHA-256/u],
+    ['an incomplete evidence scope', (dir) => editJson(dir, manifestPath, (m) => m.evidencePolicy.transferPathFiles.pop()), /transferPathFiles must include/u],
     ['a foreign SDK dependency', (dir) => editJson(dir, 'package.json', (p) => (p.dependencies['@iroha/iroha-js'] = '0.0.3')), /must depend on @iroha\/iroha-js/u],
     ['a different pinned Taira genesis', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace(/networkId: 'hash:[^']+'/u, "networkId: 'hash:0000000000000000000000000000000000000000000000000000000000000001#2E2B'")), /pin the manifest Taira networkId/u],
     ['a different wire schema', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace('7ab5ff9c572efb316deac478f19209c5', '00'.repeat(16))), /schema hash/u],
-    ['Nexus enabled by default', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace(/(nexus: \{[^}]*enabledByDefault: )false/su, '$1true')), /Nexus must stay disabled/u],
-    ['Nexus sends enabled in the manifest', (dir) => editJson(dir, manifestPath, (m) => (m.networks.nexus.releaseEnabled = true)), /Nexus sends must stay disabled/u],
+    ['Minamoto sends enabled by default', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace(/(nexus: \{[^}]*enabledByDefault: )false/su, '$1true')), /Minamoto send profile must stay disabled/u],
+    ['a different Minamoto endpoint', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace('https://minamoto.sora.org', 'https://taira.sora.org')), /Minamoto deployment identity/u],
+    ['a removed network gate', (dir) => editText(dir, 'src/util/releaseFeatures.ts', (t) => t.replace('chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId && ', '')), /Taira-only release/u],
+    ['an unguarded estimate', (dir) => editText(dir, 'src/extension/background/extension-base/src/api/iroha/transfer.ts', (t) => t.replace('if (!isIrohaSendNetwork(', 'if (false && !isIrohaSendNetwork(')), /Taira-only release/u],
+    ['Minamoto sends enabled in the manifest', (dir) => editJson(dir, manifestPath, (m) => (m.networks.nexus.releaseEnabled = true)), /Minamoto sends must stay disabled/u],
     ['an MCP call in wallet source', (dir) => fs.writeFile(path.join(dir, 'src/util/mcp.ts'), "export const url = 'https://taira.sora.org/v1/mcp';\n"), /calls Torii MCP/u],
     ['the global native-binding seam', (dir) => fs.writeFile(path.join(dir, 'src/util/seam.ts'), 'export const seam = globalThis.__IROHA_NATIVE_BINDING__;\n'), /native-binding seam/u],
     ['a codec outside the vendored SDK', (dir) => editText(dir, 'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts', (t) => t.replace("from '@iroha/iroha-js/transaction-codec'", "from './localCodec'")), /vendored @iroha\/iroha-js\/transaction-codec/u],
@@ -206,10 +209,15 @@ try {
   fixtures.push(stale.directory);
   await editJson(stale.directory, manifestPath, readyManifest(stale.commit));
   await editText(stale.directory, 'src/util/irohaSdkBrowserBinding.ts', (t) => `${t}\n// changed\n`);
+  await expectFail(stale.directory, /record fresh evidence/u);
   git(stale.directory, 'add', '.');
+  await expectFail(stale.directory, /record fresh evidence/u);
   git(stale.directory, '-c', 'user.name=fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '-q', '-m', 'change');
   await expectFail(stale.directory, /record fresh evidence/u);
 
+  console.log(`Iroha send readiness fixtures passed (${checks} checks)`);
+  // Run the checked-in release gate after the independent fixture checks.
+  await expectPass(rootDir, { now: Date.now() });
   console.log(`Iroha send readiness audit self-test passed (${checks} checks)`);
 } finally {
   await Promise.all(fixtures.map((directory) => fs.rm(directory, { force: true, recursive: true })));

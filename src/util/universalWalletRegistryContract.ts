@@ -3,7 +3,7 @@ import { WalletEcosystem } from '@/interfaces';
 const UNIVERSAL_WALLET_REGISTRY_SCHEMA_VERSION = 1;
 // `torii` is a direct Torii REST base URL; `torii-mcp` remains readable for older registries.
 const UNIVERSAL_WALLET_REGISTRY_ENDPOINT_KINDS = ['indexer', 'rpc', 'torii', 'torii-mcp', 'explorer'] as const;
-const UNIVERSAL_WALLET_REGISTRY_FEATURES = ['transfer', 'offline-cash', 'sccp', 'governance'] as const;
+const UNIVERSAL_WALLET_REGISTRY_FEATURES = ['receive', 'transfer', 'offline-cash', 'sccp', 'governance'] as const;
 
 type UniversalWalletRegistryEndpointKind = (typeof UNIVERSAL_WALLET_REGISTRY_ENDPOINT_KINDS)[number];
 type UniversalWalletRegistryFeature = (typeof UNIVERSAL_WALLET_REGISTRY_FEATURES)[number];

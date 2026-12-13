@@ -46,15 +46,35 @@ describe('Universal Wallet registry network mapping', () => {
       precision: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.decimals,
       symbol: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.symbol,
     });
-    expect(byName['SORA Nexus']).toMatchObject({
-      active: false,
-      disabled: true,
+    expect(byName['SORA Minamoto Mainnet']).toMatchObject({
+      active: true,
+      disabled: false,
+      assets: [expect.objectContaining({ id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2', symbol: 'XOR', precision: 9 })],
       externalApi: { history: { type: 'iroha', url: 'https://minamoto.sora.org' } },
     });
-    expect(byName['SORA Nexus'].nodes[0]).toMatchObject({
+    expect(byName['SORA Minamoto Mainnet'].nodes[0]).toMatchObject({
       name: 'sora-nexus-mainnet-torii',
       url: 'https://minamoto.sora.org',
     });
+  });
+
+  it('upgrades the offline Nexus row in place and preserves favorites', () => {
+    const current = createUniversalWalletRegistryNetworks().find(({ chainId }) => chainId === 'sora:nexus:global')!;
+    const map: Record<string, NetworkJson> = {
+      'SORA Nexus': {
+        ...current, key: 'SORA Nexus', name: 'SORA Nexus', active: false, disabled: true,
+        assets: [], currentProvider: 'stale', favorite: ['wallet'],
+      },
+    };
+    mergeUniversalWalletRegistryNetworks(map, undefined);
+    mergeUniversalWalletRegistryNetworks(map, undefined);
+    expect(Object.values(map).filter((item) => item.chainId === current.chainId)).toEqual([
+      { ...current, favorite: ['wallet'] },
+    ]);
+    expect(map['SORA Nexus']).toBeUndefined();
+    for (const name of ['Bitcoin', 'Solana', 'Taira Testnet', 'SORA Minamoto Mainnet']) {
+      expect(map[name]).toMatchObject({ active: true, disabled: false });
+    }
   });
 
   it('ships a TON mainnet node when the remote catalog is unavailable and keeps devnet history on devnet', () => {

@@ -1,3 +1,4 @@
+import { secp256k1 } from '@noble/curves/secp256k1';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
 export type IrohaNetworkKind = 'taira' | 'nexus' | 'dev' | 'custom';
@@ -22,6 +23,7 @@ export type IrohaAddressErrorCode =
   | 'ERR_UNEXPECTED_EXTENSION_FLAG'
   | 'ERR_UNKNOWN_CONTROLLER_TAG'
   | 'ERR_UNKNOWN_CURVE'
+  | 'ERR_INVALID_PUBLIC_KEY'
   | 'ERR_UNEXPECTED_TRAILING_BYTES';
 
 export type IrohaAddressDetails = {
@@ -45,8 +47,24 @@ const I105_BASE = 105;
 const BECH32M_CONST = 0x2bc830a3;
 const I105_HRP = 'snx';
 const CONTROLLER_SINGLE_KEY_TAG = 0x00;
-const CURVE_ED25519 = 0x01;
-const ED25519_PUBLIC_KEY_LENGTH = 32;
+const CONTROLLER_EXTENDED_KEY_TAG = 0x02;
+// I105 curve identifiers differ from the algorithm tags used on the transaction wire.
+// These four key widths are distinct, so older wallets need no metadata migration.
+export const irohaKeyCurves = {
+  ed25519: { curve: 1, length: 32 },
+  secp256k1: { curve: 4, length: 33 },
+  'ml-dsa': { curve: 2, length: 1952 },
+  'ml-dsa-87': { curve: 16, length: 2592 },
+} as const;
+export type IrohaKeyAlgorithm = keyof typeof irohaKeyCurves;
+const KEY_SUITES = (Object.keys(irohaKeyCurves) as IrohaKeyAlgorithm[]).map((algorithm) => ({
+  algorithm, ...irohaKeyCurves[algorithm],
+}));
+type KeySuite = (typeof KEY_SUITES)[number];
+
+const MAX_KEY_LENGTH = Math.max(...KEY_SUITES.map(({ length }) => length));
+const MAX_CANONICAL_LENGTH = MAX_KEY_LENGTH + 5;
+const MAX_I105_PAYLOAD_LENGTH = Math.ceil((8 * MAX_CANONICAL_LENGTH) / Math.log2(I105_BASE)) + I105_CHECKSUM_LEN;
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const IROHA_POEM_KANA_HALFWIDTH = [
   '\uff72',
@@ -112,6 +130,9 @@ export class IrohaAddressError extends Error {
   }
 }
 
+export const irohaKeyAlgorithm = (publicKeyHex: string): IrohaKeyAlgorithm =>
+  keySuiteForBytes(normalizeHexBytes(publicKeyHex)).algorithm;
+
 export const getIrohaCanonicalHex = (publicKeyHex: string): string => bytesToHex(publicKeyToCanonicalBytes(publicKeyHex));
 
 export const resolveCanonicalIrohaAddressNetwork = (chainId: unknown): CanonicalIrohaNetwork => {
@@ -125,7 +146,7 @@ export const encodeIrohaI105Address = (publicKeyHex: string, network: IrohaNetwo
   encodeIrohaI105CanonicalHex(getIrohaCanonicalHex(publicKeyHex), network);
 
 export const encodeIrohaI105CanonicalHex = (canonicalHex: string, network: IrohaNetworkInput): string =>
-  encodeI105Literal(resolveNetworkDiscriminant(network), normalizeHexBytes(canonicalHex, undefined));
+  encodeI105Literal(resolveNetworkDiscriminant(network), normalizeHexBytes(canonicalHex));
 
 export const parseIrohaI105Address = (address: string, expectedNetwork?: IrohaNetworkInput): IrohaAddressDetails => {
   if (!address || address !== address.trim()) throw new IrohaAddressError('ERR_UNSUPPORTED_ADDRESS_FORMAT');
@@ -142,7 +163,7 @@ export const parseIrohaI105Address = (address: string, expectedNetwork?: IrohaNe
     });
   }
 
-  const publicKeyHex = decodeCanonicalSingleEd25519(canonicalBytes);
+  const publicKeyHex = decodeIrohaSingleKey(canonicalBytes);
   const i105 = encodeI105Literal(chainDiscriminant, canonicalBytes);
 
   if (i105 !== address) throw new IrohaAddressError('ERR_UNSUPPORTED_ADDRESS_FORMAT');
@@ -246,6 +267,7 @@ const decodeI105Literal = (input: string): { chainDiscriminant: number; canonica
 };
 
 const decodeI105Payload = (payload: string): Uint8Array => {
+  if (payload.length > MAX_I105_PAYLOAD_LENGTH) throw new IrohaAddressError('ERR_INVALID_LENGTH');
   const digits = i105PayloadDigits(payload);
 
   if (digits.length <= I105_CHECKSUM_LEN) throw new IrohaAddressError('ERR_I105_TOO_SHORT');
@@ -281,80 +303,39 @@ const i105DigitSymbol = (digit: number): string => {
   return symbol;
 };
 
+// A post-quantum I105 literal can be over 3,000 symbols. Use native big-integer
+// operations for the public address conversion to avoid millions of JS loop iterations.
 const encodeBaseN = (bytes: Uint8Array, base: number): number[] => {
-  if (base < 2) throw new IrohaAddressError('ERR_INVALID_I105_BASE');
-  if (bytes.length === 0) return [0];
-
-  const leadingZeros = countLeadingZeros(Array.from(bytes));
-  const value = Array.from(bytes);
+  if (!bytes.length || bytes.length > MAX_CANONICAL_LENGTH) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  const radix = BigInt(base);
   const digits: number[] = [];
-  let start = leadingZeros;
 
-  while (start < value.length) {
-    let remainder = 0;
-
-    for (let index = start; index < value.length; index += 1) {
-      const accumulator = (remainder << 8) | value[index];
-
-      value[index] = Math.floor(accumulator / base);
-      remainder = accumulator % base;
-    }
-
-    digits.push(remainder);
-
-    while (start < value.length && value[start] === 0) start += 1;
+  for (let value = BigInt(bytesToHex(bytes)); value > 0n; value /= radix) {
+    digits.push(Number(value % radix));
+  }
+  for (const byte of bytes) {
+    if (byte !== 0) break;
+    digits.push(0);
   }
 
-  digits.push(...Array(leadingZeros).fill(0));
-  if (digits.length === 0) digits.push(0);
-  digits.reverse();
-
-  return digits;
+  return digits.reverse();
 };
 
 const decodeBaseN = (digits: number[], base: number): Uint8Array => {
-  if (base < 2) throw new IrohaAddressError('ERR_INVALID_I105_BASE');
-  if (digits.length === 0) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  const radix = BigInt(base);
+  let value = 0n;
+  let zeroes = 0;
 
-  const leadingZeros = countLeadingZeros(digits);
-  const value = [...digits];
-  const bytes: number[] = [];
-  let start = leadingZeros;
-
-  while (start < value.length) {
-    let remainder = 0;
-
-    for (let index = start; index < value.length; index += 1) {
-      const digit = value[index];
-
-      if (digit >= base) throw new IrohaAddressError('ERR_INVALID_I105_DIGIT', 'ERR_INVALID_I105_DIGIT', digit);
-
-      const accumulator = remainder * base + digit;
-
-      value[index] = Math.floor(accumulator / 256);
-      remainder = accumulator % 256;
-    }
-
-    bytes.push(remainder);
-
-    while (start < value.length && value[start] === 0) start += 1;
+  // Each digit has already been validated against the fixed I105 alphabet.
+  for (const digit of digits) {
+    if (value === 0n && digit === 0) zeroes += 1;
+    value = value * radix + BigInt(digit);
   }
+  if (value === 0n) return new Uint8Array(zeroes);
 
-  bytes.push(...Array(leadingZeros).fill(0));
-  bytes.reverse();
+  const hex = value.toString(16);
 
-  return new Uint8Array(bytes);
-};
-
-const countLeadingZeros = (values: number[]): number => {
-  let count = 0;
-
-  for (const value of values) {
-    if (value !== 0) break;
-    count += 1;
-  }
-
-  return count;
+  return normalizeHexBytes('00'.repeat(zeroes) + (hex.length % 2 ? '0' : '') + hex);
 };
 
 const i105ChecksumDigits = (canonicalBytes: Uint8Array): number[] => {
@@ -407,7 +388,7 @@ const expandHrp = (hrp: string): number[] => [
   ...Array.from(hrp, (char) => char.charCodeAt(0) & 31),
 ];
 
-const decodeCanonicalSingleEd25519 = (canonicalBytes: Uint8Array): string => {
+export const decodeIrohaSingleKey = (canonicalBytes: Uint8Array): string => {
   if (canonicalBytes.length === 0) throw new IrohaAddressError('ERR_INVALID_LENGTH');
 
   const header = canonicalBytes[0];
@@ -423,42 +404,64 @@ const decodeCanonicalSingleEd25519 = (canonicalBytes: Uint8Array): string => {
 
   const tag = canonicalBytes[1];
   const curve = canonicalBytes[2];
-  const length = canonicalBytes[3];
+  const extended = tag === CONTROLLER_EXTENDED_KEY_TAG;
+  const offset = extended ? 5 : 4;
 
-  if (tag === undefined || curve === undefined || length === undefined) throw new IrohaAddressError('ERR_INVALID_LENGTH');
-  if (tag !== CONTROLLER_SINGLE_KEY_TAG) throw new IrohaAddressError('ERR_UNKNOWN_CONTROLLER_TAG', 'ERR_UNKNOWN_CONTROLLER_TAG', tag);
-  if (curve !== CURVE_ED25519) throw new IrohaAddressError('ERR_UNKNOWN_CURVE', 'ERR_UNKNOWN_CURVE', curve);
-  if (length !== ED25519_PUBLIC_KEY_LENGTH) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  if (canonicalBytes.length < offset) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  if (tag !== CONTROLLER_SINGLE_KEY_TAG && !extended) {
+    throw new IrohaAddressError('ERR_UNKNOWN_CONTROLLER_TAG', 'ERR_UNKNOWN_CONTROLLER_TAG', tag);
+  }
+  const suite = KEY_SUITES.find((entry) => entry.curve === curve && (entry.length > 255) === extended);
 
-  const publicKey = canonicalBytes.slice(4, 4 + length);
+  if (!suite) throw new IrohaAddressError('ERR_UNKNOWN_CURVE', 'ERR_UNKNOWN_CURVE', curve);
+  const length = extended ? (canonicalBytes[3] << 8) | canonicalBytes[4] : canonicalBytes[3];
 
-  if (publicKey.length !== ED25519_PUBLIC_KEY_LENGTH) throw new IrohaAddressError('ERR_INVALID_LENGTH');
-  if (canonicalBytes.length !== 4 + length) throw new IrohaAddressError('ERR_UNEXPECTED_TRAILING_BYTES');
+  if (length !== suite.length || canonicalBytes.length < offset + length) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  if (canonicalBytes.length !== offset + length) throw new IrohaAddressError('ERR_UNEXPECTED_TRAILING_BYTES');
 
+  const publicKey = canonicalBytes.subarray(offset);
+
+  validateIrohaKey(suite, publicKey);
   return bytesToHex(publicKey).slice(2);
 };
 
-const publicKeyToCanonicalBytes = (publicKeyHex: string): Uint8Array => {
-  const publicKey = normalizeHexBytes(publicKeyHex, ED25519_PUBLIC_KEY_LENGTH);
-  const canonical = new Uint8Array(4 + publicKey.length);
+function validateIrohaKey(suite: KeySuite, key: Uint8Array): void {
+  if (suite.algorithm === 'secp256k1' && !secp256k1.utils.isValidPublicKey(key, true)) {
+    throw new IrohaAddressError('ERR_INVALID_PUBLIC_KEY');
+  }
+  if ((suite.algorithm === 'ml-dsa' || suite.algorithm === 'ml-dsa-87') && key.every((byte) => byte === 0)) {
+    throw new IrohaAddressError('ERR_INVALID_PUBLIC_KEY');
+  }
+}
 
-  canonical[0] = 0x02;
-  canonical[1] = CONTROLLER_SINGLE_KEY_TAG;
-  canonical[2] = CURVE_ED25519;
-  canonical[3] = publicKey.length;
-  canonical.set(publicKey, 4);
+function keySuiteForBytes(key: Uint8Array): KeySuite {
+  const suite = KEY_SUITES.find(({ length }) => length === key.length);
+
+  if (!suite) throw new IrohaAddressError('ERR_INVALID_LENGTH');
+  validateIrohaKey(suite, key);
+  return suite;
+}
+
+const publicKeyToCanonicalBytes = (publicKeyHex: string): Uint8Array => {
+  const publicKey = normalizeHexBytes(publicKeyHex);
+  const { length, curve } = keySuiteForBytes(publicKey);
+  const prefix = length > 255
+    ? [0x02, CONTROLLER_EXTENDED_KEY_TAG, curve, length >> 8, length & 0xff]
+    : [0x02, CONTROLLER_SINGLE_KEY_TAG, curve, length];
+  const canonical = new Uint8Array(prefix.length + length);
+
+  canonical.set(prefix);
+  canonical.set(publicKey, prefix.length);
 
   return canonical;
 };
 
-const normalizeHexBytes = (value: string, expectedBytes?: number): Uint8Array => {
+const normalizeHexBytes = (value: string): Uint8Array => {
   const hex = value.startsWith('0x') || value.startsWith('0X') ? value.slice(2) : value;
 
+  if (hex.length > MAX_CANONICAL_LENGTH * 2) throw new IrohaAddressError('ERR_INVALID_LENGTH');
   if (hex.length === 0 || hex.length % 2 !== 0 || !/^[0-9a-fA-F]+$/.test(hex)) {
     throw new IrohaAddressError('ERR_INVALID_HEX_ADDRESS');
-  }
-  if (expectedBytes !== undefined && hex.length !== expectedBytes * 2) {
-    throw new IrohaAddressError('ERR_INVALID_LENGTH');
   }
 
   return new Uint8Array(hex.match(/.{2}/g)!.map((byte) => Number.parseInt(byte, 16)));

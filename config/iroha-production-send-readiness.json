@@ -1,13 +1,15 @@
 {
   "schemaVersion": 2,
   "platform": "browser-extension",
-  "status": "ready",
-  "releaseEnabled": true,
-  "blockers": [],
+  "status": "blocked",
+  "releaseEnabled": false,
+  "blockers": [
+    "taira-transfer-evidence-missing"
+  ],
   "transport": "torii-rest",
   "networks": {
     "taira": {
-      "releaseEnabled": true,
+      "releaseEnabled": false,
       "toriiBaseUrl": "https://taira.sora.org",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
       "networkPrefix": 369,
@@ -26,13 +28,14 @@
     "package": "@iroha/iroha-js",
     "version": "0.0.3",
     "path": "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-    "bytes": 1082778,
-    "sha256": "1fefeae587873fed45821f4a59f7b5722eab72dcc161561ffa7ecdb97049dd41",
+    "bytes": 1227729,
+    "sha256": "6f62067af914ca5ed8b450ac7928daae4080972854e30a419f76b14ca4f822ba",
     "sourceRepository": "https://github.com/hyperledger-iroha/iroha",
-    "sourceCommit": "581c49d95995b57b2b0ef3245a6f11b01248ad08",
+    "sourceCommit": "0326eeb00625586512592b3970803255a96f2e4d",
     "sourcePath": "javascript/iroha_js",
     "entryPoints": [
       "@iroha/iroha-js/transaction-codec",
+      "@iroha/iroha-js/crypto",
       "@iroha/iroha-js/browser"
     ],
     "browserAddressBinding": "src/util/irohaSdkBrowserBinding.ts"
@@ -51,6 +54,7 @@
       "src/extension/background/extension-base/src/services/iroha-torii-service/index.ts",
       "src/util/iroha.ts",
       "src/util/irohaKeyring.ts",
+      "src/util/nexusKey.ts",
       "src/util/irohaQuantity.ts",
       "src/util/irohaSdkBrowserBinding.ts",
       "src/util/slip10Ed25519.ts",
@@ -59,7 +63,8 @@
       "src/util/releaseFeatures.ts"
     ]
   },
-  "evidence": [
+  "evidence": [],
+  "historicalEvidence": [
     {
       "amount": "0.5",
       "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
@@ -73,9 +78,7 @@
       "transactionHash": "81a1466e0266538aa2c3c89f64f885e2d4fdd777029e108309372db2d70d636b",
       "commit": "fe32164db7474818ce821841e408a87d60fee3ff",
       "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
-    }
-  ],
-  "historicalEvidence": [
+    },
     {
       "amount": "0.5",
       "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",

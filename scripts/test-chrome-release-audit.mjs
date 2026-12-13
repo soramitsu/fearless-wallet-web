@@ -1,12 +1,14 @@
 #!/usr/bin/env node
 
+import { Buffer } from 'node:buffer';
 import { spawnSync } from 'node:child_process';
+import console from 'node:console';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
 import { deflateSync } from 'node:zlib';
 
 import {
@@ -15,10 +17,13 @@ import {
   EXPECTED_CHROME_EXTENSION_ID,
   REQUIRED_PUBLIC_CONFIG_KEYS,
 } from './audit-chrome-release.mjs';
-import { readReleaseTransferFlags, TRANSFER_EVIDENCE_MANIFESTS } from './release-transfer-flags.mjs';
+import { TRANSFER_EVIDENCE_MANIFESTS } from './release-transfer-flags.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const RELEASE_TRANSFER_FLAGS = readReleaseTransferFlags(repositoryRoot);
+const RELEASE_TRANSFER_FLAGS = {
+  VUE_APP_ENABLE_BITCOIN_TRANSFERS: 'false',
+  VUE_APP_ENABLE_IROHA_TRANSFERS: 'false',
+};
 
 const TEST_PUBLIC_KEY =
   'MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEA1/GrfVJTMm3BhHOSkdgMWyd2KR7DtyEwOXKxDetfPP6c9ZLXN8EdmOlhIVK5AOr14mY2Rdf/mtyFA0VgwyWl1P8OZiKs1gtn1TPm7wvGpd4ccwIaWQlh+8vIaaG2/bRPc3GtK8WeUT97eSYRTgC7XeFqlP4oHYm3gnqwzKGBQ0tS2cG3scrUuq7OhxXV8GNwDFwVgW3rnBm9KhwP8MpbDBXuapS/0f+4dzp576BjHNuO+EbaLrhYzIE2OwXb0s+w5cO6NVqpjSjpldnZPiicGQzJwyPMfUGclcoj/lUQRF/JtYg5lAiYU6qsh0eiiWn8tsc7f6zJh/Wj1DI0gae0vQIDAQAB';
@@ -249,7 +254,7 @@ async function createFixture(tempRoot, label, options = {}) {
   );
   for (const manifestPath of Object.values(TRANSFER_EVIDENCE_MANIFESTS)) {
     await fs.mkdir(path.dirname(path.join(rootDir, manifestPath)), { recursive: true });
-    await fs.copyFile(path.join(repositoryRoot, manifestPath), path.join(rootDir, manifestPath));
+    await fs.writeFile(path.join(rootDir, manifestPath), JSON.stringify({ status: 'blocked', releaseEnabled: false }));
   }
   await fs.writeFile(path.join(rootDir, 'yarn.lock'), FIXTURE_YARN_LOCK);
   const sourceMetadata = (await options.beforeArtifact?.(rootDir)) ?? {};
@@ -285,6 +290,28 @@ async function commitFixtureSource(rootDir) {
   return { sourceCommit: git(rootDir, 'rev-parse', 'HEAD') };
 }
 
+// Use a fixture repository so the real source check can compare an ancestor
+// with HEAD, the index and the worktree independently of the release checkout.
+async function bitcoinFixture(rootDir, ageDays = 0) {
+  const manifestPath = TRANSFER_EVIDENCE_MANIFESTS.VUE_APP_ENABLE_BITCOIN_TRANSFERS;
+  const { transferPathFiles } = JSON.parse(await fs.readFile(path.join(repositoryRoot, manifestPath), 'utf8'));
+
+  for (const file of transferPathFiles) {
+    if (!/^src\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+\.ts$/u.test(file)) throw new Error('unexpected transfer path');
+    await fs.mkdir(path.dirname(path.join(rootDir, file)), { recursive: true });
+    await fs.writeFile(path.join(rootDir, file), '// fixture source');
+  }
+  const { sourceCommit: commit } = await commitFixtureSource(rootDir);
+  const timestamp = new Date(Date.now() - ageDays * 86_400_000).toISOString().replace(/\.\d+Z$/u, 'Z');
+
+  await fs.writeFile(path.join(rootDir, manifestPath), JSON.stringify({
+    status: 'ready', releaseEnabled: true, transferPathFiles, evidence: [{ timestamp, commit }],
+  }));
+  git(rootDir, 'add', '--', manifestPath);
+  git(rootDir, 'commit', '--quiet', '--message', 'fixture receipt');
+  return { sourceCommit: git(rootDir, 'rev-parse', 'HEAD') };
+}
+
 let passed = 0;
 async function expectPass(tempRoot, label, options = {}, auditOptions = {}) {
   const fixture = await createFixture(tempRoot, label, options);
@@ -309,7 +336,7 @@ async function expectFailure(tempRoot, label, options, expected, auditOptions = 
     });
   } catch (error) {
     if (!expected.test(error.message))
-      throw new Error(`${label}: expected ${expected}, received ${JSON.stringify(error.message)}`);
+      throw new Error(`${label}: expected ${expected}, received ${JSON.stringify(error.message)}`, { cause: error });
     passed += 1;
     return;
   }
@@ -324,6 +351,54 @@ async function run() {
     passed += 1;
 
     const clean = await expectPass(tempRoot, 'clean-release', {}, { release: true });
+    const releaseFromGit = { release: true, expectedSourceCommit: undefined };
+    const withBitcoin = {
+      beforeArtifact: bitcoinFixture,
+      mutateFiles: (files) => {
+        const key = 'extension-build-metadata.json';
+        const metadata = JSON.parse(files.get(key));
+
+        metadata.releaseFlags.VUE_APP_ENABLE_BITCOIN_TRANSFERS = 'true';
+        files.set(key, Buffer.from(JSON.stringify(metadata)));
+      },
+    };
+    await expectPass(tempRoot, 'bitcoin-receipt-matches-ancestor', withBitcoin, releaseFromGit);
+    await expectFailure(
+      tempRoot,
+      'imported-release-rejects-stale-bitcoin',
+      { ...withBitcoin, beforeArtifact: (root) => bitcoinFixture(root, 8) },
+      /outside the seven-day release window/u,
+      releaseFromGit
+    );
+    await expectFailure(
+      tempRoot,
+      'imported-release-rejects-modified-bitcoin',
+      {
+        ...withBitcoin,
+        beforeArtifact: async (root) => {
+          const source = await bitcoinFixture(root);
+
+          await fs.appendFile(path.join(root, 'src/util/bitcoinSend.ts'), '// uncommitted');
+          return source;
+        },
+      },
+      /does not match the release transfer files/u,
+      releaseFromGit
+    );
+    await expectFailure(
+      tempRoot,
+      'imported-release-rejects-unverified-taira',
+      {
+        beforeArtifact: async (root) => {
+          await fs.writeFile(path.join(root, TRANSFER_EVIDENCE_MANIFESTS.VUE_APP_ENABLE_IROHA_TRANSFERS), JSON.stringify({
+            status: 'ready', releaseEnabled: true, evidence: [{}],
+            networks: { taira: { releaseEnabled: true }, nexus: { releaseEnabled: false } },
+          }));
+        },
+      },
+      /manifest schemaVersion must be 2/u,
+      { release: true }
+    );
     // Shipped WebAssembly must be a module rebuilt byte for byte from its tagged source.
     const reproducedWasm = await fs.readFile(fileURLToPath(new URL('./secp256k1.wasm', import.meta.resolve('tiny-secp256k1'))));
     await expectPass(tempRoot, 'reproduced-wasm', { extraFiles: [['assets/secp256k1.wasm', reproducedWasm]] });
@@ -420,7 +495,7 @@ async function run() {
       [auditScript, '--root', clean.rootDir, '--dist', clean.distDir, '--zip', clean.zipPath],
       { encoding: 'utf8' }
     );
-    if (cli.status !== 0 || !cli.stdout.includes('Chrome release audit passed')) {
+    if (cli.status !== 0 || !cli.stdout.includes('Chrome package (no release qualification) audit passed')) {
       throw new Error(`release CLI failed: ${cli.stderr || cli.stdout}`);
     }
     passed += 1;

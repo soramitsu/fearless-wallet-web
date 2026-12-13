@@ -10,7 +10,8 @@ import {
   UNIVERSAL_WALLET_IROHA_NETWORKS,
 } from '@/consts/universalWallet';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
-import { encodeIrohaI105Address, parseIrohaI105Address } from '@/util/iroha';
+import { allowsNexusKey } from '@/util/nexusKey';
+import { encodeIrohaI105Address, irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
 import {
   addIrohaQuantities,
   canonicalizeIrohaQuantity,
@@ -257,6 +258,13 @@ async function quoteIrohaTransfer(
 
   if (networkId !== profile.networkId) throw new Error('iroha_network_reset');
   assertSupportedWire(capabilities.body);
+  const recipient = parseIrohaI105Address(prepared.destinationAccountId, prepared.network);
+  if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(prepared.source.publicKeyHex))) {
+    throw new Error('iroha_signing_algorithm_unavailable');
+  }
+  if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(recipient.publicKeyHex))) {
+    throw new Error('iroha_recipient_algorithm_unavailable');
+  }
   assertAmountPrecision(prepared, definition.body);
 
   const schedule = parseFeeSchedule(parameters.body);

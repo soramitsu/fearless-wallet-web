@@ -97,6 +97,18 @@ export const isBitcoinAddress = (address: string, expectedNetwork?: BitcoinNetwo
   return expectedNetwork ? network === expectedNetwork : true;
 };
 
+/** Bech32 is case-insensitive. Base58 is not. */
+export const bitcoinAddressKey = (address: string): string =>
+  /^(?:bc|tb)1/iu.test(address) ? address.toLowerCase() : address;
+
+export const isBitcoinScanAddress = (address: string, network: BitcoinNetworkKind): boolean =>
+  isBitcoinAddress(address, network) || decodeBitcoinRecipient(address, network)?.type === 'p2sh';
+
+export const isBip49Path = (path?: string, network?: BitcoinNetworkKind): boolean => {
+  const match = /^m\/49'\/([01])'\/0'\/[01]\/(0|[1-9]\d{0,9})$/u.exec(path ?? '');
+  return Boolean(match && Number(match[2]) <= 0x7fffffff && (!network || match[1] === (network === 'mainnet' ? '0' : '1')));
+};
+
 /**
  * Recipient address types the wallet can pay. The wallet's own receive and
  * change addresses are always native SegWit P2WPKH (`isBitcoinAddress`); a

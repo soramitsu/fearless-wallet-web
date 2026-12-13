@@ -135,7 +135,7 @@ describe('Bitcoin history fetching', () => {
         },
       },
     ]);
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
   });
 
   it('nets wallet-owned change across discovered addresses and deduplicates the shared transaction', async () => {
@@ -171,8 +171,8 @@ describe('Bitcoin history fetching', () => {
       }),
     ]);
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`);
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${CHANGE_ADDRESS}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${CHANGE_ADDRESS}/txs`, { signal: expect.any(AbortSignal) });
   });
 
   it('fails a multi-address Bitcoin history refresh closed when any discovered address lookup fails', async () => {
@@ -258,7 +258,7 @@ describe('Bitcoin history fetching', () => {
     await expect(
       fetchHistory('https://blockstream.info/testnet/api', TESTNET_WALLET, 'bitcoin', 'Bitcoin Testnet', 'BTC', true)
     ).resolves.toEqual([]);
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/testnet/api/address/${TESTNET_WALLET}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/testnet/api/address/${TESTNET_WALLET}/txs`, { signal: expect.any(AbortSignal) });
 
     fetchFn.mockClear();
 
@@ -288,10 +288,10 @@ describe('Bitcoin history fetching', () => {
     expect(history).toHaveLength(27);
     expect(history.map(({ id }) => id)).toEqual(Array.from({ length: 27 }, (_, index) => txidAt(index + 1)));
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(fetchFn).toHaveBeenNthCalledWith(1, `https://blockstream.info/api/address/${WALLET}/txs`);
+    expect(fetchFn).toHaveBeenNthCalledWith(1, `https://blockstream.info/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
     expect(fetchFn).toHaveBeenNthCalledWith(
       2,
-      `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(25)}`
+      `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(25)}`, { signal: expect.any(AbortSignal) }
     );
   });
 
@@ -307,7 +307,7 @@ describe('Bitcoin history fetching', () => {
     expect(history).toHaveLength(25);
     expect(history.map(({ id }) => id)).toEqual(Array.from({ length: 25 }, (_, index) => txidAt(index + 1)));
     expect(fetchFn).toHaveBeenCalledTimes(2);
-    expect(fetchFn).toHaveBeenNthCalledWith(2, `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(25)}`);
+    expect(fetchFn).toHaveBeenNthCalledWith(2, `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(25)}`, { signal: expect.any(AbortSignal) });
   });
 
   it('caps Bitcoin history pagination when every page is full', async () => {
@@ -330,7 +330,7 @@ describe('Bitcoin history fetching', () => {
     expect(fetchFn).toHaveBeenCalledTimes(12);
     expect(fetchFn).toHaveBeenNthCalledWith(
       12,
-      `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(275)}`
+      `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(275)}`, { signal: expect.any(AbortSignal) }
     );
   });
 
@@ -345,7 +345,7 @@ describe('Bitcoin history fetching', () => {
 
     await expect(pending).resolves.toBeUndefined();
     expect(fetchFn).toHaveBeenCalledTimes(3);
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
 
     info.mockRestore();
   });

@@ -47,6 +47,7 @@ export default defineConfig(({ mode }) => {
             // Exercise the installed keyring in storage tests through the same compatibility
             // transforms and scrypt parameters as the extension build.
             '@iroha/iroha-js',
+            '@iroha/iroha-js-legacy',
             '@subwallet/ui-keyring',
             '@subwallet/keyring',
             /\/node_modules\/@(?:subwallet|polkadot)\/keyring\/pair\/encode\.js$/,

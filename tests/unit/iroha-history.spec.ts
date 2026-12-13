@@ -2,9 +2,11 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createPinia, setActivePinia } from 'pinia';
 
+import { PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import type { HistoryElement } from '@/interfaces';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { fetchHistory } from '@/history/fetchingHistory';
 import { getFormattedHistory, getHistoryValue } from '@/helpers/history';
 import { useAccountsStore } from '@/stores/accounts';
@@ -44,7 +46,10 @@ const HASH_2 = `${'22'.repeat(31)}23`;
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...(body && typeof body === 'object' && 'items' in body ? PUBLIC_ROUTE : {}),
+    },
     status,
   });
 }
@@ -320,7 +325,7 @@ describe('Iroha history fetching', () => {
     });
     vi.stubGlobal('fetch', fetchFn);
 
-    const pending = fetchHistory('', NEXUS_WALLET, 'iroha', 'SORA Nexus', 'xor#sora', true, undefined, NEXUS_CHAIN_ID);
+    const pending = fetchHistory('', NEXUS_WALLET, 'iroha', 'SORA Minamoto Mainnet', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id, true, undefined, NEXUS_CHAIN_ID);
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toBeUndefined();

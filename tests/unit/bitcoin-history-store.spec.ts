@@ -161,7 +161,7 @@ describe('Bitcoin history store fallback', () => {
     await vi.runAllTimersAsync();
     await pending;
 
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${BITCOIN_ADDRESS}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${BITCOIN_ADDRESS}/txs`, { signal: expect.any(AbortSignal) });
     expect(networksStore.history.BTC[SUBSTRATE_ADDRESS].bitcoin.nodes).toEqual([cachedTransaction()]);
 
     info.mockRestore();
@@ -190,6 +190,6 @@ describe('Bitcoin history store fallback', () => {
 
     await networksStore.fetchHistory({ assetId: 'BTC', networkName: 'Bitcoin Testnet' });
 
-    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/testnet/api/address/${testnetAddress}/txs`);
+    expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/testnet/api/address/${testnetAddress}/txs`, { signal: expect.any(AbortSignal) });
   });
 });

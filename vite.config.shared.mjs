@@ -66,7 +66,9 @@ const CARDANO_MESSAGE_SIGNING_BROWSER = path.resolve(
 const NOOP_DEVTOOLS_API = path.resolve(__dirname, 'src/util/noopDevtoolsApi.ts');
 const VUEDRAGGABLE_ESM = path.resolve(__dirname, 'node_modules/vuedraggable/src/vuedraggable.js');
 const UNSUPPORTED_NODE_VM = path.resolve(__dirname, 'src/util/unsupportedNodeVm.ts');
-const IROHA_SDK_DIST = path.join('node_modules', '@iroha', 'iroha-js', 'dist') + path.sep;
+const IROHA_SDK_DIST = ['iroha-js', 'iroha-js-legacy'].map((name) =>
+  path.join('node_modules', '@iroha', name, 'dist') + path.sep
+);
 const IROHA_SDK_BROWSER_BINDING = path.resolve(__dirname, 'src/util/irohaSdkBrowserBinding.ts');
 
 // The Iroha SDK reaches its Rust binding through `native.js`; browsers get the wallet's
@@ -76,9 +78,16 @@ function irohaSdkBrowserBindingPlugin() {
     name: 'fearless-iroha-sdk-browser-binding',
     enforce: 'pre',
     resolveId(source, importer) {
+      // Vitest normally selects the Node export. Always exercise the same browser
+      // implementation as the extension, without access to native key material.
+      if (source === '@iroha/iroha-js/crypto') {
+        return path.resolve(__dirname, 'node_modules/@iroha/iroha-js/dist/public/crypto.browser.js');
+      }
       if (!importer || (source !== './native.js' && source !== '../native.js')) return null;
 
-      return path.normalize(importer.split('?')[0]).includes(IROHA_SDK_DIST) ? IROHA_SDK_BROWSER_BINDING : null;
+      const modulePath = path.normalize(importer.split('?')[0]);
+
+      return IROHA_SDK_DIST.some((dir) => modulePath.includes(dir)) ? IROHA_SDK_BROWSER_BINDING : null;
     },
   };
 }

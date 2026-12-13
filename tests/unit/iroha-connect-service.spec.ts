@@ -1,15 +1,15 @@
-import { NetworkId } from '@iroha/iroha-js/browser';
+import { NetworkId } from '@iroha/iroha-js-legacy/browser';
 import {
   createConnectAppSession,
   createConnectSessionPreview,
   type BrowserConnectSessionPreview,
-} from '@iroha/iroha-js/connect-browser';
+} from '@iroha/iroha-js-legacy/connect-browser';
 import {
   browserTransactionPayloadHashHex,
   buildBrowserExecutableBatchPayload,
   buildBrowserTransferPayload,
   finalizeBrowserSignedTransaction,
-} from '@iroha/iroha-js/transaction-codec';
+} from '@iroha/iroha-js-legacy/transaction-codec';
 import { ed25519 } from '@noble/curves/ed25519';
 
 import {

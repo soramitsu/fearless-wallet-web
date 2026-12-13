@@ -599,6 +599,8 @@ export class IrohaConnectService {
     const accounts = transformIrohaAccounts({ accounts: locallySignableAccounts }, network);
     const unique = new Map<string, IrohaConnectAccount>();
     for (const account of accounts) {
+      // Connect v1 carries only Ed25519 signatures. Never offer a key we cannot use.
+      if (!PUBLIC_KEY_PATTERN.test(account.publicKeyHex)) continue;
       if (!unique.has(account.address)) {
         unique.set(account.address, {
           address: account.address,
@@ -620,6 +622,7 @@ export class IrohaConnectService {
     if (this.state.keyringService.keyringIsLocked) throw new Error('Unlock Fearless before approving this request.');
 
     const parsed = parseIrohaI105Address(accountId, network);
+    if (!PUBLIC_KEY_PATTERN.test(parsed.publicKeyHex)) throw new Error('IrohaConnect requires Ed25519.');
     const expectedPublicKey = normalizePublicKey(parsed.publicKeyHex);
     const keyringAccount = this.state.keyringService.getAccounts().find(({ address, meta }) => {
       const typedMeta = meta as FWKeyringMeta;

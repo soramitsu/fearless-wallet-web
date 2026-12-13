@@ -18,29 +18,65 @@ const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..')
 const temporaryDirectory = await fs.mkdtemp(path.join(os.tmpdir(), 'fearless-vendored-iroha-audit-test-'));
 const fixtureArchive = path.join(temporaryDirectory, VENDORED_IROHA_ARCHIVE);
 const installedDirectory = path.join(temporaryDirectory, 'node_modules/@iroha/iroha-js');
+const peer = '@iroha/iroha-js-legacy';
+const peerArchive = 'vendor/iroha-js/iroha-iroha-js-0.0.3-581c49d959.tgz';
+const peerDependency = `file:${peerArchive}`;
+const installedPeer = path.join(temporaryDirectory, 'node_modules', peer);
 
-async function writePackageJson(dependency = VENDORED_IROHA_DEPENDENCY) {
+async function writePackageJson(dependency = VENDORED_IROHA_DEPENDENCY, devPeer = peerDependency, extra = {}) {
   await fs.writeFile(
     path.join(temporaryDirectory, 'package.json'),
-    `${JSON.stringify({ dependencies: { '@iroha/iroha-js': dependency } }, null, 2)}\n`
+    JSON.stringify({
+      dependencies: { '@iroha/iroha-js': dependency, ...extra },
+      devDependencies: devPeer ? { [peer]: devPeer } : {},
+    })
   );
+}
+
+async function installFixture(archive, directory) {
+  const fixture = path.join(temporaryDirectory, archive);
+  await fs.copyFile(path.join(rootDir, archive), fixture);
+  const archiveFiles = parseReviewedIrohaArchive(await fs.readFile(fixture));
+  for (const [relativePath, contents] of archiveFiles) {
+    const destination = path.join(directory, relativePath);
+    await fs.mkdir(path.dirname(destination), { recursive: true });
+    await fs.writeFile(destination, contents);
+  }
+  return archiveFiles;
 }
 
 try {
   await fs.mkdir(path.dirname(fixtureArchive), { recursive: true });
-  await fs.copyFile(path.join(rootDir, VENDORED_IROHA_ARCHIVE), fixtureArchive);
   await writePackageJson();
+  const archiveFiles = await installFixture(VENDORED_IROHA_ARCHIVE, installedDirectory);
+  const peerFiles = await installFixture(peerArchive, installedPeer);
 
-  const archiveFiles = parseReviewedIrohaArchive(await fs.readFile(fixtureArchive));
-  for (const [relativePath, contents] of archiveFiles) {
-    const destination = path.join(installedDirectory, relativePath);
-    await fs.mkdir(path.dirname(destination), { recursive: true });
-    await fs.writeFile(destination, contents);
-  }
-
-  const result = await auditVendoredIrohaJsSdk({ auditRoot: temporaryDirectory });
+  const audit = () => auditVendoredIrohaJsSdk({ auditRoot: temporaryDirectory });
+  const result = await audit();
   assert.equal(result.archiveFileCount, VENDORED_IROHA_FILE_COUNT);
   assert.equal(result.installedFileCount, VENDORED_IROHA_FILE_COUNT);
+
+  const peerManifest = path.join(installedPeer, 'package.json');
+  await fs.appendFile(peerManifest, '\n');
+  await assert.rejects(audit, /installed package differs from the reviewed vendored archive/u);
+  await fs.writeFile(peerManifest, peerFiles.get('package.json'));
+  assert.equal(result.testPeer.installedFileCount, 259);
+  assert.notEqual(result.testPeer.archiveSha256, result.archiveSha256);
+
+  await writePackageJson(undefined, null);
+  await assert.rejects(audit, /devDependencies must pin @iroha\/iroha-js-legacy/u);
+  await writePackageJson(undefined, VENDORED_IROHA_DEPENDENCY);
+  await assert.rejects(audit, /devDependencies must pin @iroha\/iroha-js-legacy/u);
+  await writePackageJson(undefined, peerDependency, { [peer]: peerDependency });
+  await assert.rejects(audit, /test-only/u);
+  await writePackageJson();
+
+  const peerFixture = path.join(temporaryDirectory, peerArchive);
+  const peerBytes = await fs.readFile(peerFixture);
+  peerBytes[32] ^= 0x01;
+  await fs.writeFile(peerFixture, peerBytes);
+  await assert.rejects(audit, /vendored archive SHA-256/u);
+  await fs.copyFile(path.join(rootDir, peerArchive), peerFixture);
 
   const installedManifest = path.join(installedDirectory, 'package.json');
   await fs.appendFile(installedManifest, '\n');
@@ -62,7 +98,7 @@ try {
   await fs.writeFile(fixtureArchive, tamperedArchive);
   await assert.rejects(auditVendoredIrohaJsSdk({ auditRoot: temporaryDirectory }), /vendored archive SHA-256/u);
 
-  console.log('Vendored Iroha JS SDK audit self-test passed (4 checks)');
+  console.log('Vendored Iroha JS SDK audit self-test passed for the wallet and its test peer');
 } finally {
   await fs.rm(temporaryDirectory, { recursive: true, force: true });
 }

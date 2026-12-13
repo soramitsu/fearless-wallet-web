@@ -106,10 +106,6 @@ const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvw
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
 const strictTextDecoder = new TextDecoder('utf-8', { fatal: true });
 
-const KNOWN_ASSETS = new Map<string, string>([
-  [UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id, UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.symbol],
-]);
-
 const invalid = (detail: string): never => {
   throw new IrohaConnectTransactionError('invalid_transaction', detail);
 };
@@ -279,11 +275,13 @@ const base58 = (bytes: Uint8Array): string => {
   return output;
 };
 
-const readAssetDefinition = (archive: Uint8Array, label: string): IrohaConnectReviewAsset => {
+const readAssetDefinition = (archive: Uint8Array, label: string, networkPrefix: number): IrohaConnectReviewAsset => {
   const definition = readElementBytes(archive, 16, label);
   const versioned = Uint8Array.of(ASSET_DEFINITION_VERSION, ...definition);
   const definitionId = base58(Uint8Array.of(...versioned, ...blake3(versioned).subarray(0, 4)));
-  const symbol = KNOWN_ASSETS.get(definitionId);
+  const symbol = Object.values(UNIVERSAL_WALLET_IROHA_NETWORKS).find((network) =>
+    network.chainDiscriminant === networkPrefix && network.nativeAsset.id === definitionId
+  )?.nativeAsset.symbol;
   return symbol ? { definitionId, symbol } : { definitionId };
 };
 
@@ -349,7 +347,7 @@ const readFee = (archive: Uint8Array, networkPrefix: number): DecodedFee => {
     if (kindBytes.length !== 4) invalid('feePayment charge kind must be a u32');
     const kindTag = new DataView(kindBytes.buffer, kindBytes.byteOffset, 4).getUint32(0, true);
     if (kindTag > 1) unsupported('feePayment uses an unknown charge kind');
-    const asset = readAssetDefinition(entry.readField('assetDefinitionId'), 'feePayment.assetDefinitionId');
+    const asset = readAssetDefinition(entry.readField('assetDefinitionId'), 'feePayment.assetDefinitionId', networkPrefix);
     const maxAmount = readQuantity(entry.readField('maxAmount'), 'feePayment.maxAmount');
     entry.done();
     chargeLimits.push({ kind: kindTag === 0 ? 'nexus' : 'pipelineGas', asset, maxAmount });
@@ -448,7 +446,7 @@ const readTransferInstruction = (archive: Uint8Array, networkPrefix: number): De
   transfer.done();
   const source = new Reader(body.readField('source'), 'transfer.source');
   const sourceOwner = readAccount(source.readField('owner'), 'transfer.source.owner', networkPrefix);
-  const asset = readAssetDefinition(source.readField('definition'), 'transfer.source.definition');
+  const asset = readAssetDefinition(source.readField('definition'), 'transfer.source.definition', networkPrefix);
   const scope = readScope(source.readField('scope'), 'transfer.source.scope');
   source.done();
   const quantity = readQuantity(body.readField('quantity'), 'transfer.quantity');

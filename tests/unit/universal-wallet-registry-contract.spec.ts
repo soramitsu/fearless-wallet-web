@@ -114,13 +114,13 @@ describe('Universal Wallet registry contract', () => {
     );
 
     const nexus = UNIVERSAL_WALLET_CHAIN_REGISTRY.chains.find(({ id }) => id === 'sora-nexus-mainnet');
-    expect(nexus?.enabledByDefault).toBe(false);
-    expect(nexus?.features).toEqual(['transfer', 'offline-cash', 'sccp', 'governance']);
+    expect(nexus?.enabledByDefault).toBe(true);
+    expect(nexus?.features).toEqual(['receive']);
     expect(nexus?.endpoints).toEqual(
       expect.arrayContaining([
         expect.objectContaining({
           kind: 'torii',
-          readOnly: false,
+          readOnly: true,
           url: 'https://minamoto.sora.org',
         }),
       ])

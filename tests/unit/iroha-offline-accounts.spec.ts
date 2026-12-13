@@ -54,12 +54,12 @@ describe('offline Nexus account access', () => {
     expect(globalOptions.mocks.$router.push).toHaveBeenCalledWith({ name: 'ChainAccounts', params: { type: 'iroha' } });
 
     const accounts = shallowMount(Accounts, { global: globalOptions });
-    const nexusRow = accounts.findAllComponents({ name: 'AccountsItem' }).find((item) => item.props('network') === 'SORA Nexus');
+    const nexusRow = accounts.findAllComponents({ name: 'AccountsItem' }).find((item) => item.props('network') === 'SORA Minamoto Mainnet');
     expect(nexusRow?.props('address')).toBe(nexus.address);
     expect(nexus.address).not.toBe(taira.address);
 
     const popup = shallowMount(AccountSettingsPopup, {
-      props: { selectedNetwork: 'SORA Nexus', showCopyAddress: true, showNodeSwitch: true, showExport: true },
+      props: { selectedNetwork: 'SORA Minamoto Mainnet', showCopyAddress: true, showNodeSwitch: true, showExport: true },
       global: globalOptions,
     });
     await popup.get('[data-testid="copyAddress"]').trigger('click');
@@ -67,7 +67,7 @@ describe('offline Nexus account access', () => {
     expect(popup.find('[data-testid="switchNode"]').exists()).toBe(false);
     expect(popup.find('[data-testid="exportAccount"]').exists()).toBe(false);
     expect(fetch).not.toHaveBeenCalled();
-    expect(useNetworksStore().getNetwork(UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId)).toMatchObject({ active: false, disabled: true });
+    expect(useNetworksStore().getNetwork(UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId)).toMatchObject({ active: true, disabled: false });
     expect(useNetworksStore().getNetwork(UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId)).toMatchObject({ active: true, disabled: false });
     settings.unmount();
     accounts.unmount();
@@ -93,7 +93,7 @@ describe('offline Nexus account access', () => {
     popup.unmount();
   });
 
-  it('preserves Taira account actions while Nexus remains unavailable', () => {
+  it('preserves Taira account actions alongside the pinned Minamoto account', () => {
     const network = useNetworksStore().getNetwork(UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId);
     network.externalApi!.explorers = [{ type: 'subscan', types: ['account'], url: 'https://taira-explorer.example.org' }];
     const popup = shallowMount(AccountSettingsPopup, {
@@ -124,7 +124,7 @@ describe('offline Nexus account access', () => {
     const settings = shallowMount(AccountSetting, { global: globalOptions });
     expect(settings.text()).toContain('Iroha accounts.chainAccounts 2');
     expect(getIrohaChainAccounts(useNetworksStore().allNetworks, wallet)).toContainEqual(
-      expect.objectContaining({ network: 'SORA Nexus', address: nexus.address })
+      expect.objectContaining({ network: 'SORA Minamoto Mainnet', address: nexus.address })
     );
     expect(fetch).not.toHaveBeenCalled();
     settings.unmount();

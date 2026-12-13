@@ -4,9 +4,11 @@ import {
   buildBrowserTransferPayload,
   finalizeBrowserSignedTransaction,
 } from '@iroha/iroha-js/transaction-codec';
-import { ed25519 } from '@noble/curves/ed25519';
+import { sign } from '@iroha/iroha-js/crypto';
+import { secp256k1 } from '@noble/curves/secp256k1';
 
 import type { IrohaSignedTransaction, IrohaTransferCodec, IrohaTransferCodecInput } from './transfer';
+import { irohaKeyAlgorithm } from '@/util/iroha';
 import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
 
 // Norito V1 frame header that Torii counts toward the per-byte fee (`tx_bytes_len`).
@@ -39,7 +41,9 @@ function getIrohaTransferFrameBytes(input: IrohaTransferPayloadInput): number {
 
 const browserIrohaTransferCodec: IrohaTransferCodec = {
   async buildAndSignTransfer(input: IrohaTransferCodecInput): Promise<IrohaSignedTransaction> {
+    const algorithm = irohaKeyAlgorithm(input.signingPublicKeyHex);
     const signingKey = deriveIrohaSigningKey({
+      algorithm,
       mnemonic: input.mnemonicOrSeed,
       passphrase: input.passphrase,
       path: input.derivationPath,
@@ -54,7 +58,10 @@ const browserIrohaTransferCodec: IrohaTransferCodec = {
       const payloadBytes = buildTransferPayload(input);
       const payloadHashHex = browserTransactionPayloadHashHex(payloadBytes, input.networkPrefix);
       const publicKey = hexToBytes(signingKey.publicKeyHex);
-      const signature = ed25519.sign(hexToBytes(payloadHashHex), signingKey.privateKeySeed);
+      const digest = hexToBytes(payloadHashHex);
+      const signature = algorithm === 'secp256k1'
+        ? secp256k1.sign(digest, signingKey.privateKeySeed, { prehash: true, lowS: true }).toCompactRawBytes()
+        : sign(digest, signingKey.privateKeySeed, { algorithm });
       // Finalization re-validates the payload, authority, key and signature before returning bytes.
       const finalized = finalizeBrowserSignedTransaction(
         {
@@ -64,7 +71,7 @@ const browserIrohaTransferCodec: IrohaTransferCodec = {
           payloadHashHex,
           authority: input.authority,
           signingPublicKey: publicKey,
-          signatureAlgorithm: 'ed25519',
+          signatureAlgorithm: algorithm,
         },
         signature,
         publicKey

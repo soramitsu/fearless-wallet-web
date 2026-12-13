@@ -108,8 +108,8 @@ export const getDefaultBitcoinPendingSendStore = (): BitcoinPendingSendStore =>
 
 /**
  * Sorts the account's pending sends by what the indexer proves about them:
- * - `resolved`: the transaction confirmed, or one of its coins was spent by a
- *   different transaction, so it can never confirm;
+ * - `resolved`: the transaction confirmed, or a competing spend of one of
+ *   its coins confirmed, ruling it out;
  * - `inMempool`: the network has the transaction but has not confirmed it.
  *   Its coins are no longer listed as spendable, so a new transaction cannot
  *   conflict with it, and a new send has to wait until it confirms;
@@ -135,9 +135,17 @@ export async function resolveBitcoinPendingSends(
         continue;
       }
 
-      const outspends = await Promise.all(record.outpoints.map(({ txid, vout }) => client.getOutspend(txid, vout)));
+      // A competing mempool transaction can disappear. Only a confirmed
+      // spend rules out a later payment from the original signed bytes.
+      const outspends = await Promise.all(record.outpoints.map(async ({ txid, vout }) => {
+        const spend = await client.getOutspend(txid, vout);
+        if (!spend.spent || !spend.txid || spend.status || spend.txid === record.txid) return spend;
 
-      if (outspends.some(({ spent, txid }) => spent && txid !== undefined && txid !== record.txid)) {
+        // Esplora may omit the spender's status. Check that transaction directly.
+        return { ...spend, status: await client.getTransactionStatus(spend.txid) };
+      }));
+
+      if (outspends.some(({ spent, txid, status }) => spent && txid && status?.confirmed)) {
         resolved.push(record);
       } else if (outspends.some(({ spent, txid }) => spent && txid === record.txid)) {
         // Endpoints can lag each other: one that names this transaction as the

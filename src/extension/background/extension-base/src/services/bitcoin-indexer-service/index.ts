@@ -1,10 +1,10 @@
 import { UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS } from '@/consts/universalWallet';
-import { isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
+import { bitcoinAddressKey, isBitcoinScanAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
   EndpointFailover,
   isRetryableHttpStatus,
   parseRetryAfterMs,
-  withTimeout,
+  withRequestTimeout,
   type EndpointFailoverOptions,
 } from '@/util/endpointFailover';
 
@@ -65,6 +65,7 @@ type BitcoinTransactionQuery = {
 
 type BitcoinOutspend = {
   spent: boolean;
+  status?: BitcoinEsploraTxStatus;
   txid?: string;
 };
 
@@ -213,7 +214,8 @@ class BitcoinEsploraClient {
 
     return {
       spent: response.spent,
-      txid: response.txid === undefined || response.txid === null ? undefined : normalizeTxid(String(response.txid)),
+      status: response.status == null ? undefined : normalizeStatus(response.status),
+      txid: response.txid == null ? undefined : normalizeTxid(requireString(response.txid, 'invalid_outspend_response')),
     };
   }
 
@@ -231,21 +233,25 @@ class BitcoinEsploraClient {
 
     for (const baseUrl of this.endpoints.endpoints) {
       assertCurrent?.();
-      let response: Response;
-      let text: string;
+      let reply: { response: Response; text: string };
 
       try {
-        response = await this.fetchWithTimeout(`${baseUrl}/tx`, {
-          body,
-          headers: { 'content-type': 'text/plain' },
-          method: 'POST',
+        reply = await this.withDeadline(async (signal) => {
+          const response = await this.fetchFn(`${baseUrl}/tx`, {
+            body,
+            headers: { 'content-type': 'text/plain' },
+            method: 'POST',
+            signal,
+          });
+          const text = await readBoundedText(response, MAX_BITCOIN_BROADCAST_RESPONSE_BYTES, 'bitcoin_broadcast_response_too_large');
+          return { response, text };
         });
-        text = await readBoundedText(response, MAX_BITCOIN_BROADCAST_RESPONSE_BYTES, 'bitcoin_broadcast_response_too_large');
       } catch {
         ambiguous = true;
         continue;
       }
 
+      const { response, text } = reply;
       if (response.ok) {
         try {
           return normalizeTxid(text.trim());
@@ -272,8 +278,8 @@ class BitcoinEsploraClient {
 
   private async requestJson(path: string, { notFoundAsNull = false } = {}): Promise<unknown> {
     return this.endpoints.run(
-      async (baseUrl) => {
-        const response = await this.fetchWithTimeout(`${baseUrl}${path}`);
+      (baseUrl) => this.withDeadline(async (signal) => {
+        const response = await this.fetchFn(`${baseUrl}${path}`, { signal });
 
         if (notFoundAsNull && response.status === 404) {
           await response.body?.cancel().catch(() => undefined);
@@ -292,7 +298,7 @@ class BitcoinEsploraClient {
         }
 
         return readJson(response);
-      },
+      }),
       {
         isRetryable: isRetryableIndexerError,
         retryAfterMs: (error) => (error instanceof BitcoinIndexerError ? error.retryAfterMs : undefined),
@@ -302,12 +308,8 @@ class BitcoinEsploraClient {
     });
   }
 
-  private fetchWithTimeout(input: string, init?: RequestInit): Promise<Response> {
-    return withTimeout(
-      init ? this.fetchFn(input, init) : this.fetchFn(input),
-      this.requestTimeoutMs,
-      () => new BitcoinIndexerError('bitcoin_indexer_timeout')
-    );
+  private withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return withRequestTimeout(request, this.requestTimeoutMs, () => new BitcoinIndexerError('bitcoin_indexer_timeout'));
   }
 }
 
@@ -346,9 +348,9 @@ function normalizeBaseUrl(baseUrl: string): string {
 }
 
 function normalizeAddress(address: string, network: BitcoinNetworkKind): string {
-  if (!isBitcoinAddress(address, network)) throw new BitcoinIndexerError('invalid_address');
+  if (!isBitcoinScanAddress(address, network)) throw new BitcoinIndexerError('invalid_address');
 
-  return encodeURIComponent(address.toLowerCase());
+  return encodeURIComponent(bitcoinAddressKey(address));
 }
 
 function normalizeTxid(txid: string): string {
@@ -367,7 +369,7 @@ function normalizeAddressResponse(response: unknown, requestedAddress: string): 
   if (!isRecord(response)) throw new BitcoinIndexerError('invalid_address_response');
 
   const address = requireString(response.address, 'invalid_address_response');
-  if (address.toLowerCase() !== requestedAddress.toLowerCase()) throw new BitcoinIndexerError('address_mismatch');
+  if (bitcoinAddressKey(address) !== bitcoinAddressKey(requestedAddress)) throw new BitcoinIndexerError('address_mismatch');
 
   return {
     address,

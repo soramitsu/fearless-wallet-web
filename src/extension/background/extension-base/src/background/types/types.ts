@@ -146,6 +146,7 @@ export interface RequestAddressCreate {
 }
 
 export interface FetchBalanceRequest {
+  bitcoinRecoveryScan?: boolean;
   address: string;
   ethereumAddress?: string;
   bitcoinAddress?: string;
@@ -158,6 +159,7 @@ export interface FetchBalanceRequest {
 }
 
 export interface ResponseBalanceRequest {
+  bitcoinRecoveryIncluded?: boolean;
   network: NetworkName;
   balance: string;
   assetId: string;
@@ -400,6 +402,7 @@ export interface RequestCheckTransfer extends BaseRequestSign {
   bitcoinFeeRateSatPerVbyte?: number;
   bitcoinFeeTargetBlocks?: number;
   bitcoinIncludeUnconfirmed?: boolean;
+  bitcoinIncludeWrapped?: boolean;
   bitcoinMaxInputs?: number;
   bitcoinSelectedOutpoints?: Array<{
     txid: string;
@@ -428,6 +431,7 @@ export interface RequestCheckCrossChain extends BaseRequestSign {
 }
 
 export interface ResponseBitcoinTransferQuote {
+  includesWrapped?: boolean;
   /** Unconfirmed incoming BTC that becomes spendable once confirmed. */
   awaitingConfirmation: string;
   fee: string;
@@ -1025,6 +1029,7 @@ export type Address = {
 export type AddressBook = Record<NetworkName, Address>;
 
 export type IState = {
+  [key: `bitcoinBip49:${string}`]: unknown;
   registry: TypeRegistry;
   metaStore: MetadataStore;
   authUrls: AuthUrls;

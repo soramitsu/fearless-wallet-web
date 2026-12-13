@@ -1,7 +1,7 @@
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import type { NetworkJson, Asset, NetworkEcosystem } from '@extension-base/types';
 import { TON_MAINNET } from '@/consts/networks';
-import { UNIVERSAL_WALLET_CHAIN_REGISTRY, UNIVERSAL_WALLET_NATIVE_PRICE_IDS } from '@/consts/universalWallet';
+import { UNIVERSAL_WALLET_CHAIN_REGISTRY, UNIVERSAL_WALLET_IROHA_NETWORKS, UNIVERSAL_WALLET_NATIVE_PRICE_IDS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 import { isSameString } from '@/helpers';
 import {
@@ -57,7 +57,24 @@ function mergeUniversalWalletRegistryNetworks(
 ): void {
   for (const registryNetwork of createUniversalWalletRegistryNetworks(registry)) {
     const existingKey = findExistingNetworkKey(networkMap, registryNetwork);
-    const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name];
+    const minamoto = registryNetwork.chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId;
+    const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name]
+      ?? (minamoto ? storedNetworks?.['SORA Nexus'] : undefined);
+
+    if (minamoto) {
+      // Retire the offline-only catalog row. Preserve favorites and discovered tokens, but never
+      // reuse an old placeholder asset, provider or testnet metadata for this deployment.
+      const old = existingKey ? networkMap[existingKey] : undefined;
+      const tokens = old?.assets.filter((asset) => !asset.isNative && !asset.isUtility &&
+        asset.id !== UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id) ?? [];
+      if (existingKey && existingKey !== registryNetwork.name) delete networkMap[existingKey];
+      networkMap[registryNetwork.name] = {
+        ...registryNetwork,
+        assets: [...registryNetwork.assets, ...tokens],
+        favorite: storedNetwork?.favorite ?? old?.favorite ?? [],
+      };
+      continue;
+    }
 
     const key = existingKey ?? registryNetwork.name;
     const merged = existingKey
@@ -107,7 +124,9 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
   const nativeAsset = entry.nativeAsset ? [createNativeAsset(entry)] : [];
   // A copy per network, as the native asset is, so no network shares an asset object with another.
   const tokenAssets = (REGISTRY_TOKEN_ASSETS[entry.chainId] ?? []).map((asset) => ({ ...asset }));
-  const active = entry.enabledByDefault && nodes.length > 0;
+  // Bitcoin uses Esplora directly. Its indexer must never enter the RPC node picker.
+  const hasIndexer = entry.ecosystem === WalletEcosystem.Bitcoin && entry.endpoints.some(({ kind }) => kind === 'indexer');
+  const active = entry.enabledByDefault && (nodes.length > 0 || hasIndexer);
 
   return {
     key: name,

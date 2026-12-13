@@ -1,5 +1,6 @@
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
-import { parseIrohaI105Address } from '@/util/iroha';
+import { irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
+import { allowsNexusKey, nexusKeys } from '@/util/nexusKey';
 
 // Direct Torii REST client for wallet reads and transaction submission.
 
@@ -143,11 +144,23 @@ class IrohaToriiWalletClient {
     this.timeoutMs = normalizeInteger(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, 'invalid_timeout', 1, 300_000);
   }
 
+  private async accountPath(accountId: string): Promise<string> {
+    const account = normalizeIrohaAccountId(accountId, this.network);
+    const algorithm = irohaKeyAlgorithm(account.publicKeyHex);
+    // Do not expose a locally generated ML-DSA identity to an unsupported
+    // network in a balance or history URL, even during background refresh.
+    if (nexusKeys[algorithm].postQuantum) {
+      const [, capabilities] = await Promise.all([this.verifyNetwork(), this.getNodeCapabilities()]);
+      if (!allowsNexusKey(capabilities.body, algorithm)) throw new IrohaToriiError('iroha_signing_algorithm_unavailable');
+    }
+    return encodeURIComponent(account.i105);
+  }
+
   async getAccountAssets<TItem = JsonObject>(
     accountId: string,
     options: IrohaToriiPageOptions = {}
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>> {
-    const account = encodeURIComponent(normalizeIrohaAccountId(accountId, this.network));
+    const account = await this.accountPath(accountId);
 
     return this.getPage<TItem>(`/v1/accounts/${account}/assets`, options);
   }
@@ -156,7 +169,7 @@ class IrohaToriiWalletClient {
     accountId: string,
     options: IrohaToriiPageOptions = {}
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>> {
-    const account = encodeURIComponent(normalizeIrohaAccountId(accountId, this.network));
+    const account = await this.accountPath(accountId);
 
     return this.getPage<TItem>(`/v1/accounts/${account}/history`, options);
   }
@@ -329,7 +342,7 @@ class IrohaToriiWalletClient {
     if (cursor !== undefined) query.set('cursor', normalizeCursor(cursor));
     if (filter !== undefined) query.set('filter', normalizeFilter(filter));
 
-    const response = await this.getJson<unknown>(`${path}?${query.toString()}`);
+    const response = await this.getJson<unknown>(`${path}?${query.toString()}`, 'page');
     const body = response.body;
 
     if (
@@ -343,10 +356,13 @@ class IrohaToriiWalletClient {
     return response as IrohaToriiRouteResponse<IrohaToriiPage<TItem>>;
   }
 
-  private async getJson<TBody>(pathAndQuery: string): Promise<IrohaToriiRouteResponse<TBody>> {
+  private async getJson<TBody>(
+    pathAndQuery: string,
+    kind: 'page' | 'direct' = 'direct'
+  ): Promise<IrohaToriiRouteResponse<TBody>> {
     const { response, body } = await this.request('GET', pathAndQuery, { accept: 'application/json' });
 
-    assertOk(response, body);
+    assertOk(response, body, kind);
     requireJsonResponseMediaType(response, body);
 
     return {
@@ -386,14 +402,40 @@ function createIrohaToriiWalletClient(
   return new IrohaToriiWalletClient({ ...options, network });
 }
 
-function assertOk(response: Response, body: unknown): void {
-  if (response.ok) {
-    for (const route of ['failed', 'denied', 'unavailable', 'not-found']) {
-      const count = response.headers.get('x-iroha-fanout-routes-' + route);
+// Public list pages must identify the public lane and dataspace or prove
+// complete fanout. Node metadata and direct pipeline replies need no route,
+// but any fanout counters on those responses must be complete too.
+function hasCompleteRouting(headers: Headers, kind: 'page' | 'direct'): boolean {
+  const fanout = Array.from(headers.keys()).some(name => name.startsWith('x-iroha-fanout-routes-'));
 
-      if (count !== null && count !== '0') {
-        throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
-      }
+  if (fanout) {
+    const attempted = headers.get('x-iroha-fanout-routes-attempted');
+
+    return attempted !== null &&
+      /^[1-9]\d*$/u.test(attempted) &&
+      Number.isSafeInteger(Number(attempted)) &&
+      headers.get('x-iroha-fanout-routes-succeeded') === attempted &&
+      headers.get('x-iroha-fanout-routes-failed') === '0' &&
+      headers.get('x-iroha-fanout-routes-denied') === '0' &&
+      headers.get('x-iroha-fanout-routes-unavailable') === '0' &&
+      headers.get('x-iroha-fanout-routes-not-found') === '0';
+  }
+
+  if (kind === 'direct') return true;
+
+  return headers.get('x-iroha-route-lane-id') === '0' &&
+    headers.get('x-iroha-route-dataspace-id') === '0' &&
+    ['local', 'proxy', 'external'].includes(headers.get('x-iroha-routed-by') ?? '');
+}
+
+function assertOk(response: Response, body: unknown, kind: 'page' | 'direct' = 'direct'): void {
+  if (response.ok) {
+    if (response.status === 206 || response.headers.has('content-range') || (kind === 'page' && response.status !== 200)) {
+      throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
+    }
+
+    if (!hasCompleteRouting(response.headers, kind)) {
+      throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
     }
 
     return;
@@ -482,11 +524,11 @@ class NonJsonBody {
   constructor(readonly text: string) {}
 }
 
-function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey): string {
+function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey) {
   if (typeof accountId !== 'string' || !accountId.trim()) throw new IrohaToriiError('invalid_account_id');
 
   try {
-    return parseIrohaI105Address(accountId, network).i105;
+    return parseIrohaI105Address(accountId, network);
   } catch (error) {
     throw new IrohaToriiError('invalid_account_id', undefined, error);
   }

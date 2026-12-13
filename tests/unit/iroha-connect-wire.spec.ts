@@ -1,5 +1,5 @@
-import { NetworkId } from '@iroha/iroha-js/browser';
-import { createConnectSessionPreview } from '@iroha/iroha-js/connect-browser';
+import { NetworkId } from '@iroha/iroha-js-legacy/browser';
+import { createConnectSessionPreview } from '@iroha/iroha-js-legacy/connect-browser';
 import { x25519 } from '@noble/curves/ed25519';
 
 import {
@@ -80,6 +80,22 @@ describe('IrohaConnect current v1 wire', () => {
     });
   });
 
+  it('binds Minamoto sessions to the mainnet genesis, address prefix and Torii host', () => {
+    const profile = IROHA_CONNECT_PROFILES.nexus;
+    const preview = createConnectSessionPreview({
+      networkId: NetworkId.parse(profile.networkId!), node: profile.toriiBaseUrl,
+    });
+    const fields = {
+      network_id: profile.networkId, node: profile.toriiBaseUrl, sid: preview.sidBase64Url,
+      app_pk: toBase64Url(preview.appKeyPair.publicKey), nonce: toBase64Url(preview.nonce),
+    };
+    expect(parseIrohaConnectUri(makeLink(fields).uri)).toMatchObject({
+      network: 'nexus', networkPrefix: 753, node: 'https://minamoto.sora.org',
+    });
+    expect(errorCode(() => parseIrohaConnectUri(makeLink({ ...fields, node: TAIRA.toriiBaseUrl }).uri)))
+      .toBe('iroha_connect_wrong_node');
+  });
+
   it('refuses links that are not exact current Taira wallet invitations', () => {
     const legacy = `iroha://connect?sid=${toBase64Url(new Uint8Array(32).fill(1))}&chain_id=${TAIRA.chainId}&node=${TAIRA.toriiBaseUrl}&v=1&role=wallet&token=${TOKEN}`;
     expect(errorCode(() => parseIrohaConnectUri(legacy))).toBe('iroha_connect_retired_link');
@@ -98,7 +114,7 @@ describe('IrohaConnect current v1 wire', () => {
       errorCode(() =>
         parseIrohaConnectUri(makeLink({ network_id: other.literal, node: 'https://minamoto.sora.org' }).uri)
       )
-    ).toBe('iroha_connect_network_unavailable');
+    ).toBe('iroha_connect_unknown_network');
 
     const invalid = [
       makeLink({ role: 'app' }).uri,

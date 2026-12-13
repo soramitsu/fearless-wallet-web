@@ -5,15 +5,17 @@
 // Offline it checks the readiness manifest against the vendored SDK, the pinned network and wire
 // constants, the direct-Torii transport and the recorded evidence. A manifest may only claim
 // `ready` with live transfer evidence produced by an ancestor commit whose transfer-path files are
-// unchanged. `--live` additionally confirms on Taira that the genesis still matches and every
-// evidence transaction is state-resolved Applied.
+// unchanged. `--live` additionally confirms on Taira that the genesis, global finality, and both
+// sides of each recorded transfer still match the ledger.
 
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import process from 'node:process';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, URL } from 'node:url';
+import { clearTimeout, setTimeout } from 'node:timers';
+import console from 'node:console';
 
 const ROOT_DIR = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const MANIFEST_PATH = 'config/iroha-production-send-readiness.json';
@@ -26,6 +28,8 @@ const QUANTITY = /^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u;
 const COMMIT = /^[0-9a-f]{40}$/u;
 const DAY_MS = 24 * 60 * 60 * 1000;
 const LIVE_TIMEOUT_MS = 20_000;
+const TAIRA_URL = 'https://taira.sora.org';
+const TAIRA_XOR = '6TEAJqbb8oEPmLncoNiMRbLEK6tw';
 
 class ReadinessError extends Error {}
 
@@ -82,6 +86,9 @@ function validateManifestShape(manifest) {
   if (manifest.releaseEnabled !== (manifest.status === 'ready')) {
     fail('manifest releaseEnabled must be true exactly when status is ready');
   }
+  if (!Array.isArray(manifest.blockers) || (manifest.status === 'ready' && manifest.blockers.length)) {
+    fail('a ready manifest must have no blockers');
+  }
   if (manifest.transport !== 'torii-rest') fail('manifest transport must be torii-rest');
 
   const networks = requireRecord(manifest.networks, 'networks');
@@ -90,6 +97,7 @@ function validateManifestShape(manifest) {
 
   if (taira.releaseEnabled !== manifest.releaseEnabled) fail('networks.taira.releaseEnabled must match releaseEnabled');
   requireString(taira.toriiBaseUrl, 'networks.taira.toriiBaseUrl', /^https:\/\/[^/?#\s]+$/u);
+  if (taira.toriiBaseUrl !== TAIRA_URL || taira.feeAssetDefinitionId !== TAIRA_XOR) fail('wrong Taira endpoint or native XOR');
   requireString(taira.networkId, 'networks.taira.networkId', NETWORK_ID);
   if (taira.networkPrefix !== 369) fail('networks.taira.networkPrefix must be 369');
   requireString(taira.feeAssetDefinitionId, 'networks.taira.feeAssetDefinitionId', /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u);
@@ -120,7 +128,7 @@ function validateManifestShape(manifest) {
   for (const required of [CONSTANTS_PATH, CODEC_PATH, VITE_CONFIG_PATH, 'src/util/releaseFeatures.ts',
     'src/extension/background/extension-base/src/api/iroha/transfer.ts',
     'src/extension/background/extension-base/src/services/iroha-torii-service/index.ts',
-    'src/util/iroha.ts', 'src/util/irohaKeyring.ts', 'src/util/irohaQuantity.ts', 'src/util/slip10Ed25519.ts',
+    'src/util/iroha.ts', 'src/util/irohaKeyring.ts', 'src/util/nexusKey.ts', 'src/util/irohaQuantity.ts', 'src/util/slip10Ed25519.ts',
     artifact.browserAddressBinding, artifact.path]) {
     if (!policy.transferPathFiles.includes(required)) fail(`transferPathFiles must include ${required}`);
   }
@@ -193,9 +201,26 @@ async function auditSource(root, manifest) {
     const text = await fs.readFile(file, 'utf8');
     const relative = path.relative(root, file);
 
+    if (text.includes('@iroha/iroha-js-legacy')) fail(`${relative} references the test-only Iroha SDK`);
     if (text.includes('/v1/mcp') || text.includes("'tools/call'")) fail(`${relative} calls Torii MCP; the wallet must use Torii REST`);
     if (text.includes('__IROHA_NATIVE_BINDING__')) fail(`${relative} reintroduces the global native-binding seam`);
   }
+}
+
+function validatePayment(entry, taira, label) {
+  requireRecord(entry, label);
+  if (entry.network !== 'taira') fail(`${label}.network must be taira`);
+  if (entry.networkId !== taira.networkId) fail(`${label} was recorded on another Taira genesis; record fresh evidence`);
+  requireString(entry.transactionHash, `${label}.transactionHash`, TRANSACTION_HASH);
+  if (!Number.isSafeInteger(entry.blockHeight) || entry.blockHeight < 1) fail(`${label}.blockHeight is malformed`);
+  requireString(entry.amount, `${label}.amount`, QUANTITY);
+  requireString(entry.fee, `${label}.fee`, QUANTITY);
+  if (entry.amount === '0' || (entry.amount.split('.')[1]?.length ?? 0) > 9) fail('invalid Taira XOR amount');
+  if (entry.fee !== '0.01') fail('evidence fee differs from the Taira smoke test');
+  if (entry.assetDefinitionId !== taira.feeAssetDefinitionId) fail(`${label}.assetDefinitionId must be Taira XOR`);
+  requireString(entry.source, `${label}.source`, /^testu\S+$/u);
+  requireString(entry.recipient, `${label}.recipient`, /^testu\S+$/u);
+  if (entry.source === entry.recipient) fail(`${label} must transfer between distinct accounts`);
 }
 
 function auditEvidenceEntries(root, manifest, now) {
@@ -206,19 +231,9 @@ function auditEvidenceEntries(root, manifest, now) {
   for (const [index, entry] of manifest.evidence.entries()) {
     const label = `evidence[${index}]`;
 
-    requireRecord(entry, label);
-    if (entry.network !== 'taira') fail(`${label}.network must be taira`);
-    if (entry.networkId !== taira.networkId) fail(`${label} was recorded on another Taira genesis; record fresh evidence`);
-    requireString(entry.transactionHash, `${label}.transactionHash`, TRANSACTION_HASH);
+    validatePayment(entry, taira, label);
     if (seen.has(entry.transactionHash)) fail(`${label}.transactionHash is duplicated`);
     seen.add(entry.transactionHash);
-    if (!Number.isSafeInteger(entry.blockHeight) || entry.blockHeight < 1) fail(`${label}.blockHeight is malformed`);
-    requireString(entry.amount, `${label}.amount`, QUANTITY);
-    requireString(entry.fee, `${label}.fee`, QUANTITY);
-    if (entry.assetDefinitionId !== taira.feeAssetDefinitionId) fail(`${label}.assetDefinitionId must be Taira XOR`);
-    requireString(entry.source, `${label}.source`, /^testu\S+$/u);
-    requireString(entry.recipient, `${label}.recipient`, /^testu\S+$/u);
-    if (entry.source === entry.recipient) fail(`${label} must transfer between distinct accounts`);
     requireString(entry.commit, `${label}.commit`, COMMIT);
     requireString(entry.operator, `${label}.operator`);
 
@@ -239,6 +254,14 @@ function auditEvidenceEntries(root, manifest, now) {
     }
     // Both staged and unstaged edits reach Vite, even when HEAD still matches the receipt.
     const files = manifest.evidencePolicy.transferPathFiles;
+    // git diff alone ignores a new untracked module, even when Vite loads it.
+    const tree = git(root, ['--literal-pathspecs', 'ls-tree', '-r', '-z', entry.commit, '--', ...files]);
+    const tracked = new Set(
+      tree.split('\0').filter((row) => /^100(?:644|755) blob /u.test(row)).map((row) => row.slice(row.indexOf('\t') + 1))
+    );
+    for (const file of files) {
+      if (!tracked.has(file)) fail(`${label}.commit is missing transfer file ${file}; record fresh evidence`);
+    }
     const changed = git(root, ['diff', '--name-only', entry.commit, '--', ...files]) ||
       git(root, ['diff', '--cached', '--name-only', entry.commit, '--', ...files]) ||
       git(root, ['diff', '--name-only', entry.commit, 'HEAD', '--', ...files]);
@@ -247,8 +270,25 @@ function auditEvidenceEntries(root, manifest, now) {
   }
 }
 
-async function getJson(fetchFn, url) {
-  const controller = new AbortController();
+// Validate the independent settlement evidence on every page, including the
+// recipient history. A single zero failure counter cannot establish coverage.
+function checkRouting(headers, requirePublicRoute) {
+  if (Array.from(headers.keys()).some(name => name.startsWith('x-iroha-fanout-routes-'))) {
+    const attempted = headers.get('x-iroha-fanout-routes-attempted');
+    if (!attempted || !/^[1-9]\d*$/u.test(attempted) || !Number.isSafeInteger(Number(attempted)) ||
+        headers.get('x-iroha-fanout-routes-succeeded') !== attempted ||
+        ['failed', 'denied', 'unavailable', 'not-found'].some(name => headers.get('x-iroha-fanout-routes-' + name) !== '0')) {
+      fail('Incomplete Taira response (fanout)');
+    }
+  } else if (requirePublicRoute && (headers.get('x-iroha-route-lane-id') !== '0' ||
+      headers.get('x-iroha-route-dataspace-id') !== '0' ||
+      !['local', 'proxy', 'external'].includes(headers.get('x-iroha-routed-by')))) {
+    fail('Incomplete Taira response (public route)');
+  }
+}
+
+async function getJson(fetchFn, url, { requirePublicRoute = false } = {}) {
+  const controller = new globalThis.AbortController();
   const timer = setTimeout(() => controller.abort(), LIVE_TIMEOUT_MS);
 
   try {
@@ -258,6 +298,13 @@ async function getJson(fetchFn, url) {
       redirect: 'error',
       signal: controller.signal,
     });
+    if (response.ok) {
+      if (response.status === 206 || response.headers.has('content-range')) fail('Incomplete Taira response (partial HTTP)');
+      if (response.headers.get('content-type')?.split(';', 1)[0]?.trim().toLowerCase() !== 'application/json') {
+        fail('Expected Taira JSON media type');
+      }
+      checkRouting(response.headers, requirePublicRoute);
+    }
     const text = await response.text();
 
     return { body: text ? JSON.parse(text) : null, status: response.status };
@@ -266,33 +313,94 @@ async function getJson(fetchFn, url) {
   }
 }
 
+// A successful transaction can be unrelated to the claimed payment. Check the
+// transfer on both accounts, including its time so old receipts cannot be redated.
+async function checkHistory(fetchFn, entry, direction) {
+  const outgoing = direction === 'outgoing';
+  const account = outgoing ? entry.source : entry.recipient;
+  const counterparty = outgoing ? entry.recipient : entry.source;
+  const url = new URL(`/v1/accounts/${encodeURIComponent(account)}/history`, TAIRA_URL);
+  const seen = new Set();
+
+  url.searchParams.set('limit', '100');
+  // Smoke tests use disposable accounts. Bound work even on a looping gateway.
+  for (let page = 0; page < 5; page += 1) {
+    const { status, body } = await getJson(fetchFn, url.href, { requirePublicRoute: true });
+
+    if (status !== 200 || !Array.isArray(body?.items)) fail(`invalid ${direction} Taira history`);
+    const matches = body.items.filter((row) => row?.tx_hash === entry.transactionHash &&
+      row.type === 'TRANSFER' && row.direction === direction && row.account_id === account &&
+      row.counterparty_account_id === counterparty && row.asset_definition_id === entry.assetDefinitionId &&
+      row.amount === entry.amount && row.block_height === entry.blockHeight &&
+      row.status === 'SUCCESS' && row.result_ok === true && Number.isSafeInteger(row.timestamp_ms) &&
+      Math.abs(Date.parse(entry.recordedAt) - row.timestamp_ms) <= 5 * 60 * 1000);
+
+    const cursor = body.next_cursor;
+
+    if (cursor !== null && (typeof cursor !== 'string' || !/^[A-Za-z0-9_-]{1,4096}$/u.test(cursor) || seen.has(cursor))) {
+      fail(`invalid ${direction} Taira history cursor`);
+    }
+    if (matches.length === 1) return matches[0].timestamp_ms;
+    if (matches.length > 1 || cursor === null) break;
+    seen.add(cursor);
+    url.searchParams.set('cursor', cursor);
+  }
+  fail(`cannot confirm ${direction} Taira transfer ${entry.transactionHash}`);
+}
+
 async function auditLive(manifest, fetchFn) {
   const { taira } = manifest.networks;
   const genesis = await getJson(fetchFn, `${taira.toriiBaseUrl}/v1/explorer/blocks/1`);
 
-  if (genesis.status !== 200 || genesis.body?.hash !== taira.networkId) {
+  if (genesis.status !== 200 || genesis.body?.height !== 1 || genesis.body?.prev_block_hash !== null ||
+      genesis.body?.hash !== taira.networkId) {
     fail(`Taira genesis is ${genesis.body?.hash ?? `HTTP ${genesis.status}`}, expected ${taira.networkId}; Taira was reset`);
   }
 
   const capabilities = await getJson(fetchFn, `${taira.toriiBaseUrl}/v1/node/capabilities`);
 
   if (
+    capabilities.status !== 200 ||
     capabilities.body?.data_model_version !== manifest.wire.dataModelVersion ||
     capabilities.body?.signed_transaction_schema_hash_hex !== manifest.wire.signedTransactionSchemaHash
   ) {
     fail('Taira no longer reports the wire format the vendored codec encodes');
   }
 
-  for (const entry of manifest.evidence) {
-    const status = await getJson(
-      fetchFn,
-      `${taira.toriiBaseUrl}/v1/pipeline/transactions/status?hash=${entry.transactionHash}&scope=global`
-    );
+  for (const entry of manifest.evidence) await checkPayment(entry, fetchFn);
+}
 
-    if (status.status !== 200 || status.body?.resolved_from !== 'state' || status.body?.status?.kind !== 'Applied') {
-      fail(`evidence transaction ${entry.transactionHash} is not state-resolved Applied on Taira`);
-    }
+// A disposable smoke receipt can be checked before it is added to a manifest.
+// Only auditIrohaSendReadiness checks the producing Git revision.
+export async function verifyTairaSettlement(entry, fetchFn = globalThis.fetch) {
+  const manifest = JSON.parse(await readText(ROOT_DIR, MANIFEST_PATH));
+
+  validateManifestShape(manifest);
+  validatePayment(entry, manifest.networks.taira, 'receipt');
+  await auditLive({ ...manifest, evidence: [entry] }, fetchFn);
+}
+
+async function checkPayment(entry, fetchFn) {
+  const status = await getJson(
+    fetchFn,
+    `${TAIRA_URL}/v1/pipeline/transactions/status?hash=${entry.transactionHash}&scope=global`
+  );
+
+  if (
+    status.status !== 200 ||
+    status.body?.resolved_from !== 'state' ||
+    status.body?.status?.kind !== 'Applied' ||
+    status.body?.scope !== 'global' ||
+    status.body?.hash !== entry.transactionHash ||
+    status.body?.status?.block_height !== entry.blockHeight
+  ) {
+    fail(`evidence transaction ${entry.transactionHash} is not state-resolved Applied on Taira`);
   }
+
+  const outgoing = await checkHistory(fetchFn, entry, 'outgoing');
+  const incoming = await checkHistory(fetchFn, entry, 'incoming');
+
+  if (incoming !== outgoing) fail('Taira history timestamps disagree');
 }
 
 export async function auditIrohaSendReadiness({
@@ -341,8 +449,10 @@ async function main(argv) {
   try {
     const result = await auditIrohaSendReadiness(options);
 
+    const liveResult = result.evidence > 0 ? ' live=verified' : ' live=network-only';
+
     console.log(
-      `[iroha-send-readiness] ok: status=${result.status} releaseEnabled=${result.releaseEnabled} evidence=${result.evidence}${result.live ? ' live=verified' : ''}`
+      `[iroha-send-readiness] ok: status=${result.status} releaseEnabled=${result.releaseEnabled} evidence=${result.evidence}${result.live ? liveResult : ''}`
     );
   } catch (error) {
     console.error(`[iroha-send-readiness][error] ${error instanceof Error ? error.message : String(error)}`);

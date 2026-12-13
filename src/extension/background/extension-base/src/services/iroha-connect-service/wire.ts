@@ -47,7 +47,7 @@ const tairaNetwork = UNIVERSAL_WALLET_IROHA_NETWORKS.taira;
 const nexusNetwork = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
 
 // A dApp's link names the network by its NetworkId; the wallet accepts only these pinned profiles and only their
-// own Torii. SORA Nexus stays refused until its genesis NetworkId is pinned in the wallet's network catalog.
+// own Torii.
 export const IROHA_CONNECT_PROFILES: Readonly<Record<IrohaConnectNetwork, IrohaConnectProfile>> = Object.freeze({
   taira: {
     network: 'taira',
@@ -60,7 +60,7 @@ export const IROHA_CONNECT_PROFILES: Readonly<Record<IrohaConnectNetwork, IrohaC
     network: 'nexus',
     chainId: nexusNetwork.chainId,
     toriiBaseUrl: nexusNetwork.toriiBaseUrl,
-    networkId: 'networkId' in nexusNetwork ? (nexusNetwork as { networkId: string }).networkId : null,
+    networkId: nexusNetwork.networkId,
     networkPrefix: nexusNetwork.chainDiscriminant,
   },
 });

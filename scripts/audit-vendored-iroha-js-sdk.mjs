@@ -8,24 +8,45 @@ import { isDeepStrictEqual } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { gunzipSync } from 'node:zlib';
 
-// @iroha/iroha-js 0.0.3 packed from hyperledger-iroha/iroha 581c49d95995b57b2b0ef3245a6f11b01248ad08
+// @iroha/iroha-js 0.0.3 packed from hyperledger-iroha/iroha 0326eeb00625586512592b3970803255a96f2e4d
 // (javascript/iroha_js); vendor/iroha-js/README.md records how to reproduce it.
 export const VENDORED_IROHA_ARCHIVE = 'vendor/iroha-js/iroha-iroha-js-0.0.3.tgz';
 export const VENDORED_IROHA_DEPENDENCY = `file:${VENDORED_IROHA_ARCHIVE}`;
-export const VENDORED_IROHA_ARCHIVE_BYTES = 1_082_778;
-export const VENDORED_IROHA_ARCHIVE_SHA256 = '1fefeae587873fed45821f4a59f7b5722eab72dcc161561ffa7ecdb97049dd41';
-export const VENDORED_IROHA_FILE_COUNT = 259;
+export const VENDORED_IROHA_ARCHIVE_BYTES = 1_227_729;
+export const VENDORED_IROHA_ARCHIVE_SHA256 = '6f62067af914ca5ed8b450ac7928daae4080972854e30a419f76b14ca4f822ba';
+export const VENDORED_IROHA_FILE_COUNT = 285;
 export const VENDORED_IROHA_VERSION = '0.0.3';
+
+// Both releases identify themselves as 0.0.3. Bind each installation to its own bytes.
+const WALLET = {
+  name: '@iroha/iroha-js',
+  archive: VENDORED_IROHA_ARCHIVE,
+  bytes: VENDORED_IROHA_ARCHIVE_BYTES,
+  digest: VENDORED_IROHA_ARCHIVE_SHA256,
+  files: VENDORED_IROHA_FILE_COUNT,
+};
+const TEST_PEER = {
+  name: '@iroha/iroha-js-legacy',
+  archive: 'vendor/iroha-js/iroha-iroha-js-0.0.3-581c49d959.tgz',
+  bytes: 1_082_778,
+  digest: '1fefeae587873fed45821f4a59f7b5722eab72dcc161561ffa7ecdb97049dd41',
+  files: 259,
+};
 
 const rootDir = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const PACKAGE_PREFIX = 'package/';
-// The wallet imports only these entry points (NetworkId and the browser transfer codec).
+// The wallet imports these entry points (NetworkId, browser cryptography and the transfer codec).
 const REQUIRED_EXPORTS = {
   '.': { import: './dist/index.js', types: './index.d.ts' },
   './browser': {
     browser: './dist/browser.js',
     import: './dist/browser.js',
     types: './browser.d.ts',
+  },
+  './crypto': {
+    browser: './dist/public/crypto.browser.js',
+    import: './dist/public/crypto.js',
+    types: './crypto.d.ts',
   },
   './transaction-codec': {
     browser: './dist/public/transactionCodec.js',
@@ -136,9 +157,9 @@ function parseJsonFile(files, relativePath) {
   }
 }
 
-function validatePackageContents(files) {
-  if (files.size !== VENDORED_IROHA_FILE_COUNT) {
-    fail(`archive has ${files.size} files, expected ${VENDORED_IROHA_FILE_COUNT}`);
+function validatePackageContents(files, expectedCount) {
+  if (files.size !== expectedCount) {
+    fail(`archive has ${files.size} files, expected ${expectedCount}`);
   }
   if ([...files.keys()].some((relativePath) => relativePath.toLowerCase().endsWith('.node'))) {
     fail('archive must not contain a native .node binary');
@@ -211,48 +232,68 @@ function compareInstalledPackage(archiveFiles, installedFiles) {
   }
 }
 
-export async function auditVendoredIrohaJsSdk({ auditRoot = rootDir } = {}) {
-  const archivePath = path.join(auditRoot, VENDORED_IROHA_ARCHIVE);
+async function auditInstallation(auditRoot, pin) {
+  const archivePath = path.join(auditRoot, pin.archive);
   const archiveStat = await fs.lstat(archivePath).catch(() => null);
   if (!archiveStat?.isFile() || archiveStat.isSymbolicLink()) {
     fail(`vendored archive is missing or is not a regular file: ${archivePath}`);
   }
-  if (archiveStat.size !== VENDORED_IROHA_ARCHIVE_BYTES) {
-    fail(`vendored archive has ${archiveStat.size} bytes, expected ${VENDORED_IROHA_ARCHIVE_BYTES}`);
+  if (archiveStat.size !== pin.bytes) {
+    fail(`${pin.name} vendored archive has ${archiveStat.size} bytes, expected ${pin.bytes}`);
   }
 
   const compressedArchive = await fs.readFile(archivePath);
   const archiveSha256 = sha256(compressedArchive);
-  if (archiveSha256 !== VENDORED_IROHA_ARCHIVE_SHA256) {
-    fail(`vendored archive SHA-256 is ${archiveSha256}, expected ${VENDORED_IROHA_ARCHIVE_SHA256}`);
+  if (archiveSha256 !== pin.digest) {
+    fail(`${pin.name} vendored archive SHA-256 is ${archiveSha256}, expected ${pin.digest}`);
   }
   const archiveFiles = parseReviewedIrohaArchive(compressedArchive);
-  validatePackageContents(archiveFiles);
+  validatePackageContents(archiveFiles, pin.files);
 
-  const rootPackage = JSON.parse(await fs.readFile(path.join(auditRoot, 'package.json'), 'utf8'));
-  if (rootPackage.dependencies?.['@iroha/iroha-js'] !== VENDORED_IROHA_DEPENDENCY) {
-    fail(`package.json must pin @iroha/iroha-js to ${VENDORED_IROHA_DEPENDENCY}`);
-  }
-
-  const installedDirectory = path.join(auditRoot, 'node_modules/@iroha/iroha-js');
+  const installedDirectory = path.join(auditRoot, 'node_modules', pin.name);
   const installedFiles = await collectInstalledFiles(installedDirectory);
-  compareInstalledPackage(archiveFiles, installedFiles);
+  try {
+    compareInstalledPackage(archiveFiles, installedFiles);
+  } catch (error) {
+    fail(`${pin.name}: ${error.message}`);
+  }
 
   return {
     archiveBytes: compressedArchive.length,
     archiveFileCount: archiveFiles.size,
     archivePath,
     archiveSha256,
-    dependency: VENDORED_IROHA_DEPENDENCY,
+    dependency: `file:${pin.archive}`,
     installedFileCount: installedFiles.size,
     version: VENDORED_IROHA_VERSION,
   };
+}
+
+export async function auditVendoredIrohaJsSdk({ auditRoot = rootDir } = {}) {
+  const pkg = JSON.parse(await fs.readFile(path.join(auditRoot, 'package.json'), 'utf8'));
+  if (pkg.dependencies?.[WALLET.name] !== VENDORED_IROHA_DEPENDENCY) {
+    fail(`package.json must pin @iroha/iroha-js to ${VENDORED_IROHA_DEPENDENCY}`);
+  }
+  const peerDependency = `file:${TEST_PEER.archive}`;
+  if (pkg.devDependencies?.[TEST_PEER.name] !== peerDependency) {
+    fail(`package.json devDependencies must pin ${TEST_PEER.name} to ${peerDependency}`);
+  }
+  for (const section of ['dependencies', 'optionalDependencies', 'peerDependencies']) {
+    const dependencies = pkg[section] ?? {};
+    if (Object.hasOwn(dependencies, TEST_PEER.name) || Object.values(dependencies).includes(peerDependency)) {
+      fail(`${TEST_PEER.name} is test-only and cannot appear in ${section}`);
+    }
+  }
+  const wallet = await auditInstallation(auditRoot, WALLET);
+  const testPeer = await auditInstallation(auditRoot, TEST_PEER);
+  return { ...wallet, testPeer };
 }
 
 async function main() {
   try {
     if (process.argv.length !== 2) fail('this audit accepts no path or digest overrides');
     const result = await auditVendoredIrohaJsSdk();
+    console.log(`Verified test peer ${TEST_PEER.name} (${result.testPeer.archiveFileCount} files, SHA-256 ${result.testPeer.archiveSha256})`);
     console.log(
       `Vendored Iroha JS SDK audit passed: ${result.version}; ${result.archiveFileCount} files; ${result.archiveBytes} bytes; SHA-256 ${result.archiveSha256}; installed package matches exactly`
     );

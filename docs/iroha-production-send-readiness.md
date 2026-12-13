@@ -13,6 +13,21 @@ bundle. Changes in HEAD, the Git index or the working tree invalidate older
 evidence. The `historicalEvidence` archive is excluded from release decisions.
 Release preparation also verifies settlement on the live network.
 
+## Routed list responses
+
+Every account asset, account history and asset catalogue page needs evidence
+that the reply covers the requested data. Public responses identify lane 0,
+dataspace 0 and a local, proxy or external route. When any fanout counter is
+present, all six counters are mandatory. The number of attempted routes must
+be a positive safe integer, every attempt must succeed and all four failure
+counters must be zero. Each page needs HTTP 200 without a Content-Range header.
+The terminal page must supply an explicit null cursor. A malformed or repeated
+continuation invalidates the page even if it contains the expected receipt.
+
+The release audit applies the same rule to both accounts' settlement history.
+Direct transaction and node metadata endpoints need no public route headers.
+If they supply fanout counters, the full set is checked.
+
 ## Transfer path
 
 1. **Prepare.** The stored Iroha account, recipient, amount and asset are
@@ -55,8 +70,11 @@ FEARLESS_TAIRA_LIVE=1 FEARLESS_TAIRA_MNEMONIC="..." FEARLESS_TAIRA_RECIPIENT="te
 FEARLESS_TAIRA_EVIDENCE_OUT=build/reports/taira-transfer-evidence.json yarn test:smoke:taira
 ```
 
-Use a funded, testnet-only account (Taira's faucet provides XOR). Record the
-output, the producing commit and the operator under `evidence` in the manifest.
+Use two disposable Taira accounts and fund the sender through the faucet.
+Commit the transfer code before running the release smoke. Every file in
+`transferPathFiles` must be a tracked file in that commit, including new
+modules. Record the output, the producing commit and the operator under
+`evidence` in the manifest.
 
 `bash scripts/audit-iroha-production-send-readiness.sh` (offline) checks:
 
@@ -74,7 +92,13 @@ output, the producing commit and the operator under `evidence` in the manifest.
 
 `--require-ready --live` (run by `yarn prepare:chrome-release` when Iroha sends
 are enabled) also confirms on Taira that the genesis and wire format still
-match and that each evidence transaction is state-resolved `Applied`.
+match. It verifies the global, state-resolved `Applied` hash and block, then
+matches the successful outgoing and incoming XOR transfers on both accounts.
+The ledger time must agree on both sides and be within five minutes of the
+recorded smoke time. The check reads up to five pages per account and rejects
+incomplete gateway responses. With no receipts, `--live` reports
+`live=network-only` and `--require-ready` still fails.
+
 `bash scripts/test-iroha-production-send-readiness-audit.sh` exercises the gate
 against tampered and stale fixtures.
 

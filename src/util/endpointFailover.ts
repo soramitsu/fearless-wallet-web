@@ -144,3 +144,18 @@ export function withTimeout<T>(promise: Promise<T>, ms: number, onTimeout: () =>
     }),
   ]).finally(() => clearTimeout(timer));
 }
+
+/** Keep one deadline through the response body. Abort the underlying fetch
+ * as well as releasing the caller if a reader ignores cancellation. */
+export function withRequestTimeout<T>(
+  request: (signal: AbortSignal) => Promise<T>,
+  ms: number,
+  onTimeout: () => Error
+): Promise<T> {
+  const controller = new AbortController();
+
+  return withTimeout(request(controller.signal), ms, () => {
+    controller.abort();
+    return onTimeout();
+  });
+}

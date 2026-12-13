@@ -40,7 +40,7 @@ const TAIRA_CHAIN_ID = 'fc56984b-2be7-431d-840e-21514d1883f0';
 const NEXUS_CHAIN_ID = 'sora:nexus:global';
 const TAIRA_XOR_ASSET_ID = '6TEAJqbb8oEPmLncoNiMRbLEK6tw';
 const OTHER_ASSET_ID = '5HFTUK41MFWnFdeHo5XySHC7PQun';
-const HASH_1 = '11'.repeat(32);
+const HASH_1 = 'ab'.repeat(32);
 // Iroha marks canonical hashes by forcing the low bit, so the final nibble is odd.
 const HASH_2 = `${'22'.repeat(31)}23`;
 
@@ -80,6 +80,18 @@ function movement(overrides: Record<string, unknown> = {}) {
   };
 }
 
+function settlement(account = WALLET, asset = TAIRA_XOR_ASSET_ID) {
+  return {
+    block_height: 12,
+    debit_source: { kind: 'account', value: account },
+    fee_amount: '0.01',
+    fee_asset_id: asset,
+    settlement: { kind: 'burn' },
+    source_id: HASH_1.toUpperCase(),
+    version: 2,
+  };
+}
+
 function historyRouter(pages: Array<{ items: unknown[]; next_cursor?: string | null }>) {
   const historyRequests: URL[] = [];
   const queue = [...pages];
@@ -88,6 +100,9 @@ function historyRouter(pages: Array<{ items: unknown[]; next_cursor?: string | n
 
     if (url.pathname.startsWith('/v1/assets/definitions/')) return tairaDefinitionResponse();
 
+    if (url.pathname === '/v1/accounts/capabilities') {
+      return jsonResponse({ network_id: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId, network_prefix: 369 });
+    }
     historyRequests.push(url);
 
     const page = queue.shift() ?? { items: [] };
@@ -207,6 +222,101 @@ describe('Iroha history fetching', () => {
     });
   });
 
+  it('shows only the debit in self-transfer totals and preserves the movement in details', async () => {
+    const row = movement({ direction: 'self', counterparty_account_id: undefined, nexus_fee_receipt: settlement() });
+    const { fetchFn } = historyRouter([{ items: [row] }]);
+    vi.stubGlobal('fetch', fetchFn);
+    const [item] = (await fetchTairaHistory()) as HistoryElement[];
+
+    expect(item.transfer).toEqual({ amount: '1250000000', fee: '10000000', from: WALLET, to: WALLET });
+    useAccountsStore().balances = [
+      {
+        groupId: TAIRA_XOR_ASSET_ID,
+        symbol: 'XOR',
+        balances: [{ id: TAIRA_XOR_ASSET_ID, name: 'Taira Testnet', precision: 9, isUtility: true, symbol: 'XOR' }],
+      } as unknown as TokenGroup,
+    ];
+    useNetworksStore().allNetworks = [
+      {
+        name: 'Taira Testnet',
+        chainId: TAIRA_CHAIN_ID,
+        externalApi: { history: { type: 'iroha', url: 'https://taira.sora.org' } },
+        assets: [],
+      } as unknown as NetworkJson,
+    ];
+    expect(getHistoryValue(item, TAIRA_XOR_ASSET_ID, 'Taira Testnet', WALLET, true).value).toBe(0.01);
+    expect(getHistoryValue(item, TAIRA_XOR_ASSET_ID, 'Taira Testnet', WALLET).value).toBe(1.25);
+  });
+
+  it('does not book a fee from a failed transfer even when its receipt looks complete', async () => {
+    const failed = movement({ status: 'FAILED', result_ok: false, nexus_fee_receipt: settlement() });
+    const { fetchFn } = historyRouter([{ items: [failed] }]);
+    vi.stubGlobal('fetch', fetchFn);
+    const [row] = (await fetchTairaHistory()) as HistoryElement[];
+
+    expect(row.success).toBe(false);
+    expect(row.transfer?.fee).toBeNull();
+  });
+
+  it('accepts a canonical account bucket at the unsigned 64-bit scope limit', async () => {
+    const scoped = movement({ asset_id: `${TAIRA_XOR_ASSET_ID}#${WALLET}#dataspace:18446744073709551615` });
+    const { fetchFn } = historyRouter([{ items: [scoped] }]);
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(fetchTairaHistory()).resolves.toHaveLength(1);
+  });
+
+  it.each([
+    { settlement: undefined },
+    { settlement: { kind: 'transfer' } },
+    { settlement: { kind: 'burn', value: 'another account' } },
+    { program_revision: 1 },
+    { lease_id: 'not-a-direct-debit' },
+  ])('omits unproven fee debits for %o', async (fields) => {
+    const row = movement({ nexus_fee_receipt: { ...settlement(), ...fields } });
+    const { fetchFn } = historyRouter([{ items: [row] }]);
+    vi.stubGlobal('fetch', fetchFn);
+    const [item] = (await fetchTairaHistory()) as HistoryElement[];
+
+    expect(item.transfer?.fee).toBeNull();
+  });
+
+  it('charges the native receipt once across paginated movements of the same transaction', async () => {
+    const { fetchFn } = historyRouter([
+      { items: [movement({ movement_index: 2, nexus_fee_receipt: settlement() })], next_cursor: 'page-2' },
+      { items: [movement({ nexus_fee_receipt: settlement() })] },
+    ]);
+    vi.stubGlobal('fetch', fetchFn);
+    const rows = (await fetchTairaHistory()) as HistoryElement[];
+
+    expect(rows.map((row) => row.transfer?.fee)).toEqual(['10000000', null]);
+  });
+
+  it('keeps the transfer but omits unrelated, malformed, sponsored and unconfirmed fees', async () => {
+    const invalid = [
+      { version: 1 },
+      { block_height: 11 },
+      { debit_source: { kind: 'account', value: COUNTERPARTY } },
+      { debit_source: { kind: 'sponsor_program', value: WALLET } },
+      { fee_asset_id: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id },
+      { source_id: Array(31).fill(0x11) },
+      { source_id: '12'.repeat(32) },
+      { fee_amount: '0.0000000001' },
+      { fee_amount: '0' },
+      { fee_amount: 0.01 },
+    ];
+    const items = invalid.map((fields, index) =>
+      movement({ movement_index: index, nexus_fee_receipt: { ...settlement(), ...fields } })
+    );
+    items.push(movement({ movement_index: 10, direction: 'incoming', nexus_fee_receipt: settlement() }));
+    items.push(movement({ movement_index: 11, fee_payment: { max_amount: '1' } }));
+    const { fetchFn } = historyRouter([{ items }]);
+    vi.stubGlobal('fetch', fetchFn);
+    const rows = (await fetchTairaHistory()) as HistoryElement[];
+
+    expect(rows).toHaveLength(items.length);
+    expect(rows.every((row) => row.transfer?.fee === null)).toBe(true);
+  });
+
   it('follows Torii cursors and stops at the page bound with the newest movements', async () => {
     const pages = Array.from({ length: 12 }, (_, page) => ({
       items: [
@@ -271,6 +381,7 @@ describe('Iroha history fetching', () => {
     ['a missing field', (item: Record<string, unknown>) => delete item.tx_hash],
     ['another account', (item: Record<string, unknown>) => (item.account_id = COUNTERPARTY)],
     ['a Nexus counterparty', (item: Record<string, unknown>) => (item.counterparty_account_id = NEXUS_COUNTERPARTY)],
+    ['a contradictory self transfer', (item: Record<string, unknown>) => (item.direction = 'self')],
     ['an unknown direction', (item: Record<string, unknown>) => (item.direction = 'sideways')],
     ['an uppercase hash', (item: Record<string, unknown>) => (item.tx_hash = `${'AB'.repeat(31)}A1`)],
     ['an unmarked hash', (item: Record<string, unknown>) => (item.tx_hash = `${'ab'.repeat(31)}a0`)],
@@ -278,6 +389,13 @@ describe('Iroha history fetching', () => {
     ['a noncanonical quantity', (item: Record<string, unknown>) => (item.amount = '1.50')],
     ['a zero block height', (item: Record<string, unknown>) => (item.block_height = 0)],
     ['a string result flag', (item: Record<string, unknown>) => (item.result_ok = 'true')],
+    ['zero time', (item: Record<string, unknown>) => (item.timestamp_ms = 0)],
+    ['a contradictory status', (item: Record<string, unknown>) => (item.status = 'FAILED')],
+    ['a non-transaction source', (item: Record<string, unknown>) => (item.source = 'other')],
+    ['an outward transfer to self', (item: Record<string, unknown>) => (item.counterparty_account_id = WALLET)],
+    ['another account bucket', (item: Record<string, unknown>) => (item.asset_id = `${TAIRA_XOR_ASSET_ID}#${COUNTERPARTY}`)],
+    ['a padded scope', (item: Record<string, unknown>) => (item.asset_id += '#dataspace:01')],
+    ['an overflowing scope', (item: Record<string, unknown>) => (item.asset_id += '#dataspace:18446744073709551616')],
     ['a negative timestamp', (item: Record<string, unknown>) => (item.timestamp_ms = -1)],
   ])('fails the whole history closed on %s', async (_label, mutate) => {
     const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
@@ -318,6 +436,26 @@ describe('Iroha history fetching', () => {
     info.mockRestore();
   });
 
+  it('reads Minamoto transfers using only the verified mainnet endpoint and native definition', async () => {
+    const { nativeAsset, networkId } = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+      const url = new URL(input.toString());
+      expect(url.origin).toBe('https://minamoto.sora.org');
+      if (url.pathname.endsWith('/capabilities')) return jsonResponse({ network_id: networkId, network_prefix: 753 });
+      if (url.pathname.endsWith(nativeAsset.id)) return jsonResponse({ id: nativeAsset.id, spec: { scale: 9 } });
+      expect(decodeURIComponent(url.pathname)).toBe(`/v1/accounts/${NEXUS_WALLET}/history`);
+      return jsonResponse({ items: [movement({
+        account_id: NEXUS_WALLET, counterparty_account_id: NEXUS_COUNTERPARTY, asset_definition_id: nativeAsset.id,
+        asset_id: `${nativeAsset.id}#${NEXUS_WALLET}`,
+        nexus_fee_receipt: settlement(NEXUS_WALLET, nativeAsset.id),
+      })], next_cursor: null });
+    }));
+    const rows = await fetchHistory('https://stale.example', NEXUS_WALLET, 'iroha',
+      'SORA Minamoto Mainnet', nativeAsset.id, true, undefined, NEXUS_CHAIN_ID);
+    expect(rows).toHaveLength(1);
+    expect((rows as HistoryElement[])[0].transfer?.fee).toBe('10000000');
+  });
+
   it('uses Minamoto for an exact Nexus chain id and fails closed when definitions stay unavailable', async () => {
     vi.useFakeTimers({ toFake: ['setTimeout'] });
     const fetchFn = vi.fn(async (_input: RequestInfo | URL) => {
@@ -351,7 +489,7 @@ describe('Iroha history fetching', () => {
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toEqual([expect.objectContaining({ id: `${HASH_1}:outgoing:0` })]);
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
   });
 
   it('does not retry a malformed Torii movement', async () => {
@@ -360,7 +498,7 @@ describe('Iroha history fetching', () => {
     vi.stubGlobal('fetch', fetchFn);
 
     await expect(fetchTairaHistory()).resolves.toBeUndefined();
-    expect(fetchFn).toHaveBeenCalledTimes(2);
+    expect(fetchFn).toHaveBeenCalledTimes(3);
     info.mockRestore();
   });
 

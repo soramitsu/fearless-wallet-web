@@ -88,6 +88,15 @@ function getHumanFeeValue(value: string, networkName: NetworkName) {
   const tokenBalances = accountsStore.balances;
   const network: NetworkJson = networksStore.getNetwork(networkName);
   const asset = network.assets.find((asset) => asset.isUtility);
+  if (network.externalApi?.history?.type === 'iroha') {
+    const precision =
+      asset?.precision ??
+      tokenBalances.flatMap(({ balances }) => balances).find(({ id, name, isUtility }) =>
+        name === networkName && (asset ? id === asset.id : isUtility)
+      )?.precision;
+
+    return precision == null ? null : FPNumber.fromCodecValue(value, precision).toNumber();
+  }
   const token = tokenBalances.find(({ symbol }) => symbol === asset?.symbol);
   const balance = token?.balances.find(({ id }) => id === asset?.id);
   const precision = balance?.precision ?? 0;
@@ -195,6 +204,12 @@ function getHistoryValue(
   if (type === TransactionType.transfer && transfer) {
     const value = getHumanValue(transfer.amount, assetId, networkName);
     const fee = getHumanTransferFee(historyElement, networkName) ?? 0;
+
+    // Internal XOR transfers only debit the fee. Keep the movement amount in the detail view.
+    if (withFee && historyType === 'iroha' && transfer.from === address && transfer.to === address) {
+      return { signTransfer, value: getHumanTransferFee(historyElement, networkName) };
+    }
+
     const result = withFee ? value + fee : value;
 
     return { signTransfer, value: result };

@@ -58,7 +58,6 @@ const IROHA_MOVEMENT_FIELDS = [
   'amount',
   'asset_definition_id',
   'block_height',
-  'counterparty_account_id',
   'direction',
   'movement_index',
   'result_ok',
@@ -529,7 +528,6 @@ function sumBitcoinValues(
 }
 
 async function fetchIrohaHistory(
-  url: string,
   address: string,
   chainId: string | undefined,
   assetId: string,
@@ -538,14 +536,12 @@ async function fetchIrohaHistory(
   if (!isUtility && !assetId) return [];
 
   const network = getIrohaNetworkKind(chainId);
-  const baseUrl = getIrohaHistoryBaseUrl(url, network);
-
-  if (!baseUrl) return [];
-
-  const client = new IrohaToriiWalletClient({ baseUrl, network });
+  const client = new IrohaToriiWalletClient({ network });
   const precision = await validateIrohaHistoryAssetDefinition(client, network, assetId, isUtility);
+  await client.verifyNetwork();
   const filter = `asset_definition_id = ${JSON.stringify(assetId)} and type = "TRANSFER"`;
   const history: HistoryElement[] = [];
+  const chargedTransactions = new Set<string>();
   let cursor: string | undefined;
 
   // Movements arrive newest first; anything beyond the page bound is not shown.
@@ -557,7 +553,7 @@ async function fetchIrohaHistory(
     });
 
     for (const item of body.items) {
-      const element = toIrohaMovementHistoryElement(item, address, assetId, precision, network);
+      const element = toIrohaMovementHistoryElement(item, address, assetId, precision, network, chargedTransactions);
 
       if (element) history.push(element);
     }
@@ -578,10 +574,10 @@ async function validateIrohaHistoryAssetDefinition(
   assetId: string,
   isUtility: boolean
 ): Promise<number> {
-  const nativeAsset = network === 'taira' ? UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset : undefined;
+  const nativeAsset = UNIVERSAL_WALLET_IROHA_NETWORKS[network].nativeAsset;
 
-  if (network === 'taira' && isUtility && assetId !== nativeAsset?.id) {
-    throw new Error('iroha_taira_native_asset_id_mismatch');
+  if (isUtility && assetId !== nativeAsset.id) {
+    throw new Error(`iroha_${network}_native_asset_id_mismatch`);
   }
 
   const { body } = await client.getAssetDefinition<unknown>(assetId);
@@ -595,7 +591,7 @@ async function validateIrohaHistoryAssetDefinition(
     !Number.isInteger(scale) ||
     scale < 0 ||
     scale > MAX_IROHA_PRECISION ||
-    (nativeAsset?.id === assetId && scale !== nativeAsset.decimals)
+    (nativeAsset.id === assetId && scale !== nativeAsset.decimals)
   ) {
     throw new Error('iroha_asset_definition_mismatch');
   }
@@ -603,26 +599,69 @@ async function validateIrohaHistoryAssetDefinition(
   return scale;
 }
 
+// A transaction may produce several movement rows, including across pages.
+// Only a matching, settled native debit belongs in the sender's XOR total.
+function settledIrohaFee(
+  receipt: unknown,
+  account: string,
+  nativeAsset: { id: string; decimals: number },
+  hash: string,
+  height: number
+): string | null {
+  if (!isRecord(receipt) || receipt.version !== 2 || receipt.block_height !== height) return null;
+  const debit = receipt.debit_source;
+  const source = receipt.source_id;
+
+  if (!isRecord(debit) || debit.kind !== 'account' || debit.value !== account) return null;
+  if (receipt.fee_asset_id !== nativeAsset.id || source !== hash.toUpperCase()) return null;
+  if (receipt.program_revision != null || receipt.lease_id != null) return null;
+  const settlement = receipt.settlement;
+  if (!isRecord(settlement) || settlement.kind !== 'burn' || settlement.value != null) return null;
+
+  return normalizeIrohaAmount(receipt.fee_amount, nativeAsset.decimals);
+}
+
 // Torii reports each account movement once, already resolved to this account's side.
+function matchesIrohaBucket(value: unknown, assetId: string, account: string): boolean {
+  const bucket = `${assetId}#${account}`;
+
+  if (value === bucket) return true;
+  const prefix = `${bucket}#dataspace:`;
+  if (typeof value !== 'string' || !value.startsWith(prefix)) return false;
+  const scope = value.slice(prefix.length);
+
+  return /^(?:0|[1-9][0-9]{0,19})$/u.test(scope) && BigInt(scope) <= (1n << 64n) - 1n;
+}
+
 function toIrohaMovementHistoryElement(
   item: unknown,
   address: string,
   assetId: string,
   precision: number,
-  network: IrohaNetworkKind
+  network: IrohaNetworkKind,
+  chargedTransactions: Set<string>
 ): HistoryElement | null {
   if (!isRecord(item)) throw new Error('invalid_iroha_history_item');
   // Other movement kinds (for example RAW_ON_CHAIN rows without an amount) are not transfers.
   if (item.type !== 'TRANSFER' || item.asset_definition_id !== assetId) return null;
   if (!IROHA_MOVEMENT_FIELDS.every((key) => Object.hasOwn(item, key))) throw new Error('invalid_iroha_history_item');
   if (item.account_id !== address) throw new Error('invalid_iroha_history_account');
+  if (item.source !== 'transaction' || !matchesIrohaBucket(item.asset_id, assetId, address)) {
+    throw new Error('invalid_iroha_history_origin');
+  }
 
-  const counterparty = item.counterparty_account_id;
+  // Torii omits the counterparty for a movement within the same account.
+  const self = item.direction === 'self';
+  const counterparty = self ? address : item.counterparty_account_id;
+
+  if (self && item.counterparty_account_id != null && item.counterparty_account_id !== address) {
+    throw new Error('invalid_iroha_history_counterparty');
+  }
 
   if (typeof counterparty !== 'string' || !isIrohaI105Address(counterparty, network)) {
     throw new Error('invalid_iroha_history_counterparty');
   }
-  if (item.direction !== 'incoming' && item.direction !== 'outgoing') {
+  if (!self && (counterparty === address || (item.direction !== 'incoming' && item.direction !== 'outgoing'))) {
     throw new Error('invalid_iroha_history_direction');
   }
 
@@ -639,12 +678,21 @@ function toIrohaMovementHistoryElement(
     blockHeight < 1 ||
     movementIndex === undefined ||
     timestampMs === undefined ||
-    typeof item.result_ok !== 'boolean'
+    timestampMs < 1 ||
+    typeof item.result_ok !== 'boolean' ||
+    item.status !== (item.result_ok ? 'SUCCESS' : 'FAILED')
   ) {
     throw new Error('invalid_iroha_history_item');
   }
 
-  const outgoing = item.direction === 'outgoing';
+  const outgoing = self || item.direction === 'outgoing';
+  const nativeAsset = UNIVERSAL_WALLET_IROHA_NETWORKS[network].nativeAsset;
+  const fee =
+    item.result_ok && outgoing && assetId === nativeAsset.id && !chargedTransactions.has(hash)
+      ? settledIrohaFee(item.nexus_fee_receipt, address, nativeAsset, hash, blockHeight)
+      : null;
+
+  if (fee !== null) chargedTransactions.add(hash);
 
   return {
     address,
@@ -655,7 +703,7 @@ function toIrohaMovementHistoryElement(
     timestamp: Math.floor(timestampMs / SEC1).toString(),
     transfer: {
       amount,
-      fee: null,
+      fee,
       from: outgoing ? address : counterparty,
       to: outgoing ? counterparty : address,
     },
@@ -713,12 +761,6 @@ function getIrohaNetworkKind(chainId: string | undefined): IrohaNetworkKind {
   if (chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId) return 'nexus';
 
   throw new Error(`unsupported_iroha_chain_id:${chainId ?? 'missing'}`);
-}
-
-function getIrohaHistoryBaseUrl(url: string, network: IrohaNetworkKind): string | null {
-  if (url.trim()) return url;
-
-  return UNIVERSAL_WALLET_IROHA_NETWORKS[network].toriiBaseUrl;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -804,7 +846,7 @@ export async function fetchHistory(
     }
 
     if (type === 'iroha') {
-      return await retryTransientHistory(() => fetchIrohaHistory(url, address, networkChainId, assetId, isUtility));
+      return await retryTransientHistory(() => fetchIrohaHistory(address, networkChainId, assetId, isUtility));
     }
 
     if (type === 'subquery') return await retryTransientHistory(() => fetchSubqueryHistory(url, address), [1_000]);

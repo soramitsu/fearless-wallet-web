@@ -1,15 +1,13 @@
 {
   "schemaVersion": 2,
   "platform": "browser-extension",
-  "status": "blocked",
-  "releaseEnabled": false,
-  "blockers": [
-    "taira-transfer-evidence-missing"
-  ],
+  "status": "ready",
+  "releaseEnabled": true,
+  "blockers": [],
   "transport": "torii-rest",
   "networks": {
     "taira": {
-      "releaseEnabled": false,
+      "releaseEnabled": true,
       "toriiBaseUrl": "https://taira.sora.org",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
       "networkPrefix": 369,
@@ -63,7 +61,22 @@
       "src/util/releaseFeatures.ts"
     ]
   },
-  "evidence": [],
+  "evidence": [
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21761,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1PｹﾕjwBqｺwvﾗrUﾆCsHｽeﾄoCPｽｸｳFﾌﾂenCSﾊﾖﾙ8ﾅ6DQD7D3",
+      "recordedAt": "2026-12-13T02:31:51.408Z",
+      "source": "testuﾛ1PdﾜｸKYﾁD5ｼ9wﾁQﾉｵﾔﾗｺﾓﾛsﾛﾙﾓﾙyｵﾕｴﾐbﾕ4ｵoｱsP7M96X5",
+      "transactionHash": "a476d3a48eb872440a3423848aa70e664934b0f18d61113e5b7069439de9fbe7",
+      "commit": "b2694f5ec7556e4b1b5dbad1f96d4afdb9d13783",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    }
+  ],
   "historicalEvidence": [
     {
       "amount": "0.5",

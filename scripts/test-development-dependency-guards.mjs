@@ -17,6 +17,23 @@ function check(name, action) {
   console.log(`PASS ${name}`);
 }
 
+// Exercise both parser paths under Firefox's linter, even if Yarn stops hoisting one of them.
+check('Firefox lint uses the reviewed css-what on both selector paths', () => {
+  const webExt = createRequire(require.resolve('web-ext'));
+  const linter = createRequire(webExt.resolve('addons-linter'));
+  const cheerio = createRequire(linter.resolve('cheerio'));
+  const selectors = createRequire(cheerio.resolve('cheerio-select'));
+  const cssSelect = createRequire(selectors.resolve('css-select'));
+  for (const consumer of [selectors, cssSelect]) {
+    assert.equal(consumer('css-what/package.json').version, '8.1.0');
+  }
+
+  const $ = linter('cheerio').load('<main><p class="item">one</p><p class="item">two</p></main>');
+  assert.equal($('main > p.item:not(:first-child)').text(), 'two');
+  assert.equal($('main > p.item:eq(0)').text(), 'one');
+  assert.throws(() => $('main['), Error);
+});
+
 // Verify executable installed sources, including direct lib entrypoints.
 for (const name of ['braces', 'node-forge', 'minimatch']) {
   const installed = path.dirname(require.resolve(`${name}/package.json`));

@@ -131,6 +131,32 @@ describe('Iroha Torii REST client', () => {
     expect(fetchFn).toHaveBeenCalledTimes(3);
   });
 
+  it.each([
+    '{"items":[],"next_cursor":"more","next_cursor":null}',
+    '{"items":[],"\\u0069tems":[],"next_cursor":null}',
+    '{"items":[{"quantity":"3","\\u0071uantity" : "4"}],"next_cursor":null}',
+    '{"items":[{"spec":{"scale":2,"scale":18}}],"next_cursor":null}',
+    '{"items":[],"next_cursor":null,"extra":' + '['.repeat(64) + ']'.repeat(64) + '}',
+  ])('rejects ambiguous or deeply nested collection data %#', async (body) => {
+    const { client } = createClient([new Response(body, { headers: { ...PUBLIC_ROUTE, 'content-type': 'application/json' } })]);
+
+    await expect(client.getAccountAssets(TAIRA_ACCOUNT_ID)).rejects.toThrow('invalid_json');
+  });
+
+  it('accepts sibling keys and ignores punctuation inside escaped strings', async () => {
+    const items = [{ id: 'one', label: '}, {"id": [\\]' }, { id: 'two', label: 'a\\"b', details: { id: 3 } }];
+    const { client } = createClient([jsonResponse({ items, next_cursor: null }, 200, PUBLIC_ROUTE)]);
+
+    await expect(client.getAccountAssets(TAIRA_ACCOUNT_ID)).resolves.toMatchObject({ body: { items, next_cursor: null } });
+  });
+
+  it('rejects a repeated status before accepting a transaction outcome', async () => {
+    const text = JSON.stringify(statusBody('Applied')).replace('"kind":', '"kind":"Rejected","kind":');
+    const { client } = createClient([new Response(text, { headers: { 'content-type': 'application/json' } })]);
+
+    await expect(client.getTransactionStatus(HASH)).rejects.toThrow('invalid_json');
+  });
+
   it('maps Torii JSON errors, non-JSON media and oversized bodies to typed failures', async () => {
     const { client } = createClient([
       jsonResponse({ code: 'query_validation_failed', message: 'invalid account_id' }, 400),

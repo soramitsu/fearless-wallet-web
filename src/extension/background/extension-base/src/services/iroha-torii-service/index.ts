@@ -730,10 +730,52 @@ async function readResponseBody(response: Response, maxResponseBytes: number): P
   }
   if (!text) return null;
 
+  let value: unknown;
+
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch {
     return new NonJsonBody(text.slice(0, 500));
+  }
+  assertUniqueResponseKeys(text, response.status);
+
+  return value;
+}
+
+// The input has already passed JSON.parse. Scan its original tokens because the
+// parsed object retains only the last value of each name. A colon after a string
+// identifies a member name, including names written with JSON escapes.
+function assertUniqueResponseKeys(text: string, status: number): void {
+  const objects: Set<string>[] = [];
+  let depth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const token = text[i];
+
+    if (token === '{' || token === '[') {
+      if (++depth > 64) throw new IrohaToriiError('invalid_json', status);
+      if (token === '{') objects.push(new Set());
+    } else if (token === '}' || token === ']') {
+      if (token === '}') objects.pop();
+      depth--;
+    } else if (token === '"') {
+      const start = i;
+
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === '\\') i++;
+      }
+
+      let next = i + 1;
+
+      while (next < text.length && /\s/u.test(text[next])) next++;
+      if (text[next] !== ':') continue;
+
+      const names = objects[objects.length - 1];
+      const name = JSON.parse(text.slice(start, i + 1)) as string;
+
+      if (names.has(name)) throw new IrohaToriiError('invalid_json', status);
+      names.add(name);
+    }
   }
 }
 

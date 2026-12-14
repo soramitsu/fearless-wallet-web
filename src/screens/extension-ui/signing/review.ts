@@ -226,8 +226,8 @@ const TON_ACTIONS_THAT_SHOW_EVERYTHING = new Set(['transfer', 'comment']);
 const tonAmount = (nanotons: string): string => `${formatUnits(BigInt(nanotons), 9)} TON`;
 
 function tonReview(request: TonRequestPayload, result: SigningReview): void {
-  result.network = 'TON Mainnet';
-  result.networkIdentity = '-239';
+  result.network = request.network === '-3' ? 'TON Testnet' : 'TON Mainnet';
+  result.networkIdentity = request.network ?? '-239';
   if (request.method === 'signData') {
     const data = request.signData;
     if (!data) throw new Error('Missing sign data');

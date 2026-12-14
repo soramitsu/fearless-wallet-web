@@ -778,10 +778,8 @@ export default class State {
     await this.saveCurrentAccountAddress(address, walletEcosystem, () => {
       this.keyringService.triggerWalletsSubscription(address, walletEcosystem);
 
-      const activeValue =
-        walletEcosystem === WalletEcosystem.Ton
-          ? 'Ton Mainnet'
-          : this.networkService.selectedNetworks[address] ?? POPULAR_NETWORKS;
+      const activeValue = this.networkService.selectedNetworks[address] ??
+        (walletEcosystem === WalletEcosystem.Ton ? 'Ton Mainnet' : POPULAR_NETWORKS);
 
       if (isNew) this.setActiveNetworks(activeValue);
 

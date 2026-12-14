@@ -68,7 +68,7 @@ import { defineComponent } from 'vue';
 import { storage } from '@extension-base/stores/Storage';
 import { toSvg } from 'jdenticon';
 import BaseApi from '@/util/BaseApi';
-import { cut, isSameString, isSora } from '@/helpers/';
+import { cut, isSameString, isSora, isTonNetwork } from '@/helpers/';
 import { getType } from '@/helpers/history';
 import { type SoraHistoryElement, TransactionType, type TonEvent } from '@/interfaces/history';
 import { useNetworksStore } from '@/stores/networks';
@@ -111,7 +111,7 @@ export default defineComponent({ name: 'HistoryBook' ,
           return Array.from(new Set(addresses));
     },
     isTonWallet() {
-      return this.accountsStore.selectedWallet.isTon;
+      return this.accountsStore.selectedWallet.isTon || isTonNetwork(this.network ?? '');
     },
     addressByConditions(): string[] {
       if (!this.network) return [];
@@ -144,7 +144,7 @@ export default defineComponent({ name: 'HistoryBook' ,
               (address) =>
                 !this.book.some(({ address: addressFromBook }) => {
                   if (this.isTonWallet) {
-                    return isSameString(address, addressFromBook);
+                    return address === addressFromBook;
                   }
 
                   return isSameString(BaseApi.encodeAddress(address), BaseApi.encodeAddress(addressFromBook));
@@ -157,7 +157,7 @@ export default defineComponent({ name: 'HistoryBook' ,
 
           const splitObj = sortedAddressBook.reduce((result, { address, name }) => {
             const firstChar = name[0].toUpperCase();
-            const addressByNetwork = BaseApi.encodeAddress(address, this.addressPrefix);
+            const addressByNetwork = this.isTonWallet ? address : BaseApi.encodeAddress(address, this.addressPrefix);
 
             if (result[firstChar]) result[firstChar].push({ name, address: addressByNetwork });
             else result[firstChar] = [{ name, address: addressByNetwork }];

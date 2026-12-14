@@ -2,6 +2,8 @@ import type { Wallet } from '@/stores';
 import { FPNumber } from '@/sora/number';
 import { type NetworkName, WalletEcosystem } from '@/interfaces';
 import { isTonNetwork } from '@/helpers';
+import { TON_TESTNET } from '@/consts/networks';
+import { tonRecipient } from '@/helpers/tonAddress';
 import BaseApi from '@/util/BaseApi';
 
 export function getCostOfAssets(
@@ -24,6 +26,14 @@ export function getTransactionAddress(wallet: Wallet, network: NetworkName): str
 }
 
 export function getTransferWalletRecipient(wallet: Wallet, network: NetworkName): string {
+  if (isTonNetwork(network)) {
+    const source = wallet.walletEcosystem === WalletEcosystem.Ton ? wallet.address : wallet.tonAddress;
+    const recipient = source && tonRecipient(source, network);
+    if (!recipient) return '';
+    return network.toLowerCase() === TON_TESTNET
+      ? recipient.toString({ bounceable: false, testOnly: true })
+      : source;
+  }
   return BaseApi.formatAddress(wallet, network);
 }
 
@@ -42,7 +52,7 @@ export function getOwnWalletRecipient(
 
   const isTonWallet = wallet.walletEcosystem === WalletEcosystem.Ton;
 
-  if (isTonNetwork(network)) return isTonWallet ? wallet.address : '';
+  if (isTonNetwork(network)) return getTransferWalletRecipient(wallet, network);
   if (isTonWallet) return '';
 
   const recipient = getTransferWalletRecipient(wallet, network);
@@ -51,6 +61,10 @@ export function getOwnWalletRecipient(
 }
 
 export function isTransferWalletRecipient(wallet: Wallet, recipient: string, network: NetworkName): boolean {
+  if (isTonNetwork(network)) {
+    const address = tonRecipient(getTransferWalletRecipient(wallet, network), network);
+    return Boolean(address && address.toRawString() === tonRecipient(recipient, network)?.toRawString());
+  }
   return (
     getTransferWalletRecipient(wallet, network) ===
     BaseApi.formatAddress({ address: recipient, ethereumAddress: recipient }, network)

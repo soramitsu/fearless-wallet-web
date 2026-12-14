@@ -1,6 +1,7 @@
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import type { NetworkJson, Asset, NetworkEcosystem } from '@extension-base/types';
-import { TON_MAINNET } from '@/consts/networks';
+import { TON_ID } from '@/consts/currencies';
+import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { UNIVERSAL_WALLET_CHAIN_REGISTRY, UNIVERSAL_WALLET_IROHA_NETWORKS, UNIVERSAL_WALLET_NATIVE_PRICE_IDS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 import { isSameString } from '@/helpers';
@@ -20,6 +21,7 @@ const OWNED_ICONS_URL = 'https://raw.githubusercontent.com/soramitsu/fearless-wa
 const BUNDLED_ICONS_PATH = '/icons';
 // Icons for registry chains the remote chain catalog does not list yet; other entries keep their symbol.
 const REGISTRY_TOKEN_ICONS: Partial<Record<string, string>> = {
+  TON: `${OWNED_ICONS_URL}/tokens/coloured/TON.svg`,
   BTC: `${OWNED_ICONS_URL}/tokens/coloured/BTC.svg`,
   SOL: `${BUNDLED_ICONS_PATH}/tokens/coloured/SOL.svg`,
   XOR: `${OWNED_ICONS_URL}/tokens/coloured/XOR.svg`,
@@ -33,6 +35,7 @@ const REGISTRY_TOKEN_ASSETS: Readonly<Partial<Record<string, readonly Asset[]>>>
   ],
 });
 const REGISTRY_NETWORK_ICONS: Partial<Record<string, string>> = {
+  [WalletEcosystem.Ton]: `${OWNED_ICONS_URL}/chains/white/tonchain.svg`,
   [WalletEcosystem.Bitcoin]: REGISTRY_TOKEN_ICONS.BTC,
   [WalletEcosystem.Iroha]: `${OWNED_ICONS_URL}/chains/white/SORA.svg`,
   [WalletEcosystem.Solana]: REGISTRY_TOKEN_ICONS.SOL,
@@ -60,6 +63,14 @@ function mergeUniversalWalletRegistryNetworks(
     const minamoto = registryNetwork.chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId;
     const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name]
       ?? (minamoto ? storedNetworks?.['SORA Nexus'] : undefined);
+
+    if (registryNetwork.chainId === 'ton:testnet') {
+      // Old v13 rows point to the mainnet explorer and price feed. Keep only the user's favorites.
+      const old = existingKey ? networkMap[existingKey] : undefined;
+      if (existingKey && existingKey !== registryNetwork.name) delete networkMap[existingKey];
+      networkMap[registryNetwork.name] = { ...registryNetwork, favorite: storedNetwork?.favorite ?? old?.favorite ?? [] };
+      continue;
+    }
 
     if (minamoto) {
       // Retire the offline-only catalog row. Preserve favorites and discovered tokens, but never
@@ -138,7 +149,7 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
     customProviders: {},
     genesisHash: `0x${entry.chainId}`,
     ss58Format: DEFAULT_ADDRESS_PREFIX,
-    disabled: !entry.enabledByDefault,
+    disabled: !entry.enabledByDefault && entry.id !== 'ton-testnet',
     networkStatus: active ? NETWORK_STATUS.DISCONNECTED : undefined,
     chainId: entry.chainId,
     name,
@@ -266,7 +277,7 @@ function createNativeAsset(entry: UniversalWalletChainRegistryEntry): Asset {
   const symbol = nativeAsset?.symbol ?? 'UNKNOWN';
 
   return {
-    id: nativeAsset?.id ?? symbol,
+    id: ecosystem === WalletEcosystem.Ton ? TON_ID : nativeAsset?.id ?? symbol,
     type: ecosystem as Asset['type'],
     name: nativeAsset?.name ?? symbol,
     symbol,
@@ -309,6 +320,13 @@ function createNodes(endpoints: UniversalWalletRegistryEndpoint[]): NetworkJson[
 }
 
 function createExternalApi(entry: UniversalWalletChainRegistryEntry): NetworkJson['externalApi'] {
+  if (entry.ecosystem === WalletEcosystem.Ton) {
+    const host = entry.id === 'ton-testnet' ? 'testnet.tonviewer.com' : 'tonviewer.com';
+    return {
+      history: { type: 'ton', url: getHistoryEndpoint(entry)?.url ?? entry.endpoints[0].url },
+      explorers: [{ type: 'tonviewer', types: ['tonAccount', 'tonTransaction'], url: `https://${host}/{type}/{value}` }],
+    } as NetworkJson['externalApi'];
+  }
   const historyEndpoint = getHistoryEndpoint(entry);
 
   if (!historyEndpoint) return undefined;
@@ -343,6 +361,7 @@ function getHistoryType(ecosystem: string): NonNullable<NonNullable<NetworkJson[
 
 function getRuntimeNetworkName(entry: UniversalWalletChainRegistryEntry): string {
   if (entry.id === 'ton-mainnet') return TON_MAINNET;
+  if (entry.id === 'ton-testnet') return TON_TESTNET;
   if (entry.id === 'taira-testnet') return TAIRA_TESTNET_NETWORK_NAME;
 
   return entry.displayName;

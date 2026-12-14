@@ -7,6 +7,7 @@ import { walletEcosystemOf } from '@extension-base/background/helpers/walletEcos
 import { NetworkService } from '@extension-base/services/network-service';
 import { SubscriptionService } from '@extension-base/services/subscription-service';
 import type { FWKeyringMeta } from '@extension-base/types';
+import { createUniversalWalletRegistryNetworks } from '@/util/universalWalletRegistryNetworks';
 import { api as apiSora } from '@/sora';
 import { WalletEcosystem } from '@/interfaces';
 
@@ -144,5 +145,21 @@ describe('wallets written by 1.x-2.7.x, which have no walletEcosystem', () => {
     await state.setCurrentAccount(current as never);
 
     expect((apiSora as unknown as { account?: { pair: unknown } }).account?.pair).toBe(pair);
+  });
+});
+
+describe('universal wallet group selections', () => {
+  it('activates TON mainnet with an enrolled wallet and testnet only by selection or favorite', () => {
+    const address = 'primary';
+    const service = networkService([{ address, meta: { walletEcosystem: WalletEcosystem.Substrate, tonAddress: 'ton' } as FWKeyringMeta }], { [address]: 'all' });
+    const testnet = createUniversalWalletRegistryNetworks().find((network) => network.chainId === 'ton:testnet')!;
+    service.networkMap[testnet.name] = testnet;
+    const ton = () => service.getActiveNetworks().filter((network) => network.ecosystem === 'ton').map(({ name }) => name);
+    expect(ton()).toEqual(['Ton Mainnet']);
+    service.selectedNetworks[address] = 'TON Testnet';
+    expect(ton()).toEqual([testnet.name]);
+    testnet.favorite = [address];
+    service.selectedNetworks[address] = 'favorites';
+    expect(ton()).toEqual([testnet.name]);
   });
 });

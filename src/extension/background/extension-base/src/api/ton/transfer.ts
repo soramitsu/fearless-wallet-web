@@ -1,10 +1,13 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
-import { Address, beginCell, external, internal, storeMessage, toNano, SendMode } from '@ton/core';
+import { Address, beginCell, type Cell, external, internal, storeMessage, toNano, SendMode } from '@ton/core';
 import { type BalanceItem } from '@extension-base/api/evm/types';
 import { TonProviderError, type TonDataProvider } from '@extension-base/services/ton-provider';
+import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
+import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
-import { TonKeyringError } from '@/util/tonKeyring';
+import { tonRecipient } from '@/helpers/tonAddress';
+import { deriveUniversalTonPair, TonKeyringError } from '@/util/tonKeyring';
 
 type HandleBasicTx = (data: BasicTxResponse) => void;
 
@@ -12,6 +15,7 @@ interface TransferParams {
   balance: BalanceItem;
   networkKey: string;
   from: string;
+  tonSender?: string;
   to: string;
   amount: string;
   assetId: string;
@@ -75,7 +79,13 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
     amount,
   } = params;
 
-  const tokenAmount = walletAddress ? jettonUnits(amount, precision) : undefined;
+  const units = jettonUnits(amount, walletAddress ? precision : 9);
+  if (units <= 0n || units >= 1n << 120n) throw new Error('Invalid TON transfer amount');
+
+  const tokenAmount = walletAddress ? units : undefined;
+  const destinationAddress = tonRecipient(to, networkKey);
+  if (!destinationAddress) throw new Error('Invalid TON recipient');
+  const { tonSender } = params;
   const provider = state.getTonApiMap[networkKey.toLowerCase()]?.api;
 
   if (!provider) throw new TonProviderError('ton_broadcast_unavailable', `no TON provider for ${networkKey}`);
@@ -85,22 +95,31 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
   const broadcaster = await provider.broadcaster();
 
   assertCurrent();
-  const { walletContract, publicKey } = state.keyringService.tonKeyring.accountSubject.value[from];
-  if (!walletContract.address.equals(Address.parse(from))) throw new Error('TON account address mismatch');
+  const { tonKeyring } = state.keyringService;
+  const account = tonAccount(state, from);
+  if (account?.universal?.tonAddress !== tonSender) throw new Error('ton_transfer_review_required');
+  const sender = tonRecipient(tonSender ?? from, networkKey);
+  if (!sender || !account || account.publicKey.length !== 32 || !account.walletContract.address.equals(sender)) {
+    throw new Error('TON account address mismatch');
+  }
+  const { walletContract, universal } = account;
+  const publicKey = Uint8Array.from(account.publicKey);
+  // A vault migration can replace the record. Its address and public key
+  // must still designate the same account after each asynchronous step.
+  const assertSender = () => {
+    assertCurrent();
+    const current = tonAccount(state, from);
+    if (current?.universal?.tonAddress !== tonSender) throw new Error('ton_transfer_review_required');
+    if (state.keyringService.tonKeyring !== tonKeyring || !current || !current.walletContract.address.equals(sender) ||
+      !walletContract.address.equals(sender) || current.publicKey.length !== publicKey.length ||
+      !publicKey.every((b, i) => current.publicKey[i] === b)) throw new Error('TON account changed');
+  };
+  assertSender();
   // Rejects with ton_seed_needs_previous_password, before the wallet is read or anything is sent, when the phrase
   // does not open with the current master password.
-  const seed = await state.keyringService.tonKeyring.decodeMnemonicVerified(from);
-
-  assertCurrent();
-  const { secretKey } = await state.keyringService.tonKeyring
-    .mnemonicToKeyPair(seed.split(' '), undefined, publicKey)
-    .catch((error: unknown) => {
-      // The vault only returns phrases that derive this key, so this means the derivation itself changed.
-      if (error instanceof TonKeyringError && error.code === 'account_key_mismatch') throw new TonKeyringError('ton_key_mismatch');
-
-      throw error;
-    });
-  const destinationAddress = Address.parse(to);
+  // Discard the phrase before either provider read can suspend this handler.
+  if (!universal) await tonKeyring.decodeMnemonicVerified(from).then(() => undefined);
+  assertSender();
 
   const messageBody = tokenAmount === undefined ? undefined : beginCell()
     .storeUint(0x0f8a7ea5, 32) // opcode for jetton transfer
@@ -115,7 +134,7 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
 
   const internalMessage = walletAddress
     ? internal({
-        to: walletAddress!,
+        to: walletAddress,
         value: toNano(JETTON_TRANSFER_TON),
         // A jetton wallet that refuses the transfer sends the TON back.
         bounce: true,
@@ -123,20 +142,54 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
       })
     : internal({
         to: destinationAddress,
-        value: toNano(amount),
+        value: units,
         body: 'ton transfer',
         bounce: await bouncesTo(broadcaster, to, destinationAddress),
       });
 
+  assertSender();
   const { seqno, deployed } = await broadcaster.getWalletState(walletContract.address);
+  assertSender();
+  const universalKey = () => {
+    if (!universal) throw new Error('ton_transfer_review_required');
+    const { seed, passphrase } = exportUniversalWalletSecret(
+      state.keyringService, { address: from, walletEcosystem: universal.walletEcosystem }, 'ton', universal
+    );
+    const pair = deriveUniversalTonPair({ mnemonic: seed, passphrase });
+    if (!publicKey.every((b, i) => pair.publicKey[i] === b)) {
+      pair.secretKey.fill(0);
+      throw new TonKeyringError('ton_key_mismatch');
+    }
+    return pair;
+  };
+  const { secretKey } = universal ? universalKey() : await tonKeyring.decodeMnemonicVerified(from).then((seed) => {
+    assertSender();
+    return tonKeyring.mnemonicToKeyPair(seed.split(' '), undefined, publicKey)
+      .catch((error: unknown) => {
+        if (error instanceof TonKeyringError && error.code === 'account_key_mismatch') throw new TonKeyringError('ton_key_mismatch');
 
-  assertCurrent();
-  const body = walletContract.createTransfer({
-    seqno,
-    secretKey: Buffer.from(secretKey),
-    messages: [internalMessage],
-    sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+        throw error;
+      });
   });
+  // The signer is synchronous. Clear both mutable keys before serialization
+  // or broadcast, including on cancellation and exceptional exits.
+  let body: Cell;
+  try {
+    assertSender();
+    const signingKey = Buffer.from(secretKey);
+    try {
+      body = walletContract.createTransfer({
+        seqno,
+        secretKey: signingKey,
+        messages: [internalMessage],
+        sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+      });
+    } finally {
+      signingKey.fill(0);
+    }
+  } finally {
+    secretKey.fill(0);
+  }
 
   // A wallet that has only ever received funds is not deployed yet: its first transfer carries its code.
   const externalMessage = external({
@@ -147,7 +200,7 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
 
   const externalMessageCell = beginCell().store(storeMessage(externalMessage)).endCell();
 
-  assertCurrent();
+  assertSender();
   await broadcaster.sendMessage(externalMessageCell);
 
   params.callback?.({ status: true });

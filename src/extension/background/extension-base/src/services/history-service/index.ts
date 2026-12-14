@@ -1,9 +1,11 @@
+import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
 import { TonProviderError } from '@extension-base/services/ton-provider';
 import { type RequestGetHistory } from '../../background/types/types';
+import type { Address } from '@ton/core';
 import type State from '@extension-base/background/handlers/State';
 import { type TonEventTokens } from '@/interfaces';
 import { TON_ID } from '@/consts/currencies';
-import { isSameString } from '@/helpers';
+import { TON_TESTNET } from '@/consts/networks';
 
 // Сейчас здесь парсится только история для тон сети, тк она достается из ноды
 // Вся остальная история парсится на клиенте
@@ -13,23 +15,33 @@ export class HistoryService {
 
   constructor(private state: State) {}
 
-  // Итория транзакций парсится только для TON_MAINNET
   async fetchTonAssetsHistory({ address: _address, network }: RequestGetHistory): Promise<TonEventTokens> {
     const address = _address ?? this.state.currentAccount?.address;
 
     if (!address) return {};
 
-    const cacheKey = this.getTonHistoryCacheKey(network, address);
+    const readAddress = () => {
+      try {
+        return tonAccount(this.state, address)?.walletContract.address;
+      } catch {
+        return undefined;
+      }
+    };
+    const owner = readAddress();
+    if (!owner) return {};
+    const contactAddress = owner.toString();
+    const cacheKey = JSON.stringify([network.toLowerCase(), address, contactAddress]);
+    const displayAddress = (value: Address) => network.toLowerCase() === TON_TESTNET
+      ? value.toString({ bounceable: false, testOnly: true })
+      : this.state.keyringService.tonKeyring.getUserFriendlyAddress(value);
 
     try {
       const provider = this.state.getTonApiMap[network.toLowerCase()]?.api;
 
       if (!provider) throw new TonProviderError('ton_provider_unavailable', `no TON provider for ${network}`);
 
-      const { walletContract } = this.state.keyringService.tonKeyring.accountSubject.value[address];
-      const contactAddress = walletContract.address.toString();
-
-      const history = await provider.getHistory(walletContract.address, 100);
+      const history = await provider.getHistory(owner, 100);
+      if (readAddress()?.toString() !== contactAddress) return {};
 
       const events = history.reduce<TonEventTokens>(
         (result, { actions, eventId, timestamp, fee }) => {
@@ -40,12 +52,12 @@ export class HistoryService {
             if (item.type === 'ton-transfer') {
               const { amount, recipient: to, sender: from, comment } = item;
 
-              const isOutEvent = isSameString(from?.toString(), contactAddress);
+              const isOutEvent = from?.toString() === contactAddress;
 
               result[TON_ID].push({
                 amount,
-                to: to ? this.state.keyringService.tonKeyring.getUserFriendlyAddress(to) : '',
-                from: from ? this.state.keyringService.tonKeyring.getUserFriendlyAddress(from) : '',
+                to: to ? displayAddress(to) : '',
+                from: from ? displayAddress(from) : '',
                 comment,
                 eventId,
                 timestamp,
@@ -61,10 +73,10 @@ export class HistoryService {
 
             if (item.type === 'jetton-transfer') {
               const { amount, comment } = item;
-              const to = item.recipient?.toString();
-              const from = item.sender?.toString();
+              const to = item.recipient ? displayAddress(item.recipient) : undefined;
+              const from = item.sender ? displayAddress(item.sender) : undefined;
               const symbol = item.jetton.symbol.toLowerCase();
-              const isOutEvent = isSameString(from, contactAddress);
+              const isOutEvent = item.sender?.toString() === contactAddress;
               const groupId = item.jetton.master.toString();
 
               if (!result[groupId]) result[groupId] = [];
@@ -88,7 +100,7 @@ export class HistoryService {
 
             if (item.type === 'jetton-swap') {
               const { amountIn, amountOut, dex } = item;
-              const userWallet = item.userWallet?.toString();
+              const userWallet = item.userWallet ? displayAddress(item.userWallet) : undefined;
               const symbol = item.jettonOut?.symbol.toLowerCase() ?? '';
               const symbolIn = item.jettonIn?.symbol.toLowerCase() ?? '';
               const groupId = item.jettonOut?.master.toString() ?? '';
@@ -123,12 +135,8 @@ export class HistoryService {
     } catch (error) {
       console.warn('[TON][fetchTonAssetsHistory] Falling back to cached history after fetch error', error);
 
-      return this.getCachedTonHistory(cacheKey);
+      return readAddress()?.toString() === contactAddress ? this.getCachedTonHistory(cacheKey) : {};
     }
-  }
-
-  private getTonHistoryCacheKey(network: string, address: string): string {
-    return `${network.toLowerCase()}:${address}`;
   }
 
   private setCachedTonHistory(cacheKey: string, history: TonEventTokens): void {

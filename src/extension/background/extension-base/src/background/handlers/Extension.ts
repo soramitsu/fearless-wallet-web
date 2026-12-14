@@ -1964,7 +1964,7 @@ export default class Extension extends FWExtensionBase {
         );
       }
     } else if (isTonNetwork(networkKey)) {
-      transferProm = makeTonTransfer(params, this.state);
+      transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender }, this.state);
     } else transferProm = makeTransfer(params);
 
     try {
@@ -3297,9 +3297,9 @@ export default class Extension extends FWExtensionBase {
         return this.tonConnectRequestsSubscribe(id, port);
 
       case 'pri(tonConnect.approve)': {
-        const { id: requestId, address } = request as RequestTonConnectApprove;
+        const { id: requestId, address, network } = request as RequestTonConnectApprove;
 
-        return this.state.tonConnectService.approveConnect(requestId, address);
+        return this.state.tonConnectService.approveConnect(requestId, address, network);
       }
 
       case 'pri(tonConnect.reject)':

@@ -331,6 +331,8 @@
     "clipboardUnavailable": "Clipboard access is unavailable. Paste the link into the field."
   },
   "tonConnect": {
+    "mainnet": "TON Mainnet",
+    "testnet": "TON Testnet",
     "connectDescription": "This site will see your TON wallet address. Fearless asks you before every signature.",
     "proofNotice": "This site also asks for a signature proving this wallet is yours, for {domain}. It cannot move funds.",
     "manifestMismatch": "This app's details belong to {app}, not {site}. Connect only if you trust {site}."

@@ -57,7 +57,7 @@ import HistoryItem from './HistoryItem.vue';
 import type { FilterHistory, HistoryElement, SoraHistoryElement } from '@/interfaces';
 import BaseApi from '@/util/BaseApi';
 import { getUtilityAsset } from '@/helpers/currencies';
-import { isSora } from '@/helpers';
+import { isSora, isTonNetwork } from '@/helpers';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { MENU_HEIGHT } from '@/consts/layout';
@@ -145,7 +145,7 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       return isSora(this.selectedNetwork);
     },
     isTonWallet() {
-      return this.accountsStore.selectedWallet.isTon;
+      return this.accountsStore.selectedWallet.isTon || isTonNetwork(this.selectedNetwork);
     },
     filteredHistory() {
       if (this.filterHistoryValue === 'all') return this.historyItems;

@@ -403,6 +403,35 @@ describe('TON Connect service: requests', () => {
     await vi.waitFor(() => expect(events.map(({ event }) => event)).toEqual(['disconnect']));
   });
 
+  it('restores the approved testnet, rejects mainnet requests and broadcasts only on testnet', async () => {
+    const context = setup();
+    const { state, service, provider, handler } = context;
+    const testnet = vi.fn(async () => provider);
+    const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
+    state.networkService.networkValues.push({ name: 'TON Testnet' });
+    Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: testnet } } });
+    const { event, request } = await connectWithProof(service);
+    await service.approveConnect(request.id, ADDRESS, '-3');
+    expect(items(await event)[0]).toMatchObject({ network: '-3' });
+    expect(items(await service.restoreConnection(ORIGIN))[0]).toMatchObject({ network: '-3' });
+    expect((await service.listSessions())[0].network).toBe('-3');
+    expect(await service.send(ORIGIN, {
+      id: '1', method: 'signData', params: [JSON.stringify({ network: '-239', type: 'text', text: 'example' })],
+    })).toMatchObject({ error: { code: 1 } });
+    const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+    expect(await service.send(ORIGIN, {
+      id: '2', method: 'sendTransaction', params: [JSON.stringify({ network: '-239', messages })],
+    })).toMatchObject({ error: { code: 1 } });
+    const result = service.send(ORIGIN, {
+      id: '3', method: 'sendTransaction', params: [JSON.stringify({ messages })],
+    });
+    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ network: '-3' }));
+    await approveQueued(context);
+    expect(await result).toHaveProperty('result');
+    expect(testnet).toHaveBeenCalledOnce();
+    expect(mainnet).not.toHaveBeenCalled();
+  });
+
   it('refuses a transaction for another network before it reaches the review', async () => {
     const context = await connected();
 

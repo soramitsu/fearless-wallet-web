@@ -481,7 +481,9 @@ export class NetworkService {
       // Accounts written by 1.x-2.7.x have no walletEcosystem.
       const walletEcosystem = walletEcosystemOf(account.address, account.meta.walletEcosystem);
       const isSubstrateAddress = walletEcosystem === WalletEcosystem.Substrate;
-      const isTonAddress = walletEcosystem === WalletEcosystem.Ton;
+      const isTonAddress = walletEcosystem === WalletEcosystem.Ton || Boolean(account.meta.tonAddress);
+      const includesTon = (network: NetworkJson) => isTonAddress && network.ecosystem === 'ton' &&
+        (network.chainId !== 'ton:testnet' || value === FAVORITE_NETWORKS);
       const isSolanaAddress = walletEcosystem === WalletEcosystem.Solana;
       const isBitcoinAddress = walletEcosystem === WalletEcosystem.Bitcoin;
       const isIrohaAddress = walletEcosystem === WalletEcosystem.Iroha;
@@ -497,7 +499,7 @@ export class NetworkService {
           )
             return uniqNetworks.add(network);
 
-          if (isTonAddress && network.ecosystem === 'ton') uniqNetworks.add(network);
+          if (includesTon(network)) uniqNetworks.add(network);
           if (isSolanaAddress && network.ecosystem === 'solana') uniqNetworks.add(network);
           if (isBitcoinAddress && network.ecosystem === 'bitcoin') uniqNetworks.add(network);
           if (isIrohaAddress && network.ecosystem === 'iroha') uniqNetworks.add(network);
@@ -519,7 +521,7 @@ export class NetworkService {
           )
             return uniqNetworks.add(network);
 
-          if (isTonAddress && network.ecosystem === 'ton') uniqNetworks.add(network);
+          if (includesTon(network)) uniqNetworks.add(network);
           if (isSolanaAddress && network.ecosystem === 'solana') uniqNetworks.add(network);
           if (isBitcoinAddress && network.ecosystem === 'bitcoin') uniqNetworks.add(network);
           if (isIrohaAddress && network.ecosystem === 'iroha') uniqNetworks.add(network);
@@ -541,7 +543,7 @@ export class NetworkService {
           )
             return uniqNetworks.add(network);
 
-          if (isTonAddress && network.ecosystem === 'ton') uniqNetworks.add(network);
+          if (includesTon(network)) uniqNetworks.add(network);
           if (isSolanaAddress && network.ecosystem === 'solana') uniqNetworks.add(network);
           if (isBitcoinAddress && network.ecosystem === 'bitcoin') uniqNetworks.add(network);
           if (isIrohaAddress && network.ecosystem === 'iroha') uniqNetworks.add(network);

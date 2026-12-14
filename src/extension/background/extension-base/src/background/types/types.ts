@@ -1,5 +1,6 @@
 import { type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type WordCount } from '../../services';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { HashiTransferRecords } from '@/hashi/types';
 import type { NftTx, NftSettings } from '@extension-base/services/nft-service/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
@@ -391,6 +392,8 @@ export type FetchBalancePayload = {
 export type BaseRequestSign = object;
 
 export interface RequestCheckTransfer extends BaseRequestSign {
+  /** The TON address reviewed for a universal wallet whose primary address is on a different chain. */
+  tonSender?: string;
   approvedMaxFee?: string;
   sendMax?: boolean;
   networkKey: NetworkName;
@@ -849,6 +852,7 @@ export interface RequestSigningCancel {
 }
 
 export interface RequestTonConnectApprove {
+  network?: TonConnectNetwork;
   id: string;
   address: string;
 }

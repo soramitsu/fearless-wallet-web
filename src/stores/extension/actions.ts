@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { resolveActionCapabilities, failClosedActionCapabilities, isActionCapabilityConfigFresh, type MutableAction } from '@extension-base/services/action-capability-service';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { HexString } from '@polkadot/util/types';
 import type { EvmRequests, SolanaRequests, TonRequests } from '@extension-base/services/request-service/types';
 import type { TonConnectApprovalRequest, TonConnectSessionView } from '@extension-base/services/ton-connect-service';
@@ -155,7 +156,7 @@ type Actions = {
   subscribeSolanaSignRequests(this: ExtensionStore): Promise<SolanaRequests>;
   subscribeTonSignRequests(this: ExtensionStore): Promise<TonRequests>;
   subscribeTonConnectRequests(this: ExtensionStore): Promise<TonConnectApprovalRequest[]>;
-  approveTonConnect(this: ExtensionStore, payload: { id: string; address: string }): Promise<boolean>;
+  approveTonConnect(this: ExtensionStore, payload: { id: string; address: string; network?: TonConnectNetwork }): Promise<boolean>;
   rejectTonConnect(this: ExtensionStore, id: string): Promise<boolean>;
   subscribeTonConnectSessions(this: ExtensionStore): Promise<TonConnectSessionView[]>;
   disconnectTonConnectSession(this: ExtensionStore, origin: string): Promise<void>;
@@ -356,8 +357,8 @@ export const actions: Actions = {
     return subscribeTonConnectRequests(callback);
   },
 
-  async approveTonConnect({ id, address }) {
-    return approveTonConnectRequest(id, address);
+  async approveTonConnect({ id, address, network }) {
+    return approveTonConnectRequest(id, address, network);
   },
 
   async rejectTonConnect(id) {

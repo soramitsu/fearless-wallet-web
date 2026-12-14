@@ -331,6 +331,8 @@
     "clipboardUnavailable": "𒌅𒌒𒁍𒌝 𒊭 𒋡𒋾𒅎 𒆷 𒁀𒋗𒌑. 𒊑𒅅𒊓𒄠 𒄿𒈾 𒀸𒊑𒅎 𒀭𒉌𒄿𒅎 𒋗𒆪𒌦."
   },
   "tonConnect": {
+    "mainnet": "𒊑𒅅𒋢𒌝 𒊭 𒊑𒅆𒅎 TON",
+    "testnet": "𒊑𒅅𒋢𒌝 𒊭 𒆷𒈠𒁲𒅎 TON",
     "connectDescription": "𒀸𒊒𒌝 𒊭 𒆠𒋛𒅗 TON 𒀀𒈾 𒀸𒊑𒅎 𒀭𒉌𒄿𒅎 𒅔𒈾𒄠𒈠𒅈. Fearless 𒆷𒄠 𒆪𒌌𒆷𒀜 𒆪𒉡𒊌𒆠𒅎 𒂊𒊑𒌍𒅗.",
     "proofNotice": "𒀸𒊒𒌝 𒀭𒉡𒌑𒌝 𒆪𒉡𒊌𒅗𒄠 𒀀𒈾 {domain} 𒂊𒊑𒌍𒅗: 𒆠𒋢𒌝 𒀭𒉡𒌑𒌝 𒆠𒋢𒅗. 𒆪𒉡𒊌𒆪𒌝 𒀭𒉡𒌑𒌝 𒈠𒀝𒆪𒊏𒄠 𒌌 𒌑𒊭𒀊𒁀𒀠.",
     "manifestMismatch": "𒌅𒌒𒉺𒀜 𒅁𒅆𒅎 𒊭 {app}, 𒌌 𒊭 {site}. 𒋗𒌝𒈠 𒀀𒈾 {site} 𒋫𒅗𒀠, 𒊑𒅅𒊓𒄠 𒆪𒌦."

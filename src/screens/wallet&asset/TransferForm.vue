@@ -300,6 +300,7 @@ import {
   parseTransferAssetOptionValue,
 } from '@/helpers/currencies';
 import { isSameString, isTonNetwork, readClipboard } from '@/helpers';
+import { tonRecipient } from '@/helpers/tonAddress';
 import {
   VALID_SUBSTRATE_ADDRESS,
   VALID_ETHEREUM_ADDRESS,
@@ -431,6 +432,10 @@ export default defineComponent({
     },
     acountsEcosystem() {
       if (this.isCrossChain) return this.accountsStore.accounts;
+      if (this.isTonNetwork) {
+        return this.accountsStore.accounts.filter((wallet) =>
+          wallet.address !== this.accountsStore.selectedWallet.address && getTransferWalletRecipient(wallet, this.syncedNetwork));
+      }
 
       return this.accountsStore.acountsEcosystem;
     },
@@ -526,7 +531,7 @@ export default defineComponent({
       return this.isTransfer ? this.syncedNetwork : this.syncedDestNet;
     },
     isValidAddressByNetwork() {
-      if (!this.isValidRecipientAddress || this.syncedNetwork === '') return true;
+      if (!this.isValidRecipientAddress || this.syncedNetwork === '' || this.isTonNetwork) return true;
 
       return BaseApi.validateAddressByNetwork(this.syncedRecipient, this.targetNetwork);
     },
@@ -631,7 +636,7 @@ export default defineComponent({
       );
     },
     isSameAddress() {
-      if (this.isTonNetwork) return isSameString(this.accountsStore.selectedWallet.address, this.syncedRecipient);
+      if (this.isTonNetwork) return isTransferWalletRecipient(this.accountsStore.selectedWallet, this.syncedRecipient, this.syncedNetwork);
 
       // для CrossChain транзакций эта проверка не нужна, поэтому всегда возвращаем false
       if (this.isCrossChain) return false;
@@ -646,7 +651,7 @@ export default defineComponent({
     isValidRecipientAddress() {
       if (this.isSameAddress) return false;
 
-      if (this.isTonNetwork) return true;
+      if (this.isTonNetwork) return Boolean(tonRecipient(this.syncedRecipient, this.syncedNetwork));
 
       if (this.syncedRecipient === '') return false;
 
@@ -943,6 +948,9 @@ export default defineComponent({
           ...baseRequest,
           networkKey: this.syncedNetwork,
           approvedMaxFee: this.syncedFee,
+          ...(this.isTonNetwork && !this.accountsStore.selectedWallet.isTon && {
+            tonSender: this.accountsStore.selectedWallet.tonAddress,
+          }),
           // The send pays the fee rate and priority fee the user reviewed.
           bitcoinFeeRateSatPerVbyte: this.bitcoinQuote?.feeRateSatPerVbyte,
           solanaComputeUnitPriceMicroLamports: this.solanaQuote?.computeUnitPriceMicroLamports,

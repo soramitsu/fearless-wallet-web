@@ -2,8 +2,9 @@ import { Address, SendMode, beginCell, external, internal, storeMessage } from '
 import { sign } from '@ton/crypto';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { TonProviderError, type TonDataProvider } from '@extension-base/services/ton-provider';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
-import { isTonMainnet } from '@/helpers';
+import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { TonKeyringError } from '@/util/tonKeyring';
 import {
   rawTonAddress,
@@ -34,7 +35,7 @@ export function findTonConnectAccount(state: State, address: string): TonConnect
 }
 
 /** The `ton_addr` reply for a TON keyring wallet. */
-export function tonAddressReply(state: State, address: string) {
+export function tonAddressReply(state: State, address: string, network: TonConnectNetwork = '-239') {
   const account = state.keyringService.tonKeyring.accountSubject.value[address];
 
   if (!account) throw new Error('TON account not found');
@@ -42,7 +43,7 @@ export function tonAddressReply(state: State, address: string) {
   return {
     name: 'ton_addr' as const,
     address: rawTonAddress(account.walletContract.address),
-    network: '-239',
+    network,
     publicKey: Buffer.from(account.publicKey).toString('hex'),
     walletStateInit: walletStateInitBase64(account.walletContract.init),
   };
@@ -128,19 +129,17 @@ export async function signTonData(
   );
 }
 
-/** The verified TON mainnet provider that reads wallet state and accepts transactions. */
-export async function tonMainnetBroadcaster(state: State): Promise<TonDataProvider> {
-  const network = state.networkService.networkValues.find(({ name }) => isTonMainnet(name));
-
-  if (!network) throw new TonProviderError('ton_broadcast_unavailable', 'TON mainnet is not in the network list');
-
-  const key = network.name.toLowerCase();
+/** Use the provider for the reviewed connection even if the portfolio is showing another network. */
+async function tonBroadcaster(state: State, approved: TonConnectNetwork): Promise<TonDataProvider> {
+  const key = approved === '-3' ? TON_TESTNET : TON_MAINNET;
+  const network = state.networkService.networkValues.find(({ name }) => name.toLowerCase() === key);
+  if (!network) throw new TonProviderError('ton_broadcast_unavailable', 'The connected TON network is unavailable');
 
   if (!state.getTonApiMap[key]) await state.networkService.tonApiHandler.initApi(network);
 
   const router = state.getTonApiMap[key]?.api;
 
-  if (!router) throw new TonProviderError('ton_broadcast_unavailable', 'no TON mainnet provider');
+  if (!router) throw new TonProviderError('ton_broadcast_unavailable', 'no TON provider');
 
   return router.broadcaster();
 }
@@ -156,9 +155,11 @@ export async function sendTonConnectTransaction(
   address: string,
   transaction: TonConnectTransaction,
   beforeSend: () => void,
-  now: () => number = () => Math.floor(Date.now() / 1000)
+  now: () => number = () => Math.floor(Date.now() / 1000),
+  approved: TonConnectNetwork = '-239'
 ): Promise<string> {
-  const broadcaster = await tonMainnetBroadcaster(state);
+  if (transaction.network !== undefined && transaction.network !== approved) throw new Error('TON network changed');
+  const broadcaster = await tonBroadcaster(state, approved);
   const account = state.keyringService.tonKeyring.accountSubject.value[address];
 
   if (!account) throw new Error('TON account not found');

@@ -62,6 +62,21 @@ export class TonKeyringError extends Error {
   }
 }
 
+// For signing, return a mutable key and avoid materializing immutable private hex strings.
+export function deriveUniversalTonPair({ mnemonic, passphrase = '' }: TonDerivationPayload) {
+  const seed = mnemonicToSeedSync(normalizeMnemonic(mnemonic), passphrase);
+  try {
+    const child = deriveSlip10Ed25519Seed(seed, TON_DEFAULT_DERIVATION_PATH, createTonPathError);
+    try {
+      return keyPairFromSeed(Buffer.from(child.buffer, child.byteOffset, child.byteLength));
+    } finally {
+      child.fill(0);
+    }
+  } finally {
+    seed.fill(0);
+  }
+}
+
 export function deriveTonAccount({
   mnemonic,
   passphrase = '',

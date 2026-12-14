@@ -43,6 +43,7 @@ export const actions: Actions = {
       bitcoinAddress: account?.bitcoinAddress,
       bitcoinTestnetAddress: account?.bitcoinTestnetAddress,
       solanaAddress: account?.solanaAddress,
+      tonAddress: account?.tonAddress,
       irohaAddress: account?.irohaAddress,
       irohaPublicKeyHex: account?.irohaPublicKeyHex,
       walletEcosystem: account?.walletEcosystem,

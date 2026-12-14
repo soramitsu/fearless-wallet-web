@@ -345,12 +345,22 @@ const UNIVERSAL_WALLET_NEXUS_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry =
   ],
 };
 
+const UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry = {
+  ...UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+  id: 'ton-testnet',
+  chainId: 'ton:testnet',
+  displayName: 'TON Testnet',
+  enabledByDefault: false,
+  endpoints: [{ id: 'ton-testnet-rpc', kind: 'rpc', url: 'https://testnet.tonapi.io', readOnly: false }],
+};
+
 const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
   schemaVersion: UNIVERSAL_WALLET_REGISTRY_SCHEMA_VERSION,
   chains: [
     UNIVERSAL_WALLET_BITCOIN_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_BITCOIN_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+    UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TAIRA_REGISTRY_ENTRY,

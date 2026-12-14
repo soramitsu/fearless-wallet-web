@@ -56,7 +56,7 @@ export const getters: Getters = {
     return accountsStore.selectedWallet.hasEthereum ? substrateAndEvmNetworks : substrateNetworks;
   },
 
-  // Universal wallets keep a Substrate primary account plus Bitcoin, Iroha and Solana accounts. Their
+  // Universal wallets keep a Substrate primary account plus Bitcoin, Iroha, Solana and TON accounts. Their
   // networks are selectable as well, including test networks that stay inactive until chosen.
   selectableNetworks(state): NetworkJson[] {
     const { selectedWallet } = useAccountsStore();
@@ -68,6 +68,7 @@ export const getters: Getters = {
       (selectedWallet.bitcoinAddress || selectedWallet.bitcoinTestnetAddress) && WalletEcosystem.Bitcoin,
       selectedWallet.irohaAddress && WalletEcosystem.Iroha,
       selectedWallet.solanaAddress && WalletEcosystem.Solana,
+      selectedWallet.tonAddress && WalletEcosystem.Ton,
     ].filter((ecosystem): ecosystem is WalletEcosystem => Boolean(ecosystem));
 
     return [
@@ -83,15 +84,18 @@ export const getters: Getters = {
     const selectedNetwork = accountsStore.selectedNetwork.toLowerCase();
 
     const activeNetworks = allNetworks.filter(({ active }) => active);
-    const walletNetworks = activeNetworks.filter(({ ecosystem }) => {
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Ton) return isSameString(ecosystem, WalletEcosystem.Ton);
+    const walletNetworks = activeNetworks.filter(({ ecosystem, chainId }) => {
+      if (isSameString(ecosystem, WalletEcosystem.Ton)) {
+        if (chainId === 'ton:testnet' && (selectedNetwork === ALL_NETWORKS || selectedNetwork === POPULAR_NETWORKS)) return false;
+        return selectedWallet.walletEcosystem === WalletEcosystem.Ton || Boolean(selectedWallet.tonAddress);
+      }
+      if (selectedWallet.walletEcosystem === WalletEcosystem.Ton) return false;
       if (selectedWallet.walletEcosystem === WalletEcosystem.Solana)
         return isSameString(ecosystem, WalletEcosystem.Solana);
       if (selectedWallet.walletEcosystem === WalletEcosystem.Bitcoin)
         return isSameString(ecosystem, WalletEcosystem.Bitcoin);
       if (selectedWallet.walletEcosystem === WalletEcosystem.Iroha) return isSameString(ecosystem, WalletEcosystem.Iroha);
 
-      if (isSameString(ecosystem, WalletEcosystem.Ton)) return false;
       if (isSameString(ecosystem, WalletEcosystem.Solana)) return false;
       if (isSameString(ecosystem, WalletEcosystem.Bitcoin)) return false;
       if (isSameString(ecosystem, WalletEcosystem.Iroha)) return false;

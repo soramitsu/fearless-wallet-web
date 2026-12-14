@@ -6,7 +6,7 @@ function setup(precision = 6, jetton = true, { recipientStatus = 'nonexist', to 
   const owner = new Address(0, Buffer.alloc(32, 1));
   const recipient = new Address(0, Buffer.alloc(32, 2));
   const jettonWallet = new Address(0, Buffer.alloc(32, 3));
-  const createTransfer = vi.fn((_params: { messages: MessageRelaxed[] }) => beginCell().endCell());
+  const createTransfer = vi.fn((_params: { messages: MessageRelaxed[]; secretKey: Buffer }) => beginCell().endCell());
   const broadcast = vi.fn().mockResolvedValue(undefined);
   const decodeMnemonicVerified = vi.fn().mockResolvedValue('fixture mnemonic');
   const getAccountStatus = vi.fn(async () => {
@@ -35,7 +35,7 @@ function setup(precision = 6, jetton = true, { recipientStatus = 'nonexist', to 
     balance: { ...(jetton ? { walletAddress: jettonWallet } : {}), precision } as never,
   }, state as never);
 
-  return { broadcast, createTransfer, decodeMnemonicVerified, getAccountStatus, jettonWallet, recipient, send };
+  return { broadcast, createTransfer, decodeMnemonicVerified, getAccountStatus, jettonWallet, recipient, send, state };
 }
 
 describe('TON transfer amounts', () => {
@@ -133,5 +133,52 @@ describe('TON transfer bounce', () => {
     expect((await nativeSend(recipient.toString({ bounceable: true }), new Error('TI is down'))).bounce).toBe(true);
     expect(warn).toHaveBeenCalledOnce();
     warn.mockRestore();
+  });
+});
+
+describe('TON network checks', () => {
+  it('rejects a test-only destination on mainnet before unlocking or signing', async () => {
+    const to = new Address(0, Buffer.alloc(32, 2)).toString({ testOnly: true });
+    const { broadcast, createTransfer, decodeMnemonicVerified, send } = setup(9, false, { to });
+    await expect(send('1')).rejects.toThrow('Invalid TON recipient');
+    expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(createTransfer).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+});
+
+describe('universal TON payments', () => {
+  it.each(['ton mainnet', 'ton testnet'])('binds %s to the derived V4R2 sender and checks it again before signing', async (networkKey) => {
+    const { deriveTonAccount } = await import('@/util/tonKeyring');
+    const mnemonic = 'abandon '.repeat(11) + 'about';
+    const passphrase = 'test-fixture';
+    const ton = deriveTonAccount({ mnemonic, passphrase });
+    const meta = { tonAddress: ton.address, tonPublicKeyHex: ton.publicKeyHex };
+    const from = 'primary-account';
+    const { state, recipient, createTransfer, broadcast, decodeMnemonicVerified } = setup(9, false);
+    Object.assign(state.getTonApiMap, { [networkKey]: state.getTonApiMap.ton });
+    const exportMnemonic = vi.fn(() => ({ seed: mnemonic }));
+    Object.assign(state.keyringService, {
+      getAllMainAccounts: () => [{ address: from, meta }],
+      exportMnemonic,
+      universalWalletPassphraseCandidates: () => [passphrase],
+    });
+    Object.assign(state.keyringService.tonKeyring, {
+      createContractV4: () => ({ address: Address.parse(ton.address), createTransfer }),
+    });
+    const to = recipient.toString({ testOnly: networkKey === 'ton testnet', bounceable: false });
+    const request = { networkKey, from, to, amount: '0.5', assetId: 'TON', balance: { precision: 9 } as never };
+    const send = (tonSender = ton.address) => makeTonTransfer({ ...request, tonSender }, state as never);
+    await expect(send(to)).rejects.toThrow('ton_transfer_review_required');
+    await expect(makeTonTransfer(request, state as never)).rejects.toThrow('ton_transfer_review_required');
+    expect(exportMnemonic).not.toHaveBeenCalled();
+    await send();
+    expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect(createTransfer.mock.calls[0][0].secretKey.every(b => b === 0)).toBe(true);
+    meta.tonAddress = recipient.toString();
+    await expect(send()).rejects.toThrow('ton_transfer_review_required');
+    expect(broadcast).toHaveBeenCalledOnce();
+    expect(exportMnemonic).toHaveBeenCalledOnce();
   });
 });

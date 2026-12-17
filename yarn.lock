@@ -298,22 +298,22 @@ __metadata:
 
 "@emurgo/cardano-message-signing-browser@file:./vendor/cardano-message-signing-browser::locator=fearless-wallet%40workspace%3A.":
   version: 1.1.0
-  resolution: "@emurgo/cardano-message-signing-browser@file:./vendor/cardano-message-signing-browser#./vendor/cardano-message-signing-browser::hash=aad701&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/a43ddcd858c26450ab6793568b67dc2597d3c252973c538abc88d220d166b7fd2594790bf3a0bfadc3be811295e6b6eb09a28049be1264f9d532871ac82fc090
+  resolution: "@emurgo/cardano-message-signing-browser@file:./vendor/cardano-message-signing-browser#./vendor/cardano-message-signing-browser::hash=b9d8ac&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/4cad1aaf12a31263ee01cc8d3ca61bbff73ed1d9ea08847530669df8e1b18996348dcd5fb2da53c39e3c6e64b3b80e39bb53bcb4eb817b7c0f6105fba4b275db
   languageName: node
   linkType: hard
 
 "@emurgo/cardano-serialization-lib-browser@file:./vendor/cardano-serialization-lib-browser::locator=fearless-wallet%40workspace%3A.":
   version: 15.0.3
-  resolution: "@emurgo/cardano-serialization-lib-browser@file:./vendor/cardano-serialization-lib-browser#./vendor/cardano-serialization-lib-browser::hash=ee58bb&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/df5017e634281cbdc9f3a5c31000513c0c62730a33355864155be1f09cbadadbe2a920aa6418ed2c6797c1de6810a7e099c48c3b2ff81b6e7fb0e7f3a81afd3f
+  resolution: "@emurgo/cardano-serialization-lib-browser@file:./vendor/cardano-serialization-lib-browser#./vendor/cardano-serialization-lib-browser::hash=42162c&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/ef7ed598bb96de1dc4a2de8c865f313426d7c80a5b0f3c08ce4a63fc4e2fb2b4f108fe7357d613a670692d24f853e543c224e214c9b0fdf7c625f121722fe51f
   languageName: node
   linkType: hard
 
 "@emurgo/cardano-serialization-lib-nodejs@file:./vendor/cardano-serialization-lib-nodejs::locator=fearless-wallet%40workspace%3A.":
   version: 13.2.1
-  resolution: "@emurgo/cardano-serialization-lib-nodejs@file:./vendor/cardano-serialization-lib-nodejs#./vendor/cardano-serialization-lib-nodejs::hash=89850a&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/5e697d5dbd0e1d726ae90bbe66f7ea633a4e90abcb2412c62059bc0b788ce9acf4081535c6ca00fcd2db2e9537326808537bc38704a575aba5ae516512169303
+  resolution: "@emurgo/cardano-serialization-lib-nodejs@file:./vendor/cardano-serialization-lib-nodejs#./vendor/cardano-serialization-lib-nodejs::hash=9b1cab&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/9483e955ca09e1164c01a4b572ad5e158d49937d3c4d945608ff1b677670b4a257d869f072fce35277937b8ab445621a0a2a5ce06908ae6e3b67846633718936
   languageName: node
   linkType: hard
 
@@ -4339,8 +4339,8 @@ __metadata:
 
 "bip322-js@file:./vendor/bip322-js::locator=fearless-wallet%40workspace%3A.":
   version: 2.0.0
-  resolution: "bip322-js@file:./vendor/bip322-js#./vendor/bip322-js::hash=7a8a62&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/08e9d7b5e797d8809d283c4416c7e97c1d02f62dd7daf93ffb63ceead02959b726922ef6ed650055fae29e35c2270140005f5356403b03d63e164f7bac54a4fb
+  resolution: "bip322-js@file:./vendor/bip322-js#./vendor/bip322-js::hash=83b526&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/e500436383c483a57a2fe6dfa1f56b40fd986994689cf8cfbc64620d984aa134f3e62ac7eeb5e4ab1b85343d4ac4ce50ec06a78104d3ea81e12e3df701a2a141
   languageName: node
   linkType: hard
 
@@ -4376,8 +4376,8 @@ __metadata:
 
 "bitcoinjs-message@file:./vendor/bitcoinjs-message::locator=fearless-wallet%40workspace%3A.":
   version: 2.2.0
-  resolution: "bitcoinjs-message@file:./vendor/bitcoinjs-message#./vendor/bitcoinjs-message::hash=2ef012&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/9dc2f6bd6122e6dd3cee6feb24de3f7c8b871782ac72b1856d649d4bda5681f24f29151f7620f2b520af1e21b5875e873ad614d1d2673ed73c65fd0064a63b97
+  resolution: "bitcoinjs-message@file:./vendor/bitcoinjs-message#./vendor/bitcoinjs-message::hash=c2fd29&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/a8834ca4d5cdf604454ba81c4f2a2143b11030a48241c54ff2f763f3ed263eab7ce445793b7bd6bf4ccbaa7b7994a1017c8e882f23c623ecf8201d6d1f4c42f3
   languageName: node
   linkType: hard
 
@@ -4436,10 +4436,10 @@ __metadata:
 
 "braces@file:./vendor/braces::locator=fearless-wallet%40workspace%3A.":
   version: 3.0.3
-  resolution: "braces@file:./vendor/braces#./vendor/braces::hash=951c26&locator=fearless-wallet%40workspace%3A."
+  resolution: "braces@file:./vendor/braces#./vendor/braces::hash=b7c3b0&locator=fearless-wallet%40workspace%3A."
   dependencies:
     fill-range: "npm:^7.1.1"
-  checksum: 10/3105511184e05804aea9cfe84b3b7f955a5a202dc1b77a9dcecb53b8fb8aff176f968ccb1742996734cefe381ddba11c7594ff845eb00aa3e5a9775965ddc55c
+  checksum: 10/829c18da581a44fd169593bdbdae06a65b56419996a5c90954ae03f39a9f1f394fa51306cae63266d0b4ec34ae31092a86c79e2d242df69c33069bb333fcdba6
   languageName: node
   linkType: hard
 
@@ -4508,8 +4508,8 @@ __metadata:
 
 "browserify-sign@file:./vendor/browserify-sign::locator=fearless-wallet%40workspace%3A.":
   version: 4.2.6
-  resolution: "browserify-sign@file:./vendor/browserify-sign#./vendor/browserify-sign::hash=745908&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/106c1ca22f10e254bb73ea019cba2adc6e33a624c1c0654ce5460a374b7e83ed2323e0094560bbed08bc47e2dd243277f2c8bf386c0ca29d8c7189dcfdb1f599
+  resolution: "browserify-sign@file:./vendor/browserify-sign#./vendor/browserify-sign::hash=a3a566&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/07fee35bcd60e514ab862c01ff8d79db5c2edfc761ce3b67a2f985ffe23928b24235854bc397b1902e9f82e7528d5aa9118c47fabbea0566c55b59c7f7611349
   languageName: node
   linkType: hard
 
@@ -5089,8 +5089,8 @@ __metadata:
 
 "create-ecdh@file:./vendor/create-ecdh::locator=fearless-wallet%40workspace%3A.":
   version: 4.0.4
-  resolution: "create-ecdh@file:./vendor/create-ecdh#./vendor/create-ecdh::hash=7c91f2&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/cfb1b2a7458e39e8b011c289e6d2d61fe4c6a95ec9c74c790ca591b5841c2f1b5dd97ae6458d02a1598cc533443252db6b5d04e8e74807046bafeefdb8b74081
+  resolution: "create-ecdh@file:./vendor/create-ecdh#./vendor/create-ecdh::hash=298834&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/5a734ee802870484783aa04692e39174dd71e8695ce1439d1ef84be4158bfdf3e48e03b174f64f9b3849a09f0301df4a7467e3005530a6c92e12d322e554f284
   languageName: node
   linkType: hard
 
@@ -5313,8 +5313,8 @@ __metadata:
 
 "deepmerge@file:./vendor/deepmerge::locator=fearless-wallet%40workspace%3A.":
   version: 4.3.1
-  resolution: "deepmerge@file:./vendor/deepmerge#./vendor/deepmerge::hash=6aff50&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/0d583da0c5cf1b054ff8672e210de0913edc12edafb2a762149187788b682a46edfde8f7a5b9386ed84f7cfc9d2ccfa99da47cb72d0740131c1fae801e501d8f
+  resolution: "deepmerge@file:./vendor/deepmerge#./vendor/deepmerge::hash=53e95a&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/60938afa868e83d8adbd3ac34923a8bbde62fd2509682326caba31e8e4184aead40fca871291ff8538571ae890adce3b9e537e4313d413e37ae564d6b94f0694
   languageName: node
   linkType: hard
 
@@ -8226,10 +8226,10 @@ __metadata:
 
 "minimatch@file:./vendor/minimatch::locator=fearless-wallet%40workspace%3A.":
   version: 11.0.10
-  resolution: "minimatch@file:./vendor/minimatch#./vendor/minimatch::hash=127bf3&locator=fearless-wallet%40workspace%3A."
+  resolution: "minimatch@file:./vendor/minimatch#./vendor/minimatch::hash=8e71f7&locator=fearless-wallet%40workspace%3A."
   dependencies:
     minimatch-upstream: "npm:minimatch@11.0.10"
-  checksum: 10/b95328eb37781b0fe7190a43af4b18a91f33409f9633c4edb75b74eb1ce310ef286da8540f61a3ff7c454b9de23b7d19864f93e717f6a4288b478c2a16f989c6
+  checksum: 10/aeab6a7298666f2aad618a5dbb55bb6ddaa33451336e0506acb6ebb5e4b202cf74c20b0614ed29f2ae4d7f311455aa20928b426dece05d84211c9d69a1a8a64e
   languageName: node
   linkType: hard
 
@@ -8402,8 +8402,8 @@ __metadata:
 
 "node-forge@file:./vendor/node-forge::locator=fearless-wallet%40workspace%3A.":
   version: 1.4.0
-  resolution: "node-forge@file:./vendor/node-forge#./vendor/node-forge::hash=25a7d3&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/9687dcc8d23bc57e6ce9c1f54e5a848f9bc6c2c24e62a9f7b0b6fec3212107d15f18aa346a61cd675708f596e3a6bf42149877b33894d99211f0a977b4e96b0f
+  resolution: "node-forge@file:./vendor/node-forge#./vendor/node-forge::hash=bef141&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/75f0bd7fecb58df3341e3c74e1fa88b01ba25941cc57b9725b4861aa4222a359d5b48dcad40438f81155fbb729f16f05cf1b0781144ea264a1374e49d2356b3c
   languageName: node
   linkType: hard
 
@@ -8815,15 +8815,15 @@ __metadata:
 
 "picomatch@file:./vendor/picomatch-2::locator=fearless-wallet%40workspace%3A.":
   version: 2.3.2
-  resolution: "picomatch@file:./vendor/picomatch-2#./vendor/picomatch-2::hash=477350&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/39af41413ced0d9ff11bd77499d375336477e1cbfd0d852ea8ab970ffbf8d64bc43e181797fc8ba9eda473e0d274b51a898034b2c7e51fa5303bbac18ef080b7
+  resolution: "picomatch@file:./vendor/picomatch-2#./vendor/picomatch-2::hash=29eba7&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/057937c6cfb76e12e20ff74f8a6aba9762d78911eb3177a4244c112f68b0bb0a793891d6b337dd0c5452a60b8a9676ece26d54f7f5cae5dc60661c2a550a6f11
   languageName: node
   linkType: hard
 
 "picomatch@file:./vendor/picomatch-4::locator=fearless-wallet%40workspace%3A.":
   version: 4.0.7
-  resolution: "picomatch@file:./vendor/picomatch-4#./vendor/picomatch-4::hash=005c65&locator=fearless-wallet%40workspace%3A."
-  checksum: 10/9285ea94f5a8f47bc367f0aa3207741aebde2aebfd55bdd894c3a100bc19f2759b9bc3b8bf338af668e49d81568ab57c329bd5983c82b226e25eaa29fbc6dc65
+  resolution: "picomatch@file:./vendor/picomatch-4#./vendor/picomatch-4::hash=487234&locator=fearless-wallet%40workspace%3A."
+  checksum: 10/737d37f1a4fdd0601a504eccaced4c8d063256ed9e2c6a633a3821127ff4515f1a30fe569f21fa22166fe71a933c488679f6f8e0cd33fcf906b1d6c475ff1222
   languageName: node
   linkType: hard
 

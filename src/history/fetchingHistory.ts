@@ -86,13 +86,13 @@ export async function fetchSubqueryHistory(
   // cannot establish that the account has no older activity, so always try the original query too.
   if (cursor !== null || !RECENT_SUBQUERY.test(url)) return read();
   const recent = await read(Math.floor(Date.now() / 1000) - 86400).catch(() => undefined);
-  if (recent?.nodes.length === pageSize) return recent;
+  if (recent?.rawCount === pageSize) return recent;
   const full = await read().catch(() => undefined);
   if (full && full.nodes.length >= (recent?.nodes.length ?? 0)) return full;
   return recent?.nodes.length ? { ...recent, partial: true } : undefined;
 }
 
-function decodeSubqueryPage(data: Record<string, unknown>, address: string): SubqueryHistory | undefined {
+function decodeSubqueryPage(data: Record<string, unknown>, address: string): (SubqueryHistory & { rawCount: number }) | undefined {
   // Standard GraphQL wraps the connection in data. Older gateways returned the connection directly.
   const page = isRecord(data?.data) ? data.data.historyElements : data?.historyElements;
   if ((Array.isArray(data?.errors) && data.errors.length) || !isRecord(page) ||
@@ -102,6 +102,8 @@ function decodeSubqueryPage(data: Record<string, unknown>, address: string): Sub
   for (const row of page.nodes) {
     if (row?.address !== address || typeof row.id !== 'string' || !/^\d+$/.test(row.timestamp)) return undefined;
     const { transfer, reward, extrinsic } = row;
+    // The index can also contain events outside the wallet's three history types.
+    if (transfer === null && reward === null && extrinsic === null) continue;
     if (!transfer && !reward && !extrinsic) return undefined;
     if (transfer && (typeof transfer.from !== 'string' || typeof transfer.to !== 'string' ||
         typeof transfer.amount !== 'string' || !/^\d+$/.test(transfer.amount))) return undefined;
@@ -117,7 +119,8 @@ function decodeSubqueryPage(data: Record<string, unknown>, address: string): Sub
       method: extrinsic?.call,
     });
   }
-  return { nodes, pageInfo: page.pageInfo as SubqueryHistory['pageInfo'], timestamp: Date.now() };
+  if (page.nodes.length && !nodes.length) return undefined;
+  return { nodes, rawCount: page.nodes.length, pageInfo: page.pageInfo as SubqueryHistory['pageInfo'], timestamp: Date.now() };
 }
 
 async function fetchGiantsquidHistory(url: string, address: string): Promise<GiantsquidHistoryItem[]> {

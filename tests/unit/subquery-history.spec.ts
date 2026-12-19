@@ -55,6 +55,21 @@ describe('SubQuery activity', () => {
     expect(post.mock.calls[1][1]).toMatchObject({ query: expect.not.stringContaining('greaterThan') });
   });
 
+  it('keeps valid events on a full first page that also contains unsupported events', async () => {
+    const other = { ...base, id: 'unsupported', extrinsic: null, transfer: null, reward: null };
+    const nodes = [{ ...base, transfer }, other, { ...base, id: 'reward', reward }];
+    const post = vi.spyOn(axios, 'post').mockResolvedValue({ data: { data: { historyElements: { nodes, pageInfo } } } });
+    const page = await fetchSubqueryHistory(nova, address, 3);
+    expect(page?.nodes.map((row) => row.id)).toEqual(['event', 'reward']);
+    expect(post).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not replace cached activity with an unsupported-only page', async () => {
+    const nodes = [{ ...base, extrinsic: null, transfer: null, reward: null }];
+    vi.spyOn(axios, 'post').mockResolvedValue({ data: { data: { historyElements: { nodes, pageInfo } } } });
+    expect(await fetchSubqueryHistory(nova, address, 1)).toBeUndefined();
+  });
+
   it('loads earlier history after both short and empty recent pages', async () => {
     const post = vi.spyOn(axios, 'post');
     for (const recent of [result('recent'), result()]) {

@@ -6,7 +6,7 @@
       <div class="first-row">
         <div data-testid="hash">{{ addressHistory }}</div>
 
-        <div :class="valueClasses" data-testid="valueHistory">{{ value }} {{ assetToUpperCase }}</div>
+        <div v-if="type !== 'extrinsic'" :class="valueClasses" data-testid="valueHistory">{{ value }} {{ assetToUpperCase }}</div>
       </div>
 
       <div class="second-row">
@@ -74,7 +74,7 @@ export default defineComponent({ name: 'HistoryItem' ,
     },
     valueClasses() {
       return {
-            reject: !this.success,
+            reject: this.success === false,
           };
     },
     date() {
@@ -121,13 +121,14 @@ export default defineComponent({ name: 'HistoryItem' ,
             return cut(value);
           }
 
-          // reward
-          return cut(reward!.validator);
+          if (this.type === TransactionType.extrinsic) return cut(this.historyElement.extrinsicHash);
+          return cut(reward?.validator);
     },
     typeFormatted() {
       return getTypeFormatted(this.historyElement, this.address, this.network);
     },
     typeHistory() {
+      if (this.type === TransactionType.extrinsic) return this.$t('assets.extrinsic');
       if (this.typeFormatted === TransferType.Incoming || this.typeFormatted === TransferType.Outgoing)
             return this.$t(`history.${this.typeFormatted}`);
 

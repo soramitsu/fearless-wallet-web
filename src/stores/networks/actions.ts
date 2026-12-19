@@ -15,6 +15,7 @@ import { WalletEcosystem, type AssetId, type SoraHistoryElement, type TonEventTo
 import { isNativeEVMNetwork } from '@/extension/background/extension-base/src/background/handlers/utils';
 import BaseApi from '@/util/BaseApi';
 import { fetchHistory } from '@/history/fetchingHistory';
+import { fetchNativeTransfers, nativeTransferSource } from '@/history/nativeTransfers';
 import { getUtilityAsset } from '@/helpers/currencies';
 import { fetchBalance, toggleFavoriteNetwork, getHistory } from '@/extension/messaging';
 import { isSameString, isSora, isTonNetwork } from '@/helpers';
@@ -74,11 +75,17 @@ export const actions: Actions = {
 
   setHistory({ history, networkName, walletAddress, assetId, serviceType }) {
     const saveHistory = (assetId: AssetId, history: History) => {
-      const { nodes, pageInfo } = getFormattedHistory(history, serviceType);
+      const { nodes, pageInfo, partial } = getFormattedHistory(history, serviceType);
       const { startCursor: startCursorProp, endCursor: endCursorProp } = pageInfo;
       const oldHistory = this.history[assetId]?.[walletAddress]?.[networkName];
       const oldPageInfo = oldHistory?.pageInfo;
       const oldStartCursor = oldPageInfo?.startCursor;
+      // If only the recent query succeeded, keep older cached rows for this exact wallet and chain.
+      let visibleNodes = nodes;
+      if (serviceType === 'subquery' && partial && oldHistory?.nodes) {
+        const seen = new Set(nodes.map((row) => row.id));
+        visibleNodes = nodes.concat(oldHistory.nodes.filter((row) => !seen.has(row.id))).slice(0, 100);
+      }
 
       const historyForAssetId = {
         ...(this.history[assetId] ?? {}),
@@ -86,7 +93,7 @@ export const actions: Actions = {
           ...(this.history[assetId]?.[walletAddress] ?? {}),
           [networkName]: {
             timestamp: Date.now(),
-            nodes,
+            nodes: visibleNodes,
             pageInfo: {
               startCursor: oldStartCursor ?? startCursorProp,
               endCursor: endCursorProp,
@@ -170,7 +177,8 @@ export const actions: Actions = {
     const isIrohaNetwork = isSameString(network.ecosystem, WalletEcosystem.Iroha);
     const isUniversalIndexerNetwork = isSolanaNetwork || isBitcoinNetwork || isIrohaNetwork;
 
-    if (!externalApi?.history && !isUniversalIndexerNetwork) return;
+    const nativeSource = nativeTransferSource(network);
+    if (!externalApi?.history && !isUniversalIndexerNetwork && !nativeSource) return;
 
     const formattedAddress = isSolanaNetwork
       ? (address ?? wallet.solanaAddress)
@@ -181,16 +189,6 @@ export const actions: Actions = {
           : BaseApi.formatAddress(wallet, networkName);
 
     if (!formattedAddress) return;
-
-    const { type, url: historyUrl } = externalApi?.history ?? {
-      type: isBitcoinNetwork ? ('bitcoin' as const) : isIrohaNetwork ? ('iroha' as const) : ('solana' as const),
-      url: isBitcoinNetwork
-        ? getBitcoinHistoryUrl(network.name, network.chainId)
-        : isIrohaNetwork
-          ? getIrohaHistoryUrl(network.chainId)
-          : UNIVERSAL_WALLET_INDEXERS.solana,
-    };
-    const url = isSora(networkName) ? externalApi.staking!.url : historyUrl; // TODO remove
 
     const isNativeEvm = isNativeEVMNetwork(networkName);
     const balances = (accountsStore.balances ?? []) as unknown as TokenGroup[];
@@ -234,6 +232,25 @@ export const actions: Actions = {
     );
     const isUtility = utilityIds.has(assetId) && Boolean(searchedAsset.isUtility || searchedAsset.isNative);
 
+    if (nativeSource) {
+      if (!isUtility || asset.symbol?.toUpperCase() !== nativeSource.token ||
+        searchedAsset.precision !== nativeSource.precision) return;
+      const walletAddress = BaseApi.formatAddress(wallet);
+      const history = await fetchNativeTransfers(nativeSource, formattedAddress);
+      this.setHistory({ networkName: networkName.toLowerCase(), walletAddress, assetId, history, serviceType: 'subquery' });
+      return;
+    }
+
+    const { type, url: historyUrl } = externalApi?.history ?? {
+      type: isBitcoinNetwork ? ('bitcoin' as const) : isIrohaNetwork ? ('iroha' as const) : ('solana' as const),
+      url: isBitcoinNetwork
+        ? getBitcoinHistoryUrl(network.name, network.chainId)
+        : isIrohaNetwork
+          ? getIrohaHistoryUrl(network.chainId)
+          : UNIVERSAL_WALLET_INDEXERS.solana,
+    };
+    const url = isSora(networkName) ? externalApi.staking!.url : historyUrl; // TODO remove
+
     // сейчас эндпоинт истории парсит только историю утилити токена
     // TODO: когда появится история других токенов отрефаткорить данную логику
     if (!isSora(networkName))
@@ -250,6 +267,8 @@ export const actions: Actions = {
             .filter((item): item is string => typeof item === 'string' && item.length > 0)
         : undefined;
 
+    // Bind the cache key now, before a slow indexer or fallback overlaps a wallet switch.
+    const walletAddress = BaseApi.formatAddress(wallet);
     const history = await fetchHistory(
       url,
       formattedAddress,
@@ -264,7 +283,7 @@ export const actions: Actions = {
     if (history) {
       this.setHistory({
         networkName: networkName.toLowerCase(),
-        walletAddress: BaseApi.formatAddress(wallet),
+        walletAddress,
         history: history as History,
         assetId,
         serviceType: type,

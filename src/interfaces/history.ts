@@ -5,6 +5,7 @@ type Reward = {
   era: number;
   stash: string;
   validator: string;
+  isReward?: boolean;
 };
 
 type Transfer = {
@@ -18,7 +19,8 @@ type HistoryElement = {
   id: string;
   address: string;
   timestamp: string;
-  success: boolean;
+  success?: boolean;
+  extrinsic?: { hash: string; module: string; call: string; success: boolean };
   name?: string;
   module?: string;
   method?: string;
@@ -126,6 +128,7 @@ type X1HistoryElement = {
 };
 
 interface SubqueryHistory {
+  partial?: boolean;
   timestamp: number;
   nodes: HistoryElement[];
   pageInfo: {
@@ -145,6 +148,7 @@ type GetHistory = (assetName: AssetName, networkName: NetworkName, address?: str
 enum TransactionType {
   transfer = 'transfer',
   reward = 'reward',
+  extrinsic = 'extrinsic',
   sora = 'sora',
   ton = 'ton',
 }

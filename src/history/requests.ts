@@ -8,7 +8,7 @@ function historyPageSize(value: number): number {
   return value;
 }
 
-export const computedSubqueryRequest = (cursor: string | null, pageSize: number, address: string): string =>
+export const computedSubqueryRequest = (cursor: string | null, pageSize: number, address: string, afterTime?: number): string =>
   `{
     historyElements(
       after: ${cursor === null ? 'null' : graphqlString(cursor)},
@@ -17,7 +17,7 @@ export const computedSubqueryRequest = (cursor: string | null, pageSize: number,
       filter: {
         address: {
           equalTo: ${graphqlString(address)}
-        }
+        }${cursor === null && afterTime !== undefined ? `\n        timestamp: { greaterThan: ${graphqlString(String(afterTime))} }` : ''}
       }
     ) {
       pageInfo {

@@ -27,7 +27,11 @@ const WALLET = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk';
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const SPL_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const SIGNATURE = '5NfHnqDyzT9qyfxZDq2sSskAMGuFZ3VRqW4EQxghKqrKYdKq6cZNW1J34w7qE6nGx1eDQe5s2eKxB2ZtE1xU9qgN';
-const [MAINNET_BETA, PUBLICNODE, VIBE_STATION, DRPC] = UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet;
+const [PUBLICNODE, VIBE_STATION] = UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet;
+// Restored or custom node lists can still include these two retired defaults.
+const MAINNET_BETA = 'https://api.mainnet-beta.solana.com';
+const DRPC = 'https://solana.drpc.org';
+const historicalNodes = [MAINNET_BETA, PUBLICNODE, VIBE_STATION, DRPC];
 const noWait = { sleep: async () => undefined };
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -91,7 +95,7 @@ function endpoints(answers: Record<string, Answer>, { clusterBound = false } = {
 
     return answers[url](body);
   });
-  const options = { fetchFn, network: 'mainnet' as const, failover: noWait };
+  const options = { fetchFn, network: 'mainnet' as const, failover: noWait, rpcUrls: historicalNodes };
 
   return { client: clusterBound ? createClusterBoundSolanaRpcClient(options) : new SolanaRpcClient(options), posts };
 }

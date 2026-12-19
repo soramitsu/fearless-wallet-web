@@ -1,5 +1,5 @@
 import { BasicTxErrorCode } from '@extension-base/background/types/types';
-import { ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, SEND_ERROR_LOCALE_KEYS } from '@/helpers/transferErrors';
+import { ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, SEND_ERROR_LOCALE_KEYS, TRANSFER_CONFIRMATION_LOST } from '@/helpers/transferErrors';
 
 type TransactionFailurePresentation = {
   key: string;
@@ -29,6 +29,11 @@ const KNOWN_MESSAGE_KEYS = new Map<string, string>([
   ['transfer_fee_approval_required', 'assets.transferFeeApprovalRequired'],
   ['transfer_fee_unavailable', 'assets.transferFeeApprovalRequired'],
   ['sora_broadcast_ambiguous', 'assets.transactionStatusUnknownDetails'],
+  ['sora_swap_dispatch_failed', 'swapProgress.dispatchFailed'],
+  ['sora_swap_storage_unavailable', 'swapProgress.storageUnavailable'],
+  ['sora_swap_recovery_unavailable', 'swapProgress.recoveryUnavailable'],
+  ['sora_swap_in_progress', 'swapProgress.alreadyInProgress'],
+  [TRANSFER_CONFIRMATION_LOST, 'assets.transactionStatusUnknownDetails'],
   ...Object.entries(ACCOUNT_ACCESS_ERROR_LOCALE_KEYS),
   ['bitcoin_transfer_disabled', 'assets.bitcoinTransfersDisabled'],
   ['iroha_transfer_disabled', 'assets.irohaTransfersDisabled'],
@@ -56,6 +61,7 @@ const SOLANA_SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/u;
 // The network may already have these transfers: they can still go through, so the
 // result is neither a success nor a failure.
 const UNCONFIRMED_MESSAGES: ReadonlySet<string> = new Set([
+  TRANSFER_CONFIRMATION_LOST,
   'bitcoin_broadcast_ambiguous',
   'evm_broadcast_ambiguous',
   'solana_broadcast_ambiguous',
@@ -214,9 +220,14 @@ function getSettledTransactionHash(value: unknown): string | null {
 }
 
 function getTransactionFailurePresentation(value: unknown, assetSymbol?: unknown): TransactionFailurePresentation {
-  if (getUnknownTransactionHash(value) !== null) return { key: 'assets.transactionStatusUnknownDetails' };
-
   const response = asResponse(value);
+  if (response && getUnknownTransactionHash(value) !== null) {
+    const previous = ownDataProperty(response, 'previousSwap');
+    if (previous.kind === 'value' && previous.value === 'pending') return { key: 'swapProgress.previousPending' };
+    if (previous.kind === 'value' && previous.value === 'review') return { key: 'swapProgress.reviewPrevious' };
+    return { key: 'assets.transactionStatusUnknownDetails' };
+  }
+
   const errors = errorsFrom(response);
   const passwordError = passwordErrorState(response);
 
@@ -256,7 +267,7 @@ function isAccountAccessFailure(value: unknown): boolean {
 
   return (
     getTransactionOutcome(value) === 'failed' &&
-    !!errors?.some(({ message }) => typeof message === 'string' && message in ACCOUNT_ACCESS_ERROR_LOCALE_KEYS)
+    !!errors?.some(({ message }) => typeof message === 'string' && Object.hasOwn(ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, message))
   );
 }
 

@@ -113,6 +113,114 @@ describe('Bitcoin send service', () => {
     expect(bitcoin.Transaction.fromHex(sent.txHex).outs.map(({ value }) => value)).toEqual([quote.amountSat]);
   });
 
+  it('rounds the fractional fee once for the transaction when computing and spending Max', async () => {
+    const params = {
+      client: mockClient({ utxos: [confirmedUtxo(881), confirmedUtxo(341, 1)] }),
+      feeRateSatPerVbyte: 5.01,
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    // The second input adds 892 - 552 = 340 sat in fees, bringing the output from 329 to 330 sat.
+    const summary = await quoteBitcoinSend(params);
+    expect(summary).toMatchObject({ maxSendableSat: 330, spendableSat: 1_222, uneconomicalSat: 0 });
+    const plan = { ...params, amountSat: summary.maxSendableSat };
+    const quote = await quoteBitcoinSend(plan);
+    expect(quote.feeSat).toBe(892);
+    await expect(quoteBitcoinSend({ ...plan, amountSat: 331 })).resolves.toMatchObject({ unavailableReason: 'insufficient_funds' });
+    const send = { ...plan, mnemonicOrSeed: mnemonic };
+    await expectBitcoinSendError(prepareBitcoinSend({ ...send, approvedMaxFeeSat: 891 }), 'transfer_fee_changed');
+    const prepared = await prepareBitcoinSend({ ...send, approvedMaxFeeSat: quote.feeSat });
+    expect(prepared).toMatchObject({ fee: 892, change: 0, inputTotal: 1_222 });
+    expect(bitcoin.Transaction.fromHex(prepared.txHex).outs.map(({ value }) => value)).toEqual([330]);
+  });
+
+  it('excludes inputs worth exactly their fee or less from Max', async () => {
+    const params = {
+      client: mockClient({ utxos: [confirmedUtxo(881), confirmedUtxo(340, 1), confirmedUtxo(339, 2)] }),
+      feeRateSatPerVbyte: 5,
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    const summary = await quoteBitcoinSend(params);
+    expect(summary).toMatchObject({ maxSendableSat: 331, spendableSat: 881, uneconomicalSat: 679 });
+    await expect(quoteBitcoinSend({ ...params, amountSat: summary.maxSendableSat })).resolves.toMatchObject({ feeSat: 550 });
+  });
+
+  it.each([
+    { coin: confirmedUtxo(20_000), rate: 1, limit: 1, total: 20_000, inputs: 1 },
+    { coin: unconfirmedUtxo(20_000), rate: 1, limit: 2, total: 120_000, inputs: 2 },
+    { coin: confirmedUtxo(400), rate: 10, limit: 2, total: 100_400, inputs: 2 },
+  ])('quotes a sendable Max when a retry must reuse $coin.value sat at $rate sat/vB', async ({ coin, rate, limit, total, inputs }) => {
+    const params = {
+      client: mockClient({ utxos: [confirmedUtxo(100_000, 1, secondTxid), coin] }),
+      feeRateSatPerVbyte: rate,
+      maxInputs: limit,
+      requiredOutpoints: [{ txid: coin.txid, vout: coin.vout }],
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    const quote = await quoteBitcoinSend(params);
+    const fee = estimateP2wpkhTransactionVSize(inputs, 1) * rate;
+    expect(quote.maxSendableSat).toBe(total - fee);
+    expect(quote.spendableSat).toBe(100_000 + coin.value);
+    expect(quote.awaitingConfirmationSat).toBe(0);
+    const plan = { ...params, amountSat: quote.maxSendableSat };
+    await expect(quoteBitcoinSend(plan)).resolves.toMatchObject({ feeSat: fee });
+    const prepared = await prepareBitcoinSend({ ...plan, approvedMaxFeeSat: fee, mnemonicOrSeed: mnemonic });
+    expect(prepared).toMatchObject({ change: 0, fee, inputTotal: total });
+    expect(prepared.selectedUtxos).toContainEqual(expect.objectContaining(params.requiredOutpoints[0]));
+  });
+
+  it('does not offer a positive Max when the mandatory coins are absent or exceed the input limit', async () => {
+    const params = {
+      client: mockClient({ utxos: [confirmedUtxo(80_000), confirmedUtxo(20_000, 1)] }),
+      maxInputs: 1,
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    await expect(quoteBitcoinSend({ ...params, requiredOutpoints: [{ txid, vout: 2 }] }))
+      .resolves.toMatchObject({ maxSendableSat: 0, unavailableReason: 'pending_outpoint_required' });
+    await expect(quoteBitcoinSend({ ...params, requiredOutpoints: [{ txid, vout: 0 }, { txid, vout: 1 }] }))
+      .resolves.toMatchObject({ maxSendableSat: 0, unavailableReason: 'too_many_inputs_required' });
+  });
+
+  it('counts shared retry inputs once even when two pending spends list 51 coins each', async () => {
+    const utxos = Array.from({ length: 51 }, (_, index) => confirmedUtxo(1_000, index));
+    const inputs = utxos.map(({ txid, vout }) => ({ txid, vout }));
+    const params = {
+      client: mockClient({ utxos }),
+      feeRateSatPerVbyte: 1,
+      requiredOutpoints: [...inputs, ...inputs],
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    const feeSat = estimateP2wpkhTransactionVSize(51, 1);
+    await expect(quoteBitcoinSend({ ...params, amountSat: 51_000 - feeSat }))
+      .resolves.toMatchObject({ maxSendableSat: 51_000 - feeSat, feeSat });
+  });
+
+  it.each([
+    { input: 50_440, fee: 440, change: 0 },
+    { input: 50_470, fee: 470, change: 0 },
+    { input: 50_471, fee: 141, change: 330 },
+  ])('matches the approved fee at the change threshold for $input sat', async ({ input, fee, change }) => {
+    const params = {
+      amountSat: 50_000,
+      client: mockClient({ utxos: [confirmedUtxo(input)] }),
+      feeRateSatPerVbyte: 1,
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    const quote = await quoteBitcoinSend(params);
+    expect(quote.unavailableReason).toBeUndefined();
+    expect(quote.feeSat).toBe(fee);
+    const send = { ...params, mnemonicOrSeed: mnemonic };
+    await expectBitcoinSendError(prepareBitcoinSend({ ...send, approvedMaxFeeSat: fee - 1 }), 'transfer_fee_changed');
+    const prepared = await prepareBitcoinSend({ ...send, approvedMaxFeeSat: fee });
+    expect(prepared).toMatchObject({ fee, change });
+    expect(bitcoin.Transaction.fromHex(prepared.txHex).outs.map(({ value }) => value)).toEqual(change ? [50_000, change] : [50_000]);
+  });
+
   it('rejects increased fees before deriving keys or broadcasting', async () => {
     const client = mockClient({ estimates: { 2: 20 } });
 

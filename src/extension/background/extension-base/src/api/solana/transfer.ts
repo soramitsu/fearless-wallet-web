@@ -1,8 +1,5 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
-import { ed25519 } from '@noble/curves/ed25519';
-import { sha256 } from '@noble/hashes/sha2';
-import { base58Decode, base58Encode } from '@polkadot/util-crypto';
 import {
   SolanaBroadcastError,
   createClusterBoundSolanaRpcClient,
@@ -13,7 +10,7 @@ import {
 } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { type BalanceItem } from '@extension-base/api/evm/types';
-import { type BasicTxResponse, type ResponseSolanaTransferQuote } from '@extension-base/background/types/types';
+import { type BasicTxResponse, type ResponseSolanaTransferQuote, type SolanaTokenPlan } from '@extension-base/background/types/types';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import {
   getDefaultSolanaPendingSendStore,
@@ -24,13 +21,32 @@ import {
   type SolanaPendingSendStore,
   type SolanaPendingSend,
 } from './pendingSends';
+import {
+  allocateTokenDebits,
+  assertTokenPlan,
+  parseTokenAccount,
+  readTokenSources,
+  SOLANA_TOKEN_ACCOUNT_BYTES,
+  supportedTokenAccountLayout,
+  TOKEN_2022_ASSOCIATED_BYTES,
+  type SolanaTokenTransferMetadata,
+  type TokenDebit,
+} from './tokenSources';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
-import { UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS } from '@/consts/solanaRpc';
+import {
+  ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
+  SPL_TOKEN_PROGRAM_ADDRESS,
+  TOKEN_2022_PROGRAM_ADDRESS,
+  concatBytes,
+  decodeSolanaPubkey,
+  deriveAssociatedTokenAddress,
+  isOnEd25519Curve,
+} from '@/util/solanaAddress';
 import { isSameString } from '@/helpers';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 import { deriveSolanaAccount } from '@/util/solanaKeyring';
-import { isUsableSolanaRpcUrl } from '@/util/solanaRpcUrl';
+import { getSolanaNetworkKind, getSolanaRpcUrls } from '@/util/solanaRpcUrl';
 import {
   getSolanaSerializedMessageBase64,
   signSolanaSerializedTransaction,
@@ -47,15 +63,9 @@ const SOLANA_TOKEN_TRANSFER_CHECKED_DATA_LENGTH = 10;
 const SOLANA_SET_COMPUTE_UNIT_LIMIT_INSTRUCTION = 2;
 const SOLANA_SET_COMPUTE_UNIT_PRICE_INSTRUCTION = 3;
 const SOLANA_SIGNATURE_BYTES = 64;
-const SOLANA_PUBKEY_BYTES = 32;
-const SOLANA_TOKEN_ACCOUNT_BYTES = 165;
 const SOLANA_BASE_FEE_LAMPORTS_PER_SIGNATURE = 5_000n;
 const SYSTEM_PROGRAM_ADDRESS = '11111111111111111111111111111111';
-const SPL_TOKEN_PROGRAM_ADDRESS = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
-const TOKEN_2022_PROGRAM_ADDRESS = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
-const ASSOCIATED_TOKEN_PROGRAM_ADDRESS = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 const COMPUTE_BUDGET_PROGRAM_ADDRESS = 'ComputeBudget111111111111111111111111111111';
-const PDA_MARKER = new TextEncoder().encode('ProgramDerivedAddress');
 const DEFAULT_SEND_MAX_RETRIES = 3;
 
 // Fixed compute budgets keep the quoted fee identical to the fee the send pays.
@@ -89,6 +99,7 @@ type SolanaTransferParams = {
   from: string;
   networkKey: NetworkName;
   solanaComputeUnitPriceMicroLamports?: number;
+  solanaTokenPlan?: SolanaTokenPlan;
   state: State;
   to: string;
 };
@@ -109,6 +120,7 @@ type SolanaTransferClient = Pick<
   | 'getFeeForMessage'
   | 'getLatestBlockhash'
   | 'getMinimumBalanceForRentExemption'
+  | 'getMultipleAccounts'
   | 'getRecentPrioritizationFees'
   | 'getSignatureStatuses'
   | 'resolveSignatures'
@@ -146,6 +158,7 @@ type PreparedSolanaTransfer = {
   signed: SignedSolanaTransaction;
   source: SolanaTransferSource;
   token?: SolanaTokenTransferMetadata;
+  tokenPlan?: SolanaTokenPlan;
   transferKind: SolanaTransferKind;
   unsignedTransaction: Uint8Array;
 };
@@ -164,7 +177,6 @@ type SolanaSystemTransferPayload = {
 };
 
 type SolanaSplTokenTransferPayload = {
-  amount: bigint;
   computeBudget?: SolanaComputeBudget;
   /** Defaults to creating the recipient's associated token account idempotently. */
   createDestinationAccount?: boolean;
@@ -174,18 +186,9 @@ type SolanaSplTokenTransferPayload = {
   from: string;
   mint: string;
   recentBlockhash: string;
-  sourceTokenAccount: string;
   toOwner: string;
   tokenProgramId: string;
-};
-
-type SolanaTokenTransferMetadata = {
-  decimals: number;
-  mint: string;
-  sourceAmount?: bigint;
-  sourceTokenAccount: string;
-  tokenProgramId: string;
-};
+} & ({ amount: bigint; sourceTokenAccount: string } | { debits: TokenDebit[] });
 
 type LegacyInstructionAccountMeta = {
   address: string;
@@ -262,6 +265,8 @@ async function quoteSolanaTransfer(
     maxSendable: baseUnitsToDecimalString(plan.maxSendableBaseUnits, plan.decimals),
     priorityFee: lamportsToSolString(plan.feeLamports - plan.baseFeeLamports),
     recipientIsTokenAccount: plan.destination.kind === 'token-account',
+    tokenPlan: plan.tokenPlan,
+    tokenSourceLimitReached: plan.tokenSourceLimitReached,
     unavailableReason: plan.unavailableReason,
   };
 }
@@ -325,12 +330,8 @@ async function makeSolanaTransfer(
     if (unknownOutcome.unverified.length || unverified.length) throw new Error('solana_previous_send_unverified');
 
     assertCurrent();
-    const prepared = await prepareSolanaTransfer(params, transferClient, assertCurrent);
+    const prepared = await prepareSolanaTransfer(params, transferClient, assertCurrent, approvedMaxFeeLamports);
     assertCurrent();
-    // The reviewed cost is a ceiling: a recipient token account that vanished since the quote adds its deposit.
-    if (prepared.feeLamports + prepared.accountCreationLamports > approvedMaxFeeLamports) {
-      throw new Error('transfer_fee_changed');
-    }
     const signature = prepared.signed.signatureBase58;
     const transactionBase64 = prepared.signed.signedTransactionBase64;
     // Once the outcome is settled, failing to forget the record must not change what is reported: a record left
@@ -491,10 +492,16 @@ async function prepareSolanaTransferForTest(
 async function prepareSolanaTransfer(
   params: SolanaTransferParams,
   client?: SolanaTransferClient,
-  assertCurrent?: () => void
+  assertCurrent?: () => void,
+  approvedMaxFeeLamports?: bigint
 ): Promise<PreparedSolanaTransfer> {
   const plan = await planSolanaTransfer(params, client, { quote: false });
   assertCurrent?.();
+  assertTokenPlan(params.solanaTokenPlan, plan.tokenPlan);
+  // A disappearing destination or a larger compute budget can increase the cost.
+  if (approvedMaxFeeLamports !== undefined && plan.feeLamports + plan.accountCreationLamports > approvedMaxFeeLamports) {
+    throw new Error('transfer_fee_changed');
+  }
   const signed = signSolanaSerializedTransaction({
     expectedSigner: plan.source.solanaAddress,
     mnemonic: plan.source.mnemonicOrSeed,
@@ -519,6 +526,7 @@ async function prepareSolanaTransfer(
     signed,
     source: plan.source,
     token: plan.token,
+    tokenPlan: plan.tokenPlan,
     transferKind: plan.transferKind,
     unsignedTransaction: plan.unsignedTransaction,
   };
@@ -526,6 +534,7 @@ async function prepareSolanaTransfer(
 
 type SolanaTransferPlan = Omit<PreparedSolanaTransfer, 'assetId' | 'networkKey' | 'signed'> & {
   baseFeeLamports: bigint;
+  tokenSourceLimitReached?: boolean;
   decimals: number;
   unavailableReason?: string;
 };
@@ -561,6 +570,10 @@ async function planSolanaTransfer(
     transferClient.getMinimumBalanceForRentExemption(0),
     transferClient.getLatestBlockhash('confirmed'),
   ]);
+  const token2022 = asset.kind === 'spl-token' && asset.token.tokenProgramId === TOKEN_2022_PROGRAM_ADDRESS;
+  const funds = asset.kind === 'spl-token'
+    ? await readTokenSources(transferClient, asset.token, source.solanaAddress)
+    : undefined;
   const blockhash = latestBlockhash.value;
   const balanceLamports = BigInt(balance);
   const rentLamports = BigInt(rentExemptMinimum);
@@ -578,14 +591,20 @@ async function planSolanaTransfer(
   }
 
   const accountCreationLamports = destination.createTokenAccount
-    ? BigInt(await transferClient.getMinimumBalanceForRentExemption(SOLANA_TOKEN_ACCOUNT_BYTES))
+    ? BigInt(await transferClient.getMinimumBalanceForRentExemption(token2022 ? TOKEN_2022_ASSOCIATED_BYTES : SOLANA_TOKEN_ACCOUNT_BYTES))
     : 0n;
-  const computeUnitLimit =
-    asset.kind === 'native'
-      ? SOLANA_COMPUTE_UNIT_LIMITS.native
-      : destination.createTokenAccount
-        ? SOLANA_COMPUTE_UNIT_LIMITS.splTokenWithAccountCreation
-        : SOLANA_COMPUTE_UNIT_LIMITS.splToken;
+  if (funds && asset.amountBaseUnits !== undefined && asset.amountBaseUnits > funds.maximum) {
+    fail(funds.limited ? 'solana_token_source_limit' : 'solana_insufficient_token_balance');
+  }
+  // Price Max with its real instruction count. For an unaffordable quote, show the
+  // cost of the largest possible payment. A send has already failed above.
+  const requested = asset.amountBaseUnits ?? funds?.maximum ?? 1n;
+  let amountForBuild = funds && requested > funds.maximum ? funds.maximum : requested;
+  let debits = funds ? allocateTokenDebits(funds.sources, amountForBuild) : [];
+  if (destination.kind !== 'wallet' && debits.some(({ address }) => address === destination.tokenAccount)) {
+    // Before a recipient is entered the form uses the sender's own wallet for fee estimation.
+    if (!quote || recipient !== source.solanaAddress) fail('invalid_solana_recipient');
+  }
   const computeUnitPriceMicroLamports = await resolveComputeUnitPrice({
     client: transferClient,
     quoted: solanaComputeUnitPriceMicroLamports,
@@ -593,13 +612,15 @@ async function planSolanaTransfer(
       source.solanaAddress,
       ...(asset.kind === 'native'
         ? [recipient]
-        : [asset.token.sourceTokenAccount, ...(destination.kind === 'wallet' ? [] : [destination.tokenAccount])]),
+        : [...debits.map(({ address }) => address), ...(destination.kind === 'wallet' ? [] : [destination.tokenAccount])]),
     ],
   });
-  const computeBudget = { unitLimit: computeUnitLimit, unitPriceMicroLamports: computeUnitPriceMicroLamports };
-  const amountForBuild = asset.amountBaseUnits ?? 1n;
-  const unsignedTransaction =
-    asset.kind === 'native'
+  async function pricePayment(payment: TokenDebit[]) {
+    const computeUnitLimit = payment.length
+      ? tokenComputeLimit(destination.createTokenAccount, payment.length)
+      : SOLANA_COMPUTE_UNIT_LIMITS.native;
+    const computeBudget = { unitLimit: computeUnitLimit, unitPriceMicroLamports: computeUnitPriceMicroLamports };
+    const unsignedTransaction = asset.kind === 'native'
       ? createSolanaSystemTransferTransaction({
           computeBudget,
           from: source.solanaAddress,
@@ -608,28 +629,26 @@ async function planSolanaTransfer(
           to: recipient,
         })
       : createSolanaSplTokenTransferTransaction({
-          amount: amountForBuild,
           computeBudget,
           createDestinationAccount: destination.createTokenAccount,
+          debits: payment,
           decimals: asset.token.decimals,
           destinationTokenAccount: destination.kind === 'token-account' ? destination.tokenAccount : undefined,
           from: source.solanaAddress,
           mint: asset.token.mint,
           recentBlockhash: blockhash.blockhash,
-          sourceTokenAccount: asset.token.sourceTokenAccount,
           toOwner: recipient,
           tokenProgramId: asset.token.tokenProgramId,
         });
-  const { value: fee } = await transferClient.getFeeForMessage(
-    getSolanaSerializedMessageBase64(unsignedTransaction),
-    'confirmed'
-  );
+    const { value: fee } = await transferClient.getFeeForMessage(
+      getSolanaSerializedMessageBase64(unsignedTransaction),
+      'confirmed'
+    );
+    if (fee === null) throw new Error('solana_fee_unavailable');
+    return { computeUnitLimit, feeLamports: BigInt(fee), unsignedTransaction };
+  }
 
-  if (fee === null) throw new Error('solana_fee_unavailable');
-
-  const feeLamports = BigInt(fee);
-  const solCost = feeLamports + accountCreationLamports + (asset.kind === 'native' ? asset.amountBaseUnits ?? 0n : 0n);
-  const remainingLamports = balanceLamports - solCost;
+  let { computeUnitLimit, feeLamports, unsignedTransaction } = await pricePayment(debits);
   const recipientExists = destination.kind === 'wallet' ? destination.recipientExists : true;
   let maxSendableBaseUnits: bigint;
 
@@ -638,22 +657,48 @@ async function planSolanaTransfer(
 
     maxSendableBaseUnits = maxLamports > 0n && (recipientExists || maxLamports >= rentLamports) ? maxLamports : 0n;
   } else {
-    const solAfterFees = balanceLamports - feeLamports - accountCreationLamports;
-    const canPayFees = solAfterFees === 0n || solAfterFees >= rentLamports;
-
-    maxSendableBaseUnits = canPayFees ? asset.token.sourceAmount ?? 0n : 0n;
+    // Every plan has exactly one signature. Only the priority fee changes
+    // when paying from a different number of accounts at the same price.
+    const priorityFee = (limit: number) => (BigInt(limit) * BigInt(computeUnitPriceMicroLamports) + 999_999n) / 1_000_000n;
+    const afterBaseFee = balanceLamports - accountCreationLamports - feeLamports + priorityFee(computeUnitLimit);
+    maxSendableBaseUnits = 0n;
+    let available = 0n;
+    for (const [index, account] of (funds?.sources ?? []).entries()) {
+      available += account.amount;
+      const remaining = afterBaseFee - priorityFee(tokenComputeLimit(destination.createTokenAccount, index + 1));
+      if (remaining === 0n || remaining >= rentLamports) maxSendableBaseUnits = available;
+    }
+    // The user may have enough SOL for some accounts but not all. Reprice
+    // Max at the affordable count so the review describes the exact payment.
+    if (funds && asset.amountBaseUnits === undefined && maxSendableBaseUnits > 0n && maxSendableBaseUnits < funds.maximum) {
+      amountForBuild = maxSendableBaseUnits;
+      debits = allocateTokenDebits(funds.sources, amountForBuild);
+      ({ computeUnitLimit, feeLamports, unsignedTransaction } = await pricePayment(debits));
+    }
   }
 
-  if (asset.amountBaseUnits !== undefined) {
+  const solCost = feeLamports + accountCreationLamports + (asset.kind === 'native' ? asset.amountBaseUnits ?? 0n : 0n);
+  const remainingLamports = balanceLamports - solCost;
+  if (asset.amountBaseUnits !== undefined || (funds && maxSendableBaseUnits > 0n)) {
     if (remainingLamports < 0n) fail(asset.kind === 'native' ? 'solana_insufficient_funds' : 'solana_insufficient_sol_for_fee');
     else if (remainingLamports > 0n && remainingLamports < rentLamports) fail('solana_sender_below_rent');
     if (asset.kind === 'native' && !recipientExists && asset.amountBaseUnits < rentLamports) {
       fail('solana_amount_below_rent');
     }
-    if (asset.kind === 'spl-token' && asset.token.sourceAmount !== undefined && asset.amountBaseUnits > asset.token.sourceAmount) {
-      fail('solana_insufficient_token_balance');
-    }
   }
+
+  const tokenPlan = asset.kind === 'spl-token' && destination.kind !== 'wallet' && !failures.length && maxSendableBaseUnits > 0n ? {
+    decimals: asset.token.decimals,
+    destinationOwner: destination.kind === 'token-account' && recipientAccount
+      ? normalizeSolanaAddress(parseTokenAccount(recipientAccount)?.owner ?? '', 'invalid_solana_recipient')
+      : recipient,
+    owner: source.solanaAddress,
+    mint: asset.token.mint,
+    program: asset.token.tokenProgramId,
+    recipient,
+    destination: destination.tokenAccount,
+    debits: debits.map(({ address, amount }) => ({ address, amount: baseUnitsToDecimalString(amount, asset.token.decimals) })),
+  } : undefined;
 
   return {
     accountCreationLamports,
@@ -671,6 +716,8 @@ async function planSolanaTransfer(
     rpcUrl,
     source,
     token: asset.kind === 'spl-token' ? asset.token : undefined,
+    tokenPlan,
+    tokenSourceLimitReached: funds?.limited,
     transferKind: asset.kind,
     unavailableReason: failures[0],
     unsignedTransaction,
@@ -705,6 +752,7 @@ async function resolveSolanaDestination({
       !tokenAccount ||
       tokenAccount.mint !== asset.token.mint ||
       recipientAccount.owner !== asset.token.tokenProgramId ||
+      !supportedTokenAccountLayout(recipientAccount, asset.token.decimals) ||
       tokenAccount.state !== 'initialized'
     ) {
       throw new SolanaTransferError('solana_recipient_token_account');
@@ -735,7 +783,8 @@ async function resolveSolanaDestination({
   if (existing) {
     const tokenAccount = parseTokenAccount(existing);
 
-    if (!tokenAccount || tokenAccount.mint !== asset.token.mint || tokenAccount.owner !== recipient) {
+    if (!tokenAccount || tokenAccount.mint !== asset.token.mint || tokenAccount.owner !== recipient ||
+        existing.executable || existing.owner !== asset.token.tokenProgramId || !supportedTokenAccountLayout(existing, asset.token.decimals)) {
       throw new SolanaTransferError('solana_recipient_token_account');
     }
     if (tokenAccount.state !== 'initialized') throw new SolanaTransferError('solana_recipient_token_account_frozen');
@@ -779,14 +828,9 @@ function isTokenProgram(owner: string): boolean {
   return owner === SPL_TOKEN_PROGRAM_ADDRESS || owner === TOKEN_2022_PROGRAM_ADDRESS;
 }
 
-function parseTokenAccount(account: SolanaParsedAccount): { mint: string; owner: string; state: string } | null {
-  const data = account.data as { parsed?: { info?: Record<string, unknown>; type?: string } } | undefined;
-  const info = data?.parsed?.info;
-
-  if (data?.parsed?.type !== 'account' || !info) return null;
-  if (typeof info.mint !== 'string' || typeof info.owner !== 'string' || typeof info.state !== 'string') return null;
-
-  return { mint: info.mint, owner: info.owner, state: info.state };
+function tokenComputeLimit(createAccount: boolean, count: number): number {
+  const first = createAccount ? SOLANA_COMPUTE_UNIT_LIMITS.splTokenWithAccountCreation : SOLANA_COMPUTE_UNIT_LIMITS.splToken;
+  return first + (count - 1) * SOLANA_COMPUTE_UNIT_LIMITS.splToken;
 }
 
 function createSolanaSystemTransferTransaction({
@@ -836,7 +880,6 @@ function createComputeBudgetInstructions(computeBudget?: SolanaComputeBudget): L
 }
 
 function createSolanaSplTokenTransferTransaction({
-  amount,
   computeBudget,
   createDestinationAccount = true,
   decimals,
@@ -844,18 +887,31 @@ function createSolanaSplTokenTransferTransaction({
   from,
   mint,
   recentBlockhash,
-  sourceTokenAccount,
   toOwner,
   tokenProgramId,
+  ...payload
 }: SolanaSplTokenTransferPayload): Uint8Array {
   const destination = destinationTokenAccount ?? deriveAssociatedTokenAddress({ mint, owner: toOwner, tokenProgramId });
   const ataInstructionData = new Uint8Array([1]);
-  const transferInstructionData = new Uint8Array(SOLANA_TOKEN_TRANSFER_CHECKED_DATA_LENGTH);
+  const debits = 'debits' in payload ? payload.debits : [{ address: payload.sourceTokenAccount, amount: payload.amount }];
 
   assertSolanaTokenDecimals(decimals);
-  writeU8(transferInstructionData, 0, SOLANA_TOKEN_TRANSFER_CHECKED_INSTRUCTION);
-  writeU64Le(transferInstructionData, 1, amount);
-  writeU8(transferInstructionData, 9, decimals);
+  const transfers = debits.map(({ address, amount }): LegacyInstruction => {
+    const data = new Uint8Array(SOLANA_TOKEN_TRANSFER_CHECKED_DATA_LENGTH);
+    writeU8(data, 0, SOLANA_TOKEN_TRANSFER_CHECKED_INSTRUCTION);
+    writeU64Le(data, 1, amount);
+    writeU8(data, 9, decimals);
+    return {
+      accounts: [
+        { address, isSigner: false, isWritable: true },
+        { address: mint, isSigner: false, isWritable: false },
+        { address: destination, isSigner: false, isWritable: true },
+        { address: from, isSigner: true, isWritable: false },
+      ],
+      data,
+      programAddress: tokenProgramId,
+    };
+  });
 
   return createLegacySolanaTransaction({
     feePayer: from,
@@ -877,16 +933,7 @@ function createSolanaSplTokenTransferTransaction({
             },
           ]
         : []),
-      {
-        accounts: [
-          { address: sourceTokenAccount, isSigner: false, isWritable: true },
-          { address: mint, isSigner: false, isWritable: false },
-          { address: destination, isSigner: false, isWritable: true },
-          { address: from, isSigner: true, isWritable: false },
-        ],
-        data: transferInstructionData,
-        programAddress: tokenProgramId,
-      },
+      ...transfers,
     ],
     recentBlockhash,
   });
@@ -923,34 +970,6 @@ function resolveSolanaTransferSource(state: State, from: string): SolanaTransfer
     solanaAddress,
     walletEcosystem: meta.walletEcosystem,
   };
-}
-
-function getSolanaNetworkKind(network: NetworkJson | undefined): SolanaRpcNetwork {
-  if (!isSolanaTransferNetwork(network)) throw new Error('unsupported_solana_network');
-
-  const descriptor = [network.name, network.key, network.chainId, ...(network.options ?? [])].join(' ').toLowerCase();
-
-  return descriptor.includes('devnet') || descriptor.includes('testnet') ? 'devnet' : 'mainnet';
-}
-
-/**
- * The node the user selected first, then their custom nodes, the registry
- * nodes and the built-in public mainnet (or devnet) nodes, so one unavailable
- * node never blocks balances or a send. The node screen stores the chosen
- * node's address as the current provider; a state that has never been touched
- * names a provider key instead.
- */
-function getSolanaRpcUrls(network: NetworkJson): string[] {
-  const { currentProvider } = network;
-  const nodes = [...(network.customNodes ?? []), ...(network.nodes ?? [])].map(({ url }) => url);
-  // An address that is no longer listed (a deleted custom node) is not trusted with balances or a signed transaction.
-  const selected =
-    network.providers?.[currentProvider] ??
-    network.customProviders?.[currentProvider] ??
-    (nodes.includes(currentProvider) ? currentProvider : undefined);
-  const candidates = [selected, ...nodes, ...UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS[getSolanaNetworkKind(network)]];
-
-  return [...new Set(candidates.filter((url): url is string => typeof url === 'string' && isUsableSolanaRpcUrl(url)))];
 }
 
 function getSolanaRpcUrl(network: NetworkJson): string {
@@ -1021,27 +1040,6 @@ function normalizeSolanaAddress(address: string, errorCode = 'invalid_solana_add
   return address;
 }
 
-function deriveAssociatedTokenAddress({
-  mint,
-  owner,
-  tokenProgramId = SPL_TOKEN_PROGRAM_ADDRESS,
-}: {
-  mint: string;
-  owner: string;
-  tokenProgramId?: string;
-}): string {
-  const address = findSolanaProgramAddress(
-    [
-      decodeSolanaPubkey(owner, 'invalid_solana_recipient'),
-      decodeSolanaPubkey(tokenProgramId, 'unsupported_solana_asset'),
-      decodeSolanaPubkey(mint, 'unsupported_solana_asset'),
-    ],
-    decodeSolanaPubkey(ASSOCIATED_TOKEN_PROGRAM_ADDRESS, 'unsupported_solana_asset')
-  );
-
-  return base58Encode(address);
-}
-
 function resolveSolanaTransferAsset({
   amount,
   assetId,
@@ -1088,13 +1086,15 @@ function resolveStandardSplTokenTransferMetadata(
   const balance = findSolanaTokenBalanceItem(state, accountAddress, networkKey, assetId);
 
   if (!balance) throw new Error('unsupported_solana_asset');
-  if (balance.solanaTokenProgram !== 'spl-token') throw new Error('unsupported_solana_asset');
-  if (balance.solanaTokenProgramId !== SPL_TOKEN_PROGRAM_ADDRESS) throw new Error('unsupported_solana_asset');
+  const classic = balance.solanaTokenProgram === 'spl-token' && balance.solanaTokenProgramId === SPL_TOKEN_PROGRAM_ADDRESS;
+  const token2022 = balance.solanaTokenProgram === 'token-2022' && balance.solanaTokenProgramId === TOKEN_2022_PROGRAM_ADDRESS;
+  if (!classic && !token2022) throw new Error('unsupported_solana_asset');
   if ((balance.solanaTokenExtensions ?? []).length > 0) throw new Error('unsupported_solana_asset');
   if (balance.solanaTokenTransferFeeConfig != null || balance.solanaTokenTransferHook != null) {
     throw new Error('unsupported_solana_asset');
   }
-  if (balance.solanaTokenState && !isSameString(balance.solanaTokenState, 'initialized')) {
+  if (balance.solanaTokenState && !isSameString(balance.solanaTokenState, 'initialized') &&
+      !(balance.solanaTokenState === 'frozen' && (balance.solanaTokenAccountAddresses?.length ?? 0) > 1)) {
     throw new Error('unsupported_solana_asset');
   }
 
@@ -1104,11 +1104,17 @@ function resolveStandardSplTokenTransferMetadata(
 
   if (mint !== assetId) throw new Error('unsupported_solana_asset');
 
+  const sourceTokenAccount = normalizeSolanaAddress(balance.solanaTokenAccountAddress ?? '', 'unsupported_solana_asset');
+  const addresses = balance.solanaTokenAccountAddresses ?? [sourceTokenAccount];
+  if (!Array.isArray(addresses) || !addresses.includes(sourceTokenAccount) || new Set(addresses).size !== addresses.length) {
+    throw new Error('unsupported_solana_asset');
+  }
+  const sourceTokenAccounts = addresses.map(address => normalizeSolanaAddress(address, 'unsupported_solana_asset'));
   return {
     decimals: balance.precision,
     mint,
-    sourceAmount: /^\d+$/u.test(balance.solanaTokenSourceAmount ?? '') ? BigInt(balance.solanaTokenSourceAmount!) : undefined,
-    sourceTokenAccount: normalizeSolanaAddress(balance.solanaTokenAccountAddress ?? '', 'unsupported_solana_asset'),
+    sourceTokenAccount,
+    sourceTokenAccounts,
     tokenProgramId: normalizeSolanaAddress(balance.solanaTokenProgramId ?? '', 'unsupported_solana_asset'),
   };
 }
@@ -1210,26 +1216,6 @@ function accountMetaSortGroup({ isSigner, isWritable }: LegacyInstructionAccount
   return 3;
 }
 
-function findSolanaProgramAddress(seeds: Uint8Array[], programId: Uint8Array): Uint8Array {
-  for (let bump = 255; bump >= 0; bump -= 1) {
-    const candidate = sha256(concatBytes(...seeds, new Uint8Array([bump]), programId, PDA_MARKER));
-
-    if (!isOnEd25519Curve(candidate)) return candidate;
-  }
-
-  throw new Error('invalid_solana_pda');
-}
-
-function isOnEd25519Curve(publicKey: Uint8Array): boolean {
-  try {
-    ed25519.ExtendedPoint.fromHex(publicKey);
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
 function createSolanaTransferClient(network: NetworkJson | undefined): SolanaRpcClient {
   if (!network) throw new Error('unsupported_solana_network');
 
@@ -1237,18 +1223,6 @@ function createSolanaTransferClient(network: NetworkJson | undefined): SolanaRpc
     network: getSolanaNetworkKind(network),
     rpcUrls: getSolanaRpcUrls(network),
   });
-}
-
-function decodeSolanaPubkey(address: string, errorCode: string): Uint8Array {
-  try {
-    const bytes = base58Decode(address);
-
-    if (bytes.length !== SOLANA_PUBKEY_BYTES) throw new Error(errorCode);
-
-    return bytes;
-  } catch {
-    throw new Error(errorCode);
-  }
 }
 
 function encodeCompactU16(value: number): Uint8Array {
@@ -1290,18 +1264,6 @@ function writeU64Le(target: Uint8Array, offset: number, value: bigint): void {
     target[offset + index] = Number(remaining & 0xffn);
     remaining >>= 8n;
   }
-}
-
-function concatBytes(...chunks: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let offset = 0;
-
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-
-  return result;
 }
 
 export {

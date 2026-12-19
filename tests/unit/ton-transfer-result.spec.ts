@@ -16,7 +16,10 @@ vi.mock('@extension-base/api/substrate/transfer', () => ({}));
 vi.mock('@extension-base/api/substrate/sora', () => ({}));
 vi.mock('@extension-base/api/substrate/crossChain', () => ({}));
 vi.mock('@extension-base/api/substrate/typeRegistry', () => ({}));
-vi.mock('@extension-base/api/ton/transfer', () => ({ makeTonTransfer: async () => { throw new Error('rpc broadcast failed'); } }));
+vi.mock('@extension-base/api/ton/transfer', () => ({
+  requireTonTransferPlan: () => ({ fee: '0.02' }),
+  makeTonTransfer: async () => { throw new Error('rpc broadcast failed'); },
+}));
 vi.mock('@extension-base/services/wallet-connect-service/utils', () => ({ getEip155MessageAddress: () => 'old-evm' }));
 vi.mock('@extension-base/services/wallet-connect-service/consts', () => ({}));
 vi.mock('@extension-base/services/request-service/handlers/solanaSigning', () => ({}));
@@ -56,7 +59,7 @@ describe('transfer failure response', () => {
       makeTransfer(id: string, request: RequestTypes['pri(accounts.makeTransfer)']): Promise<BasicTxResponse>;
     };
     const result = await send.makeTransfer('id', {
-      networkKey: 'ton', from: 'from', to: 'to', assetId: 'TON', amount: '1',
+      networkKey: 'ton', from: 'from', to: 'to', assetId: 'TON', amount: '1', approvedMaxFee: '0.02',
     } as RequestTypes['pri(accounts.makeTransfer)']);
     expect(result).toMatchObject({ status: false, errors: [{ message: 'rpc broadcast failed' }] });
     expect(callback).toHaveBeenCalledExactlyOnceWith(result);

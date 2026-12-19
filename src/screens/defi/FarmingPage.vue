@@ -5,7 +5,7 @@
         <h1>{{ t('farmingPage.title') }}</h1>
         <p v-if="!recoveryOnly">{{ t('farmingPage.subtitle') }}</p>
       </div>
-      <button type="button" class="refresh" :disabled="loading" @click="loadPools">
+      <button type="button" class="refresh" :disabled="loading || pending" @click="loadPools">
         {{ t('farmingPage.refresh') }}
       </button>
     </header>
@@ -62,11 +62,11 @@
     <Popup
       v-if="selectedPool && selectedOperation"
       sizeWidth="big"
-      :headerText="reviewing ? 'farmingPage.confirmation' : actionTitleKey"
+      :headerText="review ? 'farmingPage.confirmation' : actionTitleKey"
       @handlerClose="closeAction"
     >
       <div class="action-form">
-        <template v-if="!reviewing">
+        <template v-if="!review">
           <div class="action-pair">
             <strong>{{ selectedPool.baseAsset.symbol }} / {{ selectedPool.poolAsset.symbol }}</strong>
             <span>{{ t('farmingPage.rewardsIn', { asset: selectedPool.rewardAsset.symbol }) }}</span>
@@ -80,7 +80,7 @@
             <strong>{{ selectedPool.earnedRewards }} {{ selectedPool.rewardAsset.symbol }}</strong>
           </div>
           <p v-if="formError" class="form-error">{{ formError }}</p>
-          <FButton width="100%" size="big" text="farmingPage.review" :disabled="!canReview" @click="reviewing = true" />
+          <FButton width="100%" size="big" text="farmingPage.review" :disabled="!canReview" @click="reviewAction" />
         </template>
 
         <template v-else>
@@ -95,15 +95,19 @@
             </div>
             <div v-if="selectedOperation !== 'claim'">
               <dt>{{ t('farmingPage.amount') }}</dt>
-              <dd>{{ amount }}</dd>
+              <dd>{{ review.amount }}</dd>
+            </div>
+            <div v-else>
+              <dt>{{ t('farmingPage.claimable') }}</dt>
+              <dd>{{ selectedPool.earnedRewards }} {{ selectedPool.rewardAsset.symbol }}</dd>
             </div>
             <div>
               <dt>{{ t('farmingPage.networkFee') }}</dt>
-              <dd>{{ selectedFee }} XOR</dd>
+              <dd>{{ review.expectedFee }} XOR</dd>
             </div>
             <div v-if="selectedOperation === 'deposit'">
               <dt>{{ t('farmingPage.poolDepositFee') }}</dt>
-              <dd>{{ depositFee }}</dd>
+              <dd>{{ formatDepositFee(review.expectedDepositFee) }}</dd>
             </div>
           </dl>
           <div v-if="uncertainSubmission" class="submission-warning" role="status" data-testid="farmingSubmissionUnknown">
@@ -115,10 +119,10 @@
             width="100%"
             size="big"
             :text="pending ? 'farmingPage.submitting' : 'farmingPage.confirm'"
-            :disabled="pending || !!uncertainSubmission"
+            :disabled="!canReview || pending || !!uncertainSubmission"
             @click="confirmAction"
           />
-          <button type="button" class="back-action" :disabled="pending || !!uncertainSubmission" @click="reviewing = false">
+          <button type="button" class="back-action" :disabled="pending || !!uncertainSubmission" @click="review = null">
             {{ t('farmingPage.back') }}
           </button>
         </template>
@@ -128,17 +132,21 @@
 </template>
 
 <script setup lang="ts">
-import { computed, defineComponent, h, nextTick, onMounted, ref, watch } from 'vue';
+import { computed, defineComponent, h, nextTick, onBeforeUnmount, ref, shallowRef, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import BigNumber from 'bignumber.js';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 import type {
+  DemeterMutationRequest,
   DemeterOperation,
   DemeterPoolView,
   DemeterPoolsResponse,
 } from '@extension-base/services/pools-service/types';
 import { getDemeterPools, mutateDemeter } from '@/extension/messaging';
+import { useAccountsStore } from '@/stores/accounts';
+import { withTimeout } from '@/util/endpointFailover';
 import { useI18n } from '@/locales/useI18n';
+import { validDemeterAmount, validDepositFee } from '@/defi/demeterAmounts';
 import { useWalletRecovery } from '@/util/useWalletRecovery';
 import { isRecoveryDemeterAction } from '@/util/walletRecoveryActions';
 import { Components } from '@/router/routes';
@@ -146,6 +154,9 @@ import { getTransactionOutcome, getUnknownTransactionHash } from '@/helpers/tran
 
 const { t } = useI18n();
 const recoveryOnly = useWalletRecovery();
+const accounts = useAccountsStore();
+const walletAddress = computed(() => accounts.selectedWallet?.address);
+let catalogVersion = 0;
 const route = useRoute();
 const router = useRouter();
 const positionElements = new Map<string, HTMLElement>();
@@ -154,7 +165,7 @@ const catalog = ref<DemeterPoolsResponse | null>(null);
 const selectedPool = ref<DemeterPoolView | null>(null);
 const selectedOperation = ref<DemeterOperation | null>(null);
 const amount = ref('');
-const reviewing = ref(false);
+const review = shallowRef<DemeterMutationRequest | null>(null);
 const pending = ref(false);
 const formError = ref('');
 const uncertainSubmission = ref<BasicTxResponse | null>(null);
@@ -163,26 +174,41 @@ const uncertainHash = computed(() => getUnknownTransactionHash(uncertainSubmissi
 const positions = computed(
   () =>
     catalog.value?.pools.filter(
-      (pool) => new BigNumber(pool.pooledTokens).gt(0) || new BigNumber(pool.earnedRewards).gt(0)
+      (pool) => positive(pool.pooledTokens) || positive(pool.earnedRewards)
     ) ?? []
 );
 const activePools = computed(() => catalog.value?.pools.filter((pool) => !pool.isRemoved) ?? []);
 // Positions stay visible while release policy keeps Demeter actions off.
-const canAct = computed(() => Boolean(catalog.value?.canSign && !catalog.value.actionsPaused));
+const canAct = computed(() => Boolean(
+  walletAddress.value && !loading.value && catalog.value?.available && catalog.value.canSign && !catalog.value.actionsPaused
+));
 const actionTitleKey = computed(() => {
   if (selectedOperation.value === 'deposit') return 'farmingPage.actionTitle.depositLp';
   if (selectedOperation.value === 'withdraw') return 'farmingPage.actionTitle.withdrawLp';
   return 'farmingPage.actionTitle.claimRewards';
 });
 const selectedFee = computed(() =>
-  selectedOperation.value ? (catalog.value?.fees[selectedOperation.value] ?? '0') : '0'
+  selectedOperation.value ? (catalog.value?.fees?.[selectedOperation.value] ?? '0') : '0'
 );
-const depositFee = computed(() => `${Number(selectedPool.value?.depositFee ?? 0) * 100}%`);
+
+function positive(text: string): boolean {
+  const value = new BigNumber(text);
+  return value.isFinite() && value.gt(0);
+}
+
+function formatDepositFee(fee?: string): string {
+  return validDepositFee(fee) ? `${new BigNumber(fee).times(100).toFixed()}%` : t('farmingPage.unavailableValue');
+}
+
 const canReview = computed(() => {
-  if (!canAct.value || !selectedOperation.value) return false;
-  if (recoveryOnly.value && !isRecoveryDemeterAction(selectedOperation.value)) return false;
-  if (selectedOperation.value === 'claim') return selectedPool.value?.earnedRewards !== '0';
-  return /^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(amount.value) && Number(amount.value) > 0;
+  const pool = selectedPool.value;
+  const operation = selectedOperation.value;
+  if (!canAct.value || !pool || !operation || !validDemeterAmount(selectedFee.value, 18)) return false;
+  if (recoveryOnly.value && !isRecoveryDemeterAction(operation)) return false;
+  if (operation === 'claim') return positive(pool.earnedRewards);
+  if (!validDemeterAmount(amount.value, pool.isFarm ? 18 : pool.poolAsset.precision)) return false;
+  if (operation === 'withdraw') return positive(pool.pooledTokens) && new BigNumber(amount.value).lte(pool.pooledTokens);
+  return !pool.isRemoved && validDepositFee(pool.depositFee);
 });
 
 const PoolCard = defineComponent({
@@ -214,7 +240,7 @@ const PoolCard = defineComponent({
           h('div', { class: 'metrics' }, [
             metric('APR', props.pool.apr === null ? t('farmingPage.unavailableValue') : `${props.pool.apr}%`),
             metric('TVL', props.pool.tvl === null ? t('farmingPage.unavailableValue') : props.pool.tvl),
-            metric(t('farmingPage.depositFee'), `${Number(props.pool.depositFee) * 100}%`),
+            metric(t('farmingPage.depositFee'), formatDepositFee(props.pool.depositFee)),
           ]),
           props.position
             ? h('div', { class: 'position-values' }, [
@@ -240,7 +266,7 @@ const PoolCard = defineComponent({
                   'button',
                   {
                     type: 'button',
-                    disabled: !canAct.value || props.pool.pooledTokens === '0',
+                    disabled: !canAct.value || !positive(props.pool.pooledTokens),
                     onClick: () => openAction(props.pool, 'withdraw'),
                   },
                   t('farmingPage.withdraw')
@@ -251,7 +277,7 @@ const PoolCard = defineComponent({
                   'button',
                   {
                     type: 'button',
-                    disabled: !canAct.value || props.pool.earnedRewards === '0',
+                    disabled: !canAct.value || !positive(props.pool.earnedRewards),
                     onClick: () => openAction(props.pool, 'claim'),
                   },
                   t('farmingPage.claim')
@@ -264,70 +290,86 @@ const PoolCard = defineComponent({
 });
 
 async function loadPools(): Promise<void> {
+  const version = ++catalogVersion;
+  resetAction();
   loading.value = true;
+  catalog.value = null;
   try {
-    catalog.value = await getDemeterPools();
+    const response = await withTimeout(getDemeterPools(), 30_000, () => new Error('Farming catalog timed out'));
+    if (version === catalogVersion) catalog.value = response;
   } catch {
-    catalog.value = null;
+    // The unavailable state offers a fresh read, including after a stalled request.
   } finally {
-    loading.value = false;
+    if (version === catalogVersion) loading.value = false;
   }
 }
 
 function openAction(pool: DemeterPoolView, operation: DemeterOperation): void {
+  if (!canAct.value || selectedPool.value || !catalog.value?.pools.includes(pool)) return;
   if (recoveryOnly.value && !isRecoveryDemeterAction(operation)) return;
   selectedPool.value = pool;
   selectedOperation.value = operation;
+}
+
+function resetAction(): void {
+  selectedPool.value = null;
+  selectedOperation.value = null;
   amount.value = '';
   formError.value = '';
   uncertainSubmission.value = null;
-  reviewing.value = false;
+  review.value = null;
+  pending.value = false;
 }
 
 function closeAction(): void {
-  if (pending.value) return;
-  selectedPool.value = null;
-  selectedOperation.value = null;
+  if (!pending.value) resetAction();
+}
+
+function reviewAction(): void {
+  const pool = selectedPool.value;
+  const operation = selectedOperation.value;
+  if (!pool || !operation || !canReview.value || review.value) return;
+  formError.value = '';
+  review.value = {
+    walletAddress: walletAddress.value,
+    operation,
+    pool: {
+      key: pool.key,
+      isFarm: pool.isFarm,
+      baseAssetId: pool.baseAsset.id,
+      poolAssetId: pool.poolAsset.id,
+      rewardAssetId: pool.rewardAsset.id,
+    },
+    amount: operation === 'claim' ? undefined : amount.value,
+    expectedFee: selectedFee.value,
+    ...(operation === 'deposit' ? { expectedDepositFee: pool.depositFee } : {}),
+  };
 }
 
 async function confirmAction(): Promise<void> {
-  const pool = selectedPool.value;
-  const operation = selectedOperation.value;
-  if (!pool || !operation || pending.value || uncertainSubmission.value) return;
-  if (recoveryOnly.value && !isRecoveryDemeterAction(operation)) return;
+  const request = review.value;
+  if (!request || !canReview.value || pending.value || uncertainSubmission.value ||
+      request.walletAddress !== walletAddress.value || request.expectedFee !== selectedFee.value ||
+      (request.operation === 'deposit' && request.expectedDepositFee !== selectedPool.value?.depositFee)) return;
   pending.value = true;
   formError.value = '';
 
   try {
-    const result = await mutateDemeter({
-      operation,
-      pool: {
-        key: pool.key,
-        isFarm: pool.isFarm,
-        baseAssetId: pool.baseAsset.id,
-        poolAssetId: pool.poolAsset.id,
-        rewardAssetId: pool.rewardAsset.id,
-      },
-      amount: operation === 'claim' ? undefined : amount.value,
-      expectedFee: selectedFee.value,
-    });
-
-    if (getTransactionOutcome(result) === 'unconfirmed') {
+    const result = await mutateDemeter(request);
+    // A later wallet may already have a different request in progress.
+    if (review.value !== request) return;
+    const outcome = getTransactionOutcome(result);
+    if (outcome === 'unconfirmed' || result?.outcome === 'unknown') {
       uncertainSubmission.value = result;
-      return;
-    }
-    if (!result.status) {
+    } else if (outcome === 'failed') {
       formError.value = t('farmingPage.fallback.transaction');
-      return;
+    } else {
+      await loadPools();
     }
-
-    selectedPool.value = null;
-    selectedOperation.value = null;
-    await loadPools();
   } catch {
-    formError.value = t('farmingPage.fallback.transaction');
+    if (review.value === request) formError.value = t('farmingPage.fallback.transaction');
   } finally {
-    pending.value = false;
+    if (review.value === request) pending.value = false;
   }
 }
 
@@ -345,7 +387,11 @@ watch([loading, () => route.query.position], () => {
 watch(recoveryOnly, (restricted) => {
   if (restricted && !isRecoveryDemeterAction(selectedOperation.value)) closeAction();
 });
-onMounted(loadPools);
+watch(walletAddress, loadPools, { immediate: true, flush: 'sync' });
+onBeforeUnmount(() => {
+  catalogVersion++;
+  review.value = null;
+});
 </script>
 
 <style lang="scss" scoped>
@@ -561,6 +607,7 @@ onMounted(loadPools);
 }
 .review-lines dd {
   margin: 0;
+  overflow-wrap: anywhere;
   text-align: right;
 }
 .submission-warning {

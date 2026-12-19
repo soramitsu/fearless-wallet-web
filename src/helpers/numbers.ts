@@ -40,8 +40,20 @@ function formattedNumber(number: number, options: Options = {}): string {
 const shownAmount = (value: string | number | null | undefined): string | number =>
   value === '' || value === null || value === undefined ? 0 : value;
 
-function addNumbers(values: (string | number | null | undefined)[]): string {
-  return values.reduce<FPNumber>((sum, number) => sum.add(new FPNumber(shownAmount(number))), FPNumber.ZERO).toString();
+function addNumbers(values: (string | number | null | undefined)[], precision = FPNumber.DEFAULT_PRECISION): string {
+  return values.reduce<FPNumber>(
+    (sum, number) => sum.add(new FPNumber(shownAmount(number), precision)),
+    new FPNumber(0, precision)
+  ).toString();
+}
+
+/** Pass decimal text directly to Intl so a reviewed transfer keeps every digit, including its smallest unit. */
+export function formatTransferAmount(amount: string, locale = 'en'): string {
+  const value = amount || '0';
+  // Older browsers accept at most 20 fraction digits. Keep longer quantities in their original notation.
+  if ((value.split('.')[1]?.length ?? 0) > 20) return value;
+
+  return new Intl.NumberFormat(locale, { maximumFractionDigits: 20 }).format(value as Intl.StringNumericLiteral);
 }
 
 /** Formats a decimal without crossing the IEEE-754 number boundary. */

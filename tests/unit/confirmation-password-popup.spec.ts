@@ -4,10 +4,15 @@ import { mount, flushPromises } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { nextTick } from 'vue';
 import { BasicTxErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
+import registry from '../../remote-config/production/chains/v13/chains.json';
+import type { NetworkJson } from '@extension-base/types';
+import { useAccountsStore } from '@/stores/accounts';
+import { useNetworksStore } from '@/stores/networks';
+import { sendNft } from '@/extension/messaging/nfts';
 import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
 
-const { makeTransfer, makeSwap, makePool, makeStaking } = vi.hoisted(() => ({
-  makeTransfer: vi.fn(), makeSwap: vi.fn(), makePool: vi.fn(), makeStaking: vi.fn(),
+const { makeTransfer, makeSwap, makePool, makeStaking, swapReceiptStatus } = vi.hoisted(() => ({
+  swapReceiptStatus: vi.fn(), makeTransfer: vi.fn(), makeSwap: vi.fn(), makePool: vi.fn(), makeStaking: vi.fn(),
 }));
 
 vi.mock('@/extension/messaging', () => ({
@@ -16,6 +21,7 @@ vi.mock('@/extension/messaging', () => ({
   makeStaking,
   makeSwap,
   makeTransfer,
+  swapReceiptStatus,
 }));
 
 vi.mock('@/extension/messaging/nfts', () => ({ sendNft: vi.fn() }));
@@ -40,9 +46,14 @@ const createLocalStorageStub = () => {
   };
 };
 
-const mountPopup = async (rejectDirectRequest: boolean | Error = false, props: Record<string, unknown> = {}) => {
+const mountPopup = async (
+  rejectDirectRequest: boolean | Error = false,
+  props: Record<string, unknown> = {},
+  selectedAddress = '',
+) => {
   vi.stubGlobal('localStorage', createLocalStorageStub());
   setActivePinia(createPinia());
+  if (selectedAddress) useAccountsStore().selectedWallet.address = selectedAddress;
   transferCallback = undefined;
   makeTransfer.mockImplementation(async (_request: unknown, callback: (response: BasicTxResponse) => void) => {
     transferCallback = callback;
@@ -66,15 +77,17 @@ const mountPopup = async (rejectDirectRequest: boolean | Error = false, props: R
       mocks: {
         $n: (value: number) => String(value),
         $router: router,
-        $t: (key: string, params?: Record<string, string>) =>
-          key === 'assets.insufficientBalance' ? `Insufficient balance ${params?.asset ?? ''}`.trim() : key,
+        $t: (key: string, params?: Record<string, string>) => {
+          if (key === 'swapProgress.elapsed') return params?.time;
+          return key === 'assets.insufficientBalance' ? `Insufficient balance ${params?.asset ?? ''}`.trim() : key;
+        },
       },
       stubs: {
         ExternalLogo: { template: '<span />' },
         FButton: { template: '<button />' },
         Icon: { template: '<span />' },
         Loader: { template: '<span data-testid="pending" />' },
-        Popup: { template: '<section><slot /></section>' },
+        Popup: { name: 'Popup', emits: ['handlerClose'], template: '<section><slot /></section>' },
         SignMobile: { template: '<span />' },
         Tooltip: { template: '<span />' },
       },
@@ -87,8 +100,235 @@ const mountPopup = async (rejectDirectRequest: boolean | Error = false, props: R
   return wrapper;
 };
 
+describe('staking receipts', () => {
+  beforeEach(() => vi.clearAllMocks());
+
+  const claim = { extrinsicType: 'payoutRewards', amount: '2.000000000000000001', value: '6',
+    fee: '0.12', feeValue: '1.32', currency: { symbol: 'val' }, feeSymbol: 'xor' };
+
+  it('shows the reward estimate and network fee in separate currencies without reporting a debit', async () => {
+    makeStaking.mockResolvedValueOnce({ status: true });
+    const wrapper = await mountPopup(false, claim);
+    expect(wrapper.text()).toContain('staking.estimatedRewards');
+    expect(wrapper.get('[data-testid="confirmedTransferAmount"]').text()).toBe('2.000000000000000001 VAL');
+    expect(wrapper.get('[data-testid="stakingReceiptFee"]').text()).toContain('0.12 XOR');
+    expect(wrapper.text()).not.toContain('7.32');
+    expect(makeStaking).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it.each(['bond', 'bondExtra', 'unbond', 'rebond', 'redeem'])('separates the %s amount from the network fee', async type => {
+    makeStaking.mockResolvedValueOnce({ status: true });
+    const wrapper = await mountPopup(false, { extrinsicType: type, currency: { symbol: 'xor' }, amount: '5', fee: '0.1' });
+    expect(wrapper.get('[data-testid="confirmedTransferAmount"]').text()).toBe('5 XOR');
+    expect(wrapper.get('[data-testid="stakingReceiptFee"]').text()).toContain('0.1 XOR');
+    wrapper.unmount();
+  });
+
+  it.each(['nominate','setController','setPayee'])('shows only a fee for %s', async type => {
+    makeStaking.mockResolvedValueOnce({ status: true });
+    const wrapper = await mountPopup(false, { extrinsicType: type, currency: { symbol: 'xor' }, fee: '0.1', amount: '' });
+    expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="stakingReceiptFee"]').text()).toContain('0.1 XOR');
+    wrapper.unmount();
+  });
+
+  it.each([{ status: false }, { status: false, outcome: 'unknown' }])('does not present an unsettled payout as paid', async response => {
+    makeStaking.mockResolvedValueOnce(response);
+    const wrapper = await mountPopup(false, claim);
+    expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="stakingReceiptFee"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+});
+
+describe('swap progress', () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] });
+  });
+  afterEach(() => vi.useRealTimers());
+
+  it('advances the seal only on network evidence and waits for the final result across a retraction', async () => {
+    const { promise, resolve } = Promise.withResolvers<BasicTxResponse>();
+    makeSwap.mockReturnValueOnce(promise);
+    const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+    const progress = makeSwap.mock.calls[0][1];
+    const status = () => wrapper.get('[role="status"]');
+    const stage = () => wrapper.get('[data-testid="sealFigure"]').attributes('data-stage');
+    expect(status().text()).toContain('swapProgress.preparing');
+    expect(status().find('[role="timer"]').exists()).toBe(false);
+    for (const [step, seal] of [
+      ['quote', 'ready'], ['fee', 'ready'], ['balances', 'ready'], ['signing', 'ready'],
+      ['queued', 'signed'], ['broadcast', 'sent'], ['inBlock', 'sent'], ['retracted', 'sent'], ['inBlock', 'sent'],
+    ]) {
+      progress(step);
+      await nextTick();
+      expect(status().text()).toContain(`swapProgress.${step}`);
+      expect(stage()).toBe(seal);
+      expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+    }
+    vi.advanceTimersByTime(65_000);
+    await nextTick();
+    expect(wrapper.get('[role="timer"]').text()).toBe('1:05');
+    expect(status().text()).toContain('swapProgress.included');
+    expect(stage()).toBe('sent');
+
+    resolve({ status: true });
+    await flushPromises();
+    progress('retracted');
+    await nextTick();
+    expect(stage()).toBe('accepted');
+    expect(wrapper.find('[data-testid="swapStatus"]').exists()).toBe(false);
+    expect(vi.getTimerCount()).toBe(0);
+    expect(makeSwap).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it('stops the elapsed clock when the popup closes during a swap', async () => {
+    makeSwap.mockReturnValueOnce(new Promise(() => undefined));
+    const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+    expect(vi.getTimerCount()).toBe(1);
+    wrapper.unmount();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+});
+
+describe('final swap receipt acknowledgment', () => {
+  const hash = 'ab'.repeat(32);
+  const genesis = 'fe'.repeat(32);
+  const walletAddress = 'selected-wallet';
+  const tx = { walletAddress };
+  const success = { status: true, transactionHash: hash, swapReceiptGenesis: genesis, errors: [] };
+  const failure = { ...success, status: false, errors: [{ message: 'sora_swap_dispatch_failed' }] };
+  const mountSwap = (selected = walletAddress) => mountPopup(false, { extrinsicType: 'swap', tx }, selected);
+  const close = (wrapper: Awaited<ReturnType<typeof mountPopup>>) =>
+    wrapper.getComponent({ name: 'Popup' }).vm.$emit('handlerClose');
+
+  beforeEach(() => vi.clearAllMocks());
+  afterEach(() => vi.useRealTimers());
+
+  it.each([['succeeded', success], ['failed', failure]] as const)(
+    'acknowledges the displayed %s receipt exactly once and waits before closing', async (acknowledge, response) => {
+      const ack = Promise.withResolvers<string>();
+      makeSwap.mockResolvedValueOnce(response);
+      swapReceiptStatus.mockReturnValueOnce(ack.promise);
+      const wrapper = await mountSwap();
+      expect(wrapper.get('[data-testid="settledTransactionHash"]').text()).toBe(hash);
+      expect(swapReceiptStatus).not.toHaveBeenCalled();
+      close(wrapper);
+      close(wrapper);
+      expect(swapReceiptStatus).toHaveBeenCalledExactlyOnceWith({ walletAddress, genesis, hash, acknowledge });
+      expect(wrapper.emitted('close')).toBeUndefined();
+      ack.resolve('cleared');
+      await flushPromises();
+      expect(wrapper.emitted('close')).toEqual([[true]]);
+      expect(makeSwap).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    }
+  );
+
+  it.each(['disconnect', 'timeout', 'changed'])('lets the user leave after an acknowledgment %s', async reason => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    makeSwap.mockResolvedValueOnce(success);
+    if (reason === 'disconnect') swapReceiptStatus.mockRejectedValueOnce(new Error('disconnected'));
+    if (reason === 'timeout') swapReceiptStatus.mockReturnValueOnce(new Promise(() => undefined));
+    if (reason === 'changed') swapReceiptStatus.mockResolvedValueOnce('changed');
+    const wrapper = await mountSwap();
+    close(wrapper);
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(wrapper.emitted('close')).toEqual([[true]]);
+    expect(makeSwap).toHaveBeenCalledOnce();
+    expect(swapReceiptStatus).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['missing genesis', { ...success, swapReceiptGenesis: undefined }],
+    ['invalid genesis', { ...success, swapReceiptGenesis: 'bad' }],
+    ['invalid hash', { ...success, transactionHash: 'bad' }],
+    ['pre-send failure', { ...failure, errors: [{ message: 'wallet_changed' }] }],
+    ['ambiguous failure', { ...failure, errors: [...failure.errors, { message: 'wallet_changed' }] }],
+    ['unknown', { ...soraSubmissionUnknownResponse(new SoraSubmissionUnknownError(hash)), swapReceiptGenesis: genesis }],
+    ['previous swap', { ...success, previousSwap: 'review' }],
+  ] as const)('does not acknowledge a result with %s', async (_, response) => {
+    makeSwap.mockResolvedValueOnce(response);
+    const wrapper = await mountSwap();
+    close(wrapper);
+    expect(wrapper.emitted('close')).toEqual([[true]]);
+    expect(swapReceiptStatus).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+
+  it.each(['changed', 'reselected', 'initial mismatch', 'request changed'])(
+    'keeps the receipt when the wallet context is stale (%s)', async reason => {
+      makeSwap.mockResolvedValueOnce(success);
+      const wrapper = await mountSwap(reason === 'initial mismatch' ? 'other' : walletAddress);
+      const wallet = useAccountsStore().selectedWallet;
+      if (reason === 'changed' || reason === 'reselected') wallet.address = 'other';
+      if (reason === 'reselected' || reason === 'initial mismatch') wallet.address = walletAddress;
+      if (reason === 'request changed') await wrapper.setProps({ tx: { walletAddress: 'other' } });
+      close(wrapper);
+      expect(wrapper.emitted('close')).toEqual([[true]]);
+      expect(swapReceiptStatus).not.toHaveBeenCalled();
+      wrapper.unmount();
+    }
+  );
+
+  it('preserves a displayed result on unmount without explicit dismissal', async () => {
+    makeSwap.mockResolvedValueOnce(success);
+    const wrapper = await mountSwap();
+    expect(wrapper.get('[data-testid="settledTransactionHash"]').text()).toBe(hash);
+    wrapper.unmount();
+    expect(swapReceiptStatus).not.toHaveBeenCalled();
+  });
+
+  it('does not acknowledge a result that arrives after dismissal', async () => {
+    const result = Promise.withResolvers<typeof success>();
+    makeSwap.mockReturnValueOnce(result.promise);
+    const wrapper = await mountSwap();
+    close(wrapper);
+    expect(wrapper.emitted('close')).toEqual([[true]]);
+    wrapper.unmount();
+    result.resolve(success);
+    await flushPromises();
+    expect(swapReceiptStatus).not.toHaveBeenCalled();
+  });
+
+  it('never acknowledges another operation as a swap', async () => {
+    const wrapper = await mountPopup(false, { tx }, walletAddress);
+    transferCallback?.(success);
+    await nextTick();
+    close(wrapper);
+    expect(wrapper.emitted('close')).toEqual([[true]]);
+    expect(swapReceiptStatus).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
+});
+
 describe('confirmation password transaction failures', () => {
   beforeEach(() => vi.clearAllMocks());
+
+  it.each([['pending', 'previousPending'], ['review', 'reviewPrevious']])(
+    'identifies a previous %s swap and never shows the newly requested amount as sent', async (previousSwap, message) => {
+      const hash = 'af'.repeat(32);
+      makeSwap.mockResolvedValue({ ...soraSubmissionUnknownResponse(new SoraSubmissionUnknownError(hash)), previousSwap });
+      const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+      expect(wrapper.get('[data-testid="transactionUnknownMessage"]').text()).toBe(`swapProgress.${message}`);
+      expect(wrapper.get('[data-testid="unknownTransactionHash"]').text()).toBe(hash);
+      expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+      expect(makeSwap).toHaveBeenCalledOnce();
+      wrapper.unmount();
+    }
+  );
+
+  it.each(['addLiquidity', 'removeLiquidity'])('does not turn a %s estimate and XOR fee into a debit', async extrinsicType => {
+    makePool.mockResolvedValueOnce({ status: true });
+    const wrapper = await mountPopup(false, { extrinsicType, currency: { symbol: 'val' }, fee: '0.01' });
+    expect(makePool).toHaveBeenCalledOnce();
+    expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
 
   it.each(['swap', 'addLiquidity', 'bond'])(
     'shows uncertain SORA %s completion without failure or another submission', async (extrinsicType) => {
@@ -107,12 +347,45 @@ describe('confirmation password transaction failures', () => {
     }
   );
 
+  it.each([true, false])('shows a copyable swap hash for the settled status %s', async (status) => {
+    const hash = 'ab'.repeat(32);
+    makeSwap.mockResolvedValueOnce({ status, transactionHash: hash, errors: status ? [] : [{ message: 'sora_swap_dispatch_failed' }] });
+    const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
+    expect(wrapper.get('[data-testid="settledTransactionHash"]').text()).toBe(hash);
+    expect(wrapper.find('[data-testid="copySettledHashBtn"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="transactionUnknownMessage"]').exists()).toBe(false);
+    if (!status) expect(wrapper.get('[data-testid="transactionErrorMessage"]').text()).toBe('swapProgress.dispatchFailed');
+    wrapper.unmount();
+  });
+
+  it('preserves every unit of the fixed input on a settled swap', async () => {
+    makeSwap.mockResolvedValueOnce({ status: true, errors: [] });
+    const amount = '9007199254740993.000000000000000001';
+    const wrapper = await mountPopup(false, {
+      extrinsicType: 'swap', amount, currency: { symbol: 'xor' }, fee: '0', tx: { isExchangeB: false },
+    });
+    expect(wrapper.get('[data-testid="confirmedTransferAmount"]').text()).toBe('-9,007,199,254,740,993.000000000000000001 XOR');
+    wrapper.unmount();
+  });
+
+  it('shows the fixed output without reporting the estimated source debit or its fiat price as final', async () => {
+    makeSwap.mockResolvedValueOnce({ status: true, errors: [] });
+    const wrapper = await mountPopup(false, {
+      extrinsicType: 'swap', amount: '1.5', value: '999', currency: { symbol: 'xor' }, fee: '0',
+      tx: { isExchangeB: true, amountB: '2.000000000000000001', symbolB: 'val' },
+    });
+    expect(wrapper.get('[data-testid="confirmedTransferAmount"]').text()).toBe('+2.000000000000000001 VAL');
+    expect(wrapper.find('[data-testid="confirmedTransferValue"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('warns that a SORA swap may have been submitted even when no hash was received', async () => {
     makeSwap.mockResolvedValue(soraSubmissionUnknownResponse(new SoraSubmissionUnknownError()));
     const wrapper = await mountPopup(false, { extrinsicType: 'swap' });
 
     expect(wrapper.get('[data-testid="transactionUnconfirmedMessage"]').text())
       .toBe('assets.transactionStatusUnknownDetails');
+    expect(wrapper.find('[data-testid="confirmedTransferAmount"]').exists()).toBe(false);
     expect(wrapper.find('[data-testid="transactionErrorMessage"]').exists()).toBe(false);
     expect(makeSwap).toHaveBeenCalledTimes(1);
     wrapper.unmount();
@@ -319,5 +592,56 @@ describe('a send from an account that waits for a password', () => {
 
     expect(wrapper.get('[data-testid="transactionErrorMessage"]').text()).toBe('assets.transactionFailedDetails');
     expect(wrapper.find('[data-testid="unlockAccountBtn"]').exists()).toBe(false);
+  });
+});
+
+describe('NFT result explorer', () => {
+  const hash = '0x' + 'ab'.repeat(32);
+  afterEach(() => vi.restoreAllMocks());
+
+  it('uses the transaction template for the selected network including its path and query', async () => {
+    const open = vi.spyOn(window, 'open').mockImplementation(() => null);
+    vi.mocked(sendNft).mockResolvedValueOnce({ status: true, hash, errors: [] });
+    const view = await mountPopup(false, { extrinsicType: 'nft', tx: { network: 'Ethereum' } });
+    useNetworksStore().allNetworks = (registry as unknown as NetworkJson[]).filter(({ name }) => name === 'Ethereum');
+    await nextTick();
+    await view.get('[data-testid="viewInEtherscanBtn"]').trigger('click');
+    expect(open.mock.calls[0][0]).toBe(`https://www.okx.com/web3/explorer/eth/tx/${hash}?channelID=flessw`);
+    view.unmount();
+  });
+
+  it('shows the recoverable hash and no success mark while an NFT receipt is unknown', async () => {
+    vi.mocked(sendNft).mockResolvedValueOnce({
+      status: false, outcome: 'unknown', transactionHash: hash, errors: [{ message: 'evm_broadcast_ambiguous' }],
+    });
+    const view = await mountPopup(false, { extrinsicType: 'nft', tx: { network: 'Ethereum' } });
+    useNetworksStore().allNetworks = (registry as unknown as NetworkJson[]).filter(({ name }) => name === 'Ethereum');
+    await nextTick();
+    expect(view.get('[data-testid="unknownTransactionHash"]').text()).toBe(hash);
+    expect(view.find('[data-testid="nftSuccessMsg"]').exists()).toBe(false);
+    expect(view.find('.icon-check').exists()).toBe(false);
+    expect(view.find('[data-testid="viewInEtherscanBtn"]').exists()).toBe(true);
+    expect(view.findAll('.copy-hash')).toHaveLength(1);
+    view.unmount();
+  });
+
+  it('retains the hash and explorer on a reverted NFT send', async () => {
+    vi.mocked(sendNft).mockResolvedValueOnce({ status: false, hash, errors: [] });
+    const view = await mountPopup(false, { extrinsicType: 'nft', tx: { network: 'Ethereum' } });
+    useNetworksStore().allNetworks = (registry as unknown as NetworkJson[]).filter(({ name }) => name === 'Ethereum');
+    await nextTick();
+    expect(view.find('[data-testid="transactionErrorMessage"]').exists()).toBe(true);
+    expect(view.find('[data-testid="nftSuccessMsg"]').exists()).toBe(false);
+    expect(view.find('[data-testid="copyHashBtn"]').exists()).toBe(true);
+    expect(view.find('[data-testid="viewInEtherscanBtn"]').exists()).toBe(true);
+    view.unmount();
+  });
+
+  it('keeps the hash available without offering a missing explorer', async () => {
+    vi.mocked(sendNft).mockResolvedValueOnce({ status: true, hash, errors: [] });
+    const view = await mountPopup(false, { extrinsicType: 'nft', tx: { network: 'unknown' } });
+    expect(view.find('[data-testid="copyHashBtn"]').exists()).toBe(true);
+    expect(view.find('[data-testid="viewInEtherscanBtn"]').exists()).toBe(false);
+    view.unmount();
   });
 });

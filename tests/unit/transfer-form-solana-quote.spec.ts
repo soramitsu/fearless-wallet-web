@@ -42,7 +42,7 @@ function context(overrides: Record<string, unknown> = {}) {
     isQuotedTransferNetwork: true,
     isValidAddressByNetwork: true,
     isValidRecipientAddress: true,
-    solanaPriceHint: null,
+    maxRateHint: null,
     solanaQuote: null,
     syncedAmount: '',
     syncedAssetId: 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v',
@@ -104,6 +104,20 @@ describe('Solana quote on the send form', () => {
     expect(form.solanaQuote).toBeNull();
     expect(form.syncedFee).toBe('');
     clearTimeout(form.timeoutSubscription as ReturnType<typeof setTimeout>);
+  });
+
+  it('forwards the reviewed token sources and clears them when the amount changes', () => {
+    const tokenPlan = {
+      owner: WALLET_SOLANA_ADDRESS,
+      recipient: RECIPIENT,
+      debits: [{ address: 'first', amount: '8' }, { address: 'second', amount: '4.5' }],
+    };
+    const form = context({ solanaQuote: quote({ tokenPlan }), syncedAmount: '12.5', syncedFee: '0.00204528' });
+    expect(component.computed.tx.call(form)).toMatchObject({ solanaTokenPlan: tokenPlan });
+    component.methods.calculateFee.call(form);
+    clearTimeout(form.timeoutSubscription as ReturnType<typeof setTimeout>);
+    expect(form.solanaQuote).toBeNull();
+    expect(component.computed.tx.call(form)).toMatchObject({ solanaTokenPlan: undefined });
   });
 
   it('sends the reviewed fee ceiling and the priority fee the user reviewed', () => {
@@ -176,6 +190,8 @@ describe('Solana quote on the send form', () => {
     it.each([
       ['asset', { syncedAssetId: 'SOL' }],
       ['network', { syncedNetwork: 'Solana Devnet' }],
+      ['sender', { transactionAddress: 'another-account' }],
+      ['recipient', { syncedRecipient: 'another-recipient' }],
     ])("does not carry Max's price to another %s", async (_label, change) => {
       const form = context();
 

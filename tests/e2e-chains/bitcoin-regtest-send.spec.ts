@@ -14,8 +14,14 @@ import { toRegtestAddress, toTestnetAddress } from '../../scripts/local-chains/e
 import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSends';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
+import { setBitcoinRecovery } from '@/util/bitcoinRecovery';
 import { WalletEcosystem } from '@/interfaces';
 import { deriveBitcoinReceiveAddress, getBitcoinReceivePath } from '@/util/bitcoinKeyring';
+
+vi.mock('@extension-base/stores/Storage', () => {
+  const settings: Record<string, unknown> = {};
+  return { storage: { get: async () => settings, set: async (value: object) => Object.assign(settings, value) } };
+});
 
 // Modules see Vite's `process` polyfill; the runner's variables live on Node's own process.
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -27,7 +33,7 @@ const SATS = 100_000_000;
 type RpcTx = {
   confirmations?: number;
   txid: string;
-  vin: Array<{ sequence: number; txid: string; vout: number }>;
+  vin: Array<{ scriptSig: { hex: string }; sequence: number; txid: string; vout: number }>;
   vout: Array<{ n: number; scriptPubKey: { address?: string }; value: number }>;
   vsize: number;
 };
@@ -296,5 +302,43 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     await mine(1);
     expect(await received(recipient)).toBe(maxSats);
     expect((await quote(recipient, '0')).spendable).toBe('0');
+  });
+
+  it('recovers both BIP49 branches, requires fresh approval, then spends mixed inputs with native change', async () => {
+    const recipient = await newRecipient('bech32');
+    for (const change of [0, 1]) {
+      const address = deriveBitcoinReceiveAddress({
+        mnemonicOrSeed: mnemonic, network: 'testnet', path: getBitcoinReceivePath('testnet', 2, change, 49),
+      });
+      await rpc.call('sendtoaddress', [address, 0.04], 'miner');
+    }
+    await rpc.call('sendtoaddress', [toRegtestAddress(walletAddress), 0.04], 'miner');
+    await mine();
+    const { broadcasts, client } = recording();
+    const amount = '0.1';
+    expect((await quote(recipient, amount)).includesWrapped).toBeUndefined();
+    await setBitcoinRecovery(walletAddress, true);
+    try {
+      const reviewed = await quote(recipient, amount);
+      expect(reviewed).toMatchObject({ includesWrapped: true, spendable: '0.12' });
+      await expect(send(recipient, amount, client)).rejects.toThrow('transfer_fee_approval_required');
+      expect(broadcasts).toHaveLength(0);
+      await send(recipient, amount, client, {
+        bitcoinIncludeWrapped: true, bitcoinFeeRateSatPerVbyte: reviewed.feeRateSatPerVbyte,
+      });
+      const tx = await decode(broadcasts[0]);
+      expect(tx.vin).toHaveLength(3);
+      expect(tx.vin.filter((input) => /^160014[0-9a-f]{40}$/u.test(input.scriptSig.hex))).toHaveLength(2);
+      expect(tx.vin.filter((input) => !input.scriptSig.hex)).toHaveLength(1);
+      const change = tx.vout.find(({ scriptPubKey }) => scriptPubKey.address !== toRegtestAddress(recipient))!;
+      expect(changeAddresses).toContain(change.scriptPubKey.address);
+      const fee = toSats(0.02) - toSats(change.value);
+      expect(fee).toBe(toSats(Number(reviewed.fee)));
+      expect(fee / tx.vsize).toBeGreaterThanOrEqual(reviewed.feeRateSatPerVbyte);
+      await mine();
+      expect(await received(recipient)).toBe(toSats(0.1));
+    } finally {
+      await setBitcoinRecovery(walletAddress, false);
+    }
   });
 });

@@ -58,6 +58,7 @@ export function requestBinding(value, audience) {
 // or largeBlob extension output to an adapter. Native clients must strip it
 // BEFORE HTTP serialization; rejection here cannot undo transmission.
 export function credentialResponse(value, kind, { allowNullUserHandle = false } = {}) {
+  if (kind !== 'registration' && kind !== 'authentication') deny('invalid_request');
   exact(value, Object.hasOwn(value ?? {}, 'authenticatorAttachment')
     ? ['id', 'rawId', 'type', 'response', 'clientExtensionResults', 'authenticatorAttachment']
     : ['id', 'rawId', 'type', 'response', 'clientExtensionResults']);

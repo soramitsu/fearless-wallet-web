@@ -375,6 +375,16 @@ describe('SolanaBalanceService', () => {
     expect(client.getTokenMetadataBatch).toHaveBeenCalledWith([SPL_MINT]);
   });
 
+  it('never double-counts a source repeated by the balance provider', async () => {
+    const { state } = createState();
+    const token = tokenBalance(SPL_MINT, '8', 6, 'spl-token');
+    const client = { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [token, token])) };
+    const service = new SolanaBalanceService(state, client);
+    await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] }))
+      .resolves.toEqual([]);
+    expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS]).toHaveLength(1);
+  });
+
   it('rejects conflicting program identity for the same mint instead of overwriting it', async () => {
     const { state } = createState();
     const first = tokenBalance(SPL_MINT, '1', 6, 'spl-token');

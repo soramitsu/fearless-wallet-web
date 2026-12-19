@@ -50,6 +50,17 @@
           </p>
 
           <fieldset v-if="request.accounts.length" class="ton-connect__accounts" :disabled="!!pending">
+            <legend>{{ t('common.network') }}</legend>
+            <label class="ton-connect__account">
+              <input v-model="network" type="radio" name="ton-connect-network" value="-239" />
+              {{ t('tonConnect.mainnet') }}
+            </label>
+            <label class="ton-connect__account">
+              <input v-model="network" type="radio" name="ton-connect-network" value="-3" />
+              {{ t('tonConnect.testnet') }}
+            </label>
+          </fieldset>
+          <fieldset v-if="request.accounts.length" class="ton-connect__accounts" :disabled="!!pending">
             <legend>{{ t('irohaConnectPage.account') }}</legend>
             <label v-for="account in request.accounts" :key="account.address" class="ton-connect__account">
               <input
@@ -119,6 +130,7 @@ const request = computed(() => extensionStore.tonConnectRequests[0]);
 const requestKey = computed(() => (request.value ? JSON.stringify(request.value) : ''));
 const requester = computed(() => signingRequester(request.value?.origin ?? ''));
 const selected = ref('');
+const network = ref<'-239' | '-3'>('-239');
 const pending = ref<'approve' | 'reject' | null>(null);
 const actionError = ref(false);
 const actionErrorElement = ref<HTMLElement | null>(null);
@@ -183,7 +195,7 @@ const act = async (action: 'approve' | 'reject') => {
   actionError.value = false;
   try {
     if (action === 'reject') await extensionStore.rejectTonConnect(captured.id);
-    else if (await extensionStore.approveTonConnect({ id: captured.id, address: selected.value }))
+    else if (await extensionStore.approveTonConnect({ id: captured.id, address: selected.value, network: network.value }))
       notify({ title: t('authorize.connectedTo', { url: requester.value.domain }), message: '', type: 'info' });
     else throw new Error('TON Connect request was not approved');
   } catch (error) {
@@ -213,6 +225,7 @@ watch(
   () => {
     iconFailed.value = false;
     actionError.value = false;
+    network.value = '-239';
     selected.value = request.value?.defaultAddress ?? request.value?.accounts[0]?.address ?? '';
     void checkSite();
     leaveEmpty();

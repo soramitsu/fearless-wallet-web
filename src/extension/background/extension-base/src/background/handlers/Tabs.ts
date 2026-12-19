@@ -181,12 +181,18 @@ export default class Tabs {
     const cb = this.state.subscriptionService.createSubscription<'solana(events.subscribe)'>(id, port);
     let previousPayload = '';
     let active = true;
+    let latest: symbol;
 
     const emitIfChanged = async (): Promise<void> => {
+      const ticket = Symbol();
+      latest = ticket;
       const payload = await this.solanaAccountsAuthorized(url);
       const nextPayload = JSON.stringify(payload);
 
-      if (!active || nextPayload === previousPayload) return;
+      if (!active || ticket !== latest || nextPayload === previousPayload) return;
+      if (!payload.accounts.every(({ address }) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'solanaAuthorizedAccount', address)
+      )) return;
 
       previousPayload = nextPayload;
       cb(payload);
@@ -262,12 +268,18 @@ export default class Tabs {
     const cb = this.state.subscriptionService.createSubscription<'iroha(events.subscribe)'>(id, port);
     let previousPayload = '';
     let active = true;
+    let latest: symbol;
 
     const emitIfChanged = async (): Promise<void> => {
+      const ticket = Symbol();
+      latest = ticket;
       const payload = await this.irohaAccountsAuthorized(url, request);
       const nextPayload = JSON.stringify(payload);
 
-      if (!active || nextPayload === previousPayload) return;
+      if (!active || ticket !== latest || nextPayload === previousPayload) return;
+      if (!payload.accounts.every(({ address }) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'irohaAuthorizedAccount', address)
+      )) return;
 
       previousPayload = nextPayload;
       cb(payload);

@@ -8,6 +8,7 @@ import {
   getBitcoinReceivePath,
   type BitcoinDerivationNetwork,
 } from '@/util/bitcoinKeyring';
+import { bitcoinAddressKey } from '@/util/bitcoin';
 import { UNIVERSAL_WALLET_BITCOIN_NETWORKS } from '@/consts/universalWallet';
 
 type BitcoinDiscoveryClient = Pick<BitcoinEsploraClient, 'getAddress'>;
@@ -37,6 +38,9 @@ type BitcoinDiscoveryResult = {
 
 type DiscoverBitcoinReceiveAddressesParams = {
   change?: 0 | 1;
+  purpose?: 84 | 49;
+  assertCurrent?: () => void;
+  assertWrapped?: () => Promise<void>;
   client?: BitcoinDiscoveryClient;
   gapLimit?: number;
   maxLookahead?: number;
@@ -73,6 +77,9 @@ const MAX_BITCOIN_SATOSHIS = 2_100_000_000_000_000;
 
 export async function discoverBitcoinReceiveAddresses({
   change = 0,
+  purpose = 84,
+  assertCurrent,
+  assertWrapped,
   client,
   gapLimit,
   maxLookahead = BITCOIN_DISCOVERY_DEFAULT_MAX_LOOKAHEAD,
@@ -92,7 +99,9 @@ export async function discoverBitcoinReceiveAddresses({
   let lastUsedIndex: number | null = null;
 
   while (consecutiveUnused < resolvedGapLimit && index < maxLookahead) {
-    const path = getBitcoinReceivePath(network, index, change);
+    const path = getBitcoinReceivePath(network, index, change, purpose);
+    if (purpose === 49 && assertWrapped) await assertWrapped();
+    assertCurrent?.();
     const address = deriveBitcoinReceiveAddress({ mnemonicOrSeed, network, passphrase, path });
     const stats = await indexer.getAddress(address);
     const txCount = getTransactionCount(stats);
@@ -123,8 +132,8 @@ export async function discoverBitcoinReceiveAddresses({
   if (consecutiveUnused < resolvedGapLimit) throw new BitcoinDiscoveryError('bitcoin_discovery_lookahead_exhausted');
 
   const nextReceiveIndex = (lastUsedIndex ?? -1) + 1;
-  const nextReceivePath = getBitcoinReceivePath(network, nextReceiveIndex, change);
-  const nextReceiveAddress = deriveBitcoinReceiveAddress({ mnemonicOrSeed, network, passphrase, path: nextReceivePath });
+  const nextReceivePath = getBitcoinReceivePath(network, nextReceiveIndex, change, purpose);
+  const nextReceiveAddress = addresses[nextReceiveIndex].address;
   const usedAddresses = addresses.filter(({ used }) => used);
 
   return {
@@ -140,14 +149,23 @@ export async function discoverBitcoinReceiveAddresses({
 }
 
 export async function discoverBitcoinWalletAddresses(
-  params: Omit<DiscoverBitcoinReceiveAddressesParams, 'change'>
+  { includeWrapped = false, ...params }: Omit<DiscoverBitcoinReceiveAddressesParams, 'change' | 'purpose'> & { includeWrapped?: boolean }
 ): Promise<BitcoinWalletDiscoveryResult> {
   const [receive, change] = await Promise.all([
-    discoverBitcoinReceiveAddresses({ ...params, change: 0 }),
-    discoverBitcoinReceiveAddresses({ ...params, change: 1 }),
+    discoverBitcoinReceiveAddresses({ ...params, purpose: 84, change: 0 }),
+    discoverBitcoinReceiveAddresses({ ...params, purpose: 84, change: 1 }),
   ]);
   const addresses = [...receive.addresses, ...change.addresses];
-  const uniqueAddresses = new Set(addresses.map(({ address }) => address.toLowerCase()));
+  // Finish the native branches first to keep the same concurrency and independent gap limits.
+  // Receive and change stay on BIP84 even if only the older account has coins.
+  if (includeWrapped === true) {
+    const wrapped = await Promise.all([
+      discoverBitcoinReceiveAddresses({ ...params, change: 0, purpose: 49 }),
+      discoverBitcoinReceiveAddresses({ ...params, change: 1, purpose: 49 }),
+    ]);
+    for (const branch of wrapped) addresses.push(...branch.addresses);
+  }
+  const uniqueAddresses = new Set(addresses.map(({ address }) => bitcoinAddressKey(address)));
 
   if (uniqueAddresses.size !== addresses.length) throw new BitcoinDiscoveryError('duplicate_discovered_address');
 

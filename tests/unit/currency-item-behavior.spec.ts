@@ -79,6 +79,22 @@ describe('wallet asset list rows', () => {
     expect(vm.activeNetworks.map((item: { name: string }) => item.name)).toEqual(selection === 'Polkadot' ? ['Polkadot','Ethereum'] : ['Polkadot']);
     if (selection === 'Polkadot') expect(vm.networkBadges.map((item: { name: string }) => item.name)).toEqual(['Polkadot']);
   });
+  it('keeps unrelated mobile chains out of grouped and individual network badges', async () => {
+    boundary.accounts.selectedWallet.isMobile = true;
+    boundary.accounts.accounts[0].chains = ['1'];
+    boundary.networks.values = [
+      network('Ethereum', { ecosystem: 'ethereum', chainId: '1' }),
+      network('Optimism', { ecosystem: 'ethereum', chainId: '10' }),
+    ];
+    const { wrapper, vm } = render({ assetData: asset({
+      mainNetwork: 'Ethereum', balances: [row('Ethereum'), row('Optimism')],
+    }) });
+    expect(vm.networkBadges.map((item: { name: string }) => item.name)).toEqual(['Ethereum']);
+    await wrapper.setProps({ selectedNetwork: 'Optimism' });
+    expect(vm.networkBadges).toEqual([]);
+    await wrapper.setProps({ selectedNetwork: 'Ethereum' });
+    expect(vm.networkBadges).toEqual([expect.objectContaining({ name: 'Ethereum' })]);
+  });
   it('restricts mobile badges to the account-approved chains and collapses many badges', () => {
     boundary.accounts.selectedWallet.isMobile = true; boundary.accounts.accounts[0].chains = ['polkadot'];
     const { vm } = render({ assetData: asset({ balances: [row(), row('Ethereum')] }) });

@@ -1,8 +1,8 @@
 import type { NetworkJson } from '@extension-base/types';
-import type { PortfolioAsset, PortfolioNetworkSection } from '@/portfolio/assetIdentity';
 import type { CanonicalMemberRole } from '@/portfolio/canonicalGroups';
 import type { PortfolioSort } from '@/portfolio/portfolioViewSettings';
 import type { CanonicalGroup, CanonicalGroupIndex } from '@/portfolio/tokenGroups';
+import { sharedAssetPrice, type PortfolioAsset, type PortfolioNetworkSection } from '@/portfolio/assetIdentity';
 import { FPNumber } from '@/sora/number';
 
 /** One network of a token row: the portfolio asset on that network, with its role when it is a group member. */
@@ -197,6 +197,14 @@ export function buildTokenRows({
       return left.valueOrder - right.valueOrder;
     })
     .map(({ row }) => row);
+}
+
+/** Ignore empty networks while the wallet holds this token anywhere. */
+export function tokenRowPrice(row: PortfolioTokenRow) {
+  const funded = row.children.filter(({ asset }) => asset.hasBalance);
+  const members = funded.length ? funded : [...row.children, ...row.zeroChildren];
+
+  return sharedAssetPrice(members.map(({ asset }) => asset));
 }
 
 /**

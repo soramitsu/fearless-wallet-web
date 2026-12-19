@@ -75,7 +75,7 @@ vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
 }));
 
-import { makeTonTransfer } from '@extension-base/api/ton/transfer';
+import { makeTonTransfer, quoteTonTransfer } from '@extension-base/api/ton/transfer';
 import Extension from '@extension-base/background/handlers/Extension';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import { TonBalance } from '@extension-base/services/ton-balance/TonBalance';
@@ -88,13 +88,13 @@ import androidVectors from '../fixtures/ton/ton-android-4.2.0-vectors.json';
 import bip39Vectors from '../fixtures/ton/ton-bip39-3.0.5-vectors.json';
 import nativeVectors from '../fixtures/ton/ton-native-3.0.5-vectors.json';
 import type { TonStoreAccount } from '@extension-base/stores/TonStore';
-import type { BalanceItem } from '@extension-base/api/evm/types';
 import type State from '@extension-base/background/handlers/State';
 import type { TonImportCandidateInfo } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import { WalletEcosystem } from '@/interfaces';
 import {
   createTonWalletContractV4R2,
+  deriveCompatibleTonKeyPair,
   deriveTonAccount,
   deriveTonImportCandidates,
   deriveTonImportChoice,
@@ -109,6 +109,24 @@ const PBKDF2_SUITE = { timeout: 120_000 };
 const MASTER_PASSWORD = 'current master password';
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const payload = Buffer.from('TON import chooser fixture');
+
+async function verifyCandidate(text: string, choice: TonImportChoice, phrase: string, publicKeyHex: string) {
+  expect(Reflect.ownKeys(choice).sort()).toEqual(['address', 'derivation', 'publicKey']);
+  const chosen = await deriveTonImportChoice(text, choice);
+  expect(chosen.phrase).toBe(phrase);
+  expect(chosen).not.toHaveProperty('secretKey');
+  const pair = await deriveCompatibleTonKeyPair(chosen.phrase.split(' '), chosen.publicKey);
+  try {
+    const key = Buffer.from(pair.secretKey);
+    try {
+      expect(signVerify(payload, sign(payload, key), Buffer.from(publicKeyHex, 'hex'))).toBe(true);
+    } finally {
+      key.fill(0);
+    }
+  } finally {
+    pair.secretKey.fill(0);
+  }
+}
 
 // Written by the 3.0.5 libraries (scripts/generate-ton-legacy-vectors.mjs). Public test phrases: never fund them.
 const [REAL_BUILD] = bip39Vectors.vectors;
@@ -125,10 +143,10 @@ describe('TON import candidates', PBKDF2_SUITE, () => {
 
     expect(rest).toEqual([]);
     expect(universal).toMatchObject({ derivation: 'universal', address: deriveTonAccount({ mnemonic: vector.mnemonic }).address });
-    expect(legacy).toMatchObject({ derivation: 'fearless-legacy', address: vector.address, phrase: vector.mnemonic });
+    expect(legacy).toMatchObject({ derivation: 'fearless-legacy', address: vector.address });
     expect(hex(legacy.publicKey)).toBe(vector.publicKeyHex);
     expect(universal.address).not.toBe(legacy.address);
-    expect(signVerify(payload, sign(payload, Buffer.from(legacy.secretKey)), Buffer.from(vector.publicKeyHex, 'hex'))).toBe(true);
+    await verifyCandidate(vector.mnemonic, legacy, vector.mnemonic, vector.publicKeyHex);
   });
 
   it('includes the address the real 3.0.5 build stored', async () => {
@@ -166,9 +184,9 @@ describe('TON import candidates', PBKDF2_SUITE, () => {
       const candidates = await deriveTonImportCandidates(vector.mnemonic);
 
       expect(candidates).toHaveLength(1);
-      expect(candidates[0]).toMatchObject({ derivation: 'native', address: vector.address, phrase: vector.mnemonic });
+      expect(candidates[0]).toMatchObject({ derivation: 'native', address: vector.address });
       expect(hex(candidates[0].publicKey)).toBe(vector.publicKeyHex);
-      expect(signVerify(payload, sign(payload, Buffer.from(candidates[0].secretKey)), Buffer.from(vector.publicKeyHex, 'hex'))).toBe(true);
+      await verifyCandidate(vector.mnemonic, candidates[0], vector.mnemonic, vector.publicKeyHex);
     }
   });
 
@@ -200,7 +218,8 @@ describe('TON import candidates', PBKDF2_SUITE, () => {
     const candidates = await deriveTonImportCandidates(typed);
 
     // 3.0.5 refused irregular spacing and capitals, so its addresses come from the tidied phrase.
-    expect(candidates.map(({ derivation, address, phrase }) => ({ derivation, address, phrase }))).toEqual([
+    const choices = await Promise.all(candidates.map((choice) => deriveTonImportChoice(typed, choice)));
+    expect(choices.map(({ derivation, address, phrase }) => ({ derivation, address, phrase }))).toEqual([
       { derivation: 'universal', address: universal.address, phrase: REAL_BUILD.mnemonic },
       { derivation: 'fearless-legacy', address: legacy.address, phrase: REAL_BUILD.mnemonic },
       { derivation: 'as-typed', address: expect.any(String), phrase: typed },
@@ -278,12 +297,12 @@ describe('TON import candidates for phrases from the Android app', PBKDF2_SUITE,
 
       expect(stored, `${vector.kind} ${vector.variant}`).toMatchObject({ derivation: expectedDerivation(vector) });
       // The phrase that is saved is the one that opens the key: exactly as typed, or tidied when that is the same.
-      expect(stored!.phrase).toBe(vector.sameKeyAsNormalized ? normalizeTonImportPhrase(vector.typedText) : vector.typedText);
+      const phrase = vector.sameKeyAsNormalized ? normalizeTonImportPhrase(vector.typedText) : vector.typedText;
+      await verifyCandidate(vector.typedText, stored!, phrase, vector.publicKeyHex);
       // The v4R2 address helper is checked against the addresses 3.0.5 stored above.
       expect(stored!.address).toBe(
         createTonWalletContractV4R2(Buffer.from(vector.publicKeyHex, 'hex')).address.toString({ bounceable: false, urlSafe: true })
       );
-      expect(signVerify(payload, sign(payload, Buffer.from(stored!.secretKey)), Buffer.from(vector.publicKeyHex, 'hex'))).toBe(true);
       // The tidied phrase alone would open a different address.
       if (!vector.sameKeyAsNormalized) {
         const tidied = await deriveTonImportCandidates(normalizeTonImportPhrase(vector.typedText));
@@ -339,8 +358,8 @@ async function background(lookup: (address: string) => unknown = () => { throw n
   const state = {
     keyringService,
     getTonApiMap: tonApi,
-    networkService: { networksGithub: [tonNetwork], networkValues: [tonNetwork], tonApiHandler: { initApi, destroyApi } },
-    balanceService: { setBalanceItem },
+    networkService: { networkMap: { [NETWORK_NAME]: tonNetwork }, networksGithub: [tonNetwork], networkValues: [tonNetwork], tonApiHandler: { initApi, destroyApi } },
+    balanceService: { setBalanceItem, balanceMap: {} },
     updateCurrentAccount: vi.fn(),
   } as unknown as State;
   (state.balanceService as { tonBalanceService: TonBalance }).tonBalanceService = new TonBalance(state);
@@ -372,17 +391,14 @@ const tonPublicAccount = (record: TonStoreAccount) =>
 
 async function signedBy(state: State, sendBlockchainMessage: ReturnType<typeof vi.fn>, from: string, publicKeyHex: string) {
   deployedWallets.add(friendly(from));
-  await makeTonTransfer(
-    {
-      balance: { walletAddress: undefined } as unknown as BalanceItem,
-      networkKey: NETWORK_NAME,
-      from,
-      to: bip39Vectors.vectors[1].address,
-      amount: '0.5',
-      assetId: 'ton',
-    },
-    state
-  );
+  const assetId = tonNetwork.assets[0].id;
+  const request = { networkKey: NETWORK_NAME, from, to: bip39Vectors.vectors[1].address, amount: '0.5', assetId };
+  state.balanceService.balanceMap[from] = [{ balances: [{
+    id: assetId, name: NETWORK_NAME, type: 'normal', isUtility: true, precision: 9, state: 'ready',
+  }] }] as never;
+  const { tonTransferPlan } = quoteTonTransfer(request, state);
+
+  await makeTonTransfer({ ...request, tonTransferPlan }, state);
   const [{ boc }] = sendBlockchainMessage.mock.calls.at(-1) as [{ boc: Cell }];
   const message = loadMessage(boc.beginParse());
   const body = message.body.beginParse();

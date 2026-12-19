@@ -1,6 +1,7 @@
 <template>
   <AboveForm :fullScreen="true" :header="network" @closeHandler="closeStake">
-    <div class="my-stake">
+    <Loader v-if="!stakingNetwork || !stakingCurrency" data-testid="loadingStake" />
+    <div v-else class="my-stake">
       <div class="action-buttons">
         <BorderButton
           v-if="showBondExtraBtn"
@@ -77,6 +78,10 @@
               @update:activeTabName="updateActiveTabName"
             />
 
+            <div v-if="historyFailed" role="alert">
+              {{ $t('assets.historyUnavailable') }}
+              <button type="button" data-testid="retryStakeHistory" @click="loadHistory">{{ $t('ux.retry') }}</button>
+            </div>
             <About
               v-if="isAbout"
               data-testid="about"
@@ -126,7 +131,7 @@
       <HistoryDetailsForm
         v-if="showHistoryDetailsForm"
         :historyElement="historyElement"
-        :assetId="stakingAssetId"
+        :assetId="historyElement.method === 'rewarded' ? rewardedAssetId : stakingAssetId"
         :selectedNetwork="network"
         @handlerClose="closeHistoryDetailsForm"
       />
@@ -147,7 +152,8 @@ import { getUtilityAsset } from '@/helpers/currencies';
 import { SORA_REWARD_ASSET } from '@/consts/sora';
 import YourValidatorsManagement from '@/screens/staking/myStake/validators/YourValidatorsManagement.vue';
 import PendingRewardForm from '@/screens/staking/myStake/rewards/PendingRewardForm.vue';
-import { isSora } from '@/helpers';
+import { isSameString, isSora } from '@/helpers';
+import { soraHistoryAssets } from '@/history/accountHistory';
 import { Components } from '@/router/routes';
 import HistoryDetailsForm from '@/screens/wallet&asset/asset/HistoryDetailsForm.vue';
 import { useStakingStore } from '@/stores/staking';
@@ -193,6 +199,8 @@ export default defineComponent({ name: 'MyStake',
       showPayeeForm: false,
       showPendingRewardForm: false,
       historyElement: null,
+      historyFailed: false,
+      historyRequest: 0,
     };
   },
   computed: {
@@ -308,44 +316,38 @@ export default defineComponent({ name: 'MyStake',
     network() {
       return this.$route.params.network;
     },
-    stakingAssetId() {
-      if (this.accountsStore.balances.length === 0) return '';
-
-          const { groupId } = getUtilityAsset(this.accountsStore.balances, this.network);
-
-          return groupId;
-    },
-    rewardedAssetId() {
-      if (isSora(this.network)) {
-            const { groupId } = this.accountsStore.balances.find(({ symbol }) => symbol === SORA_REWARD_ASSET)!;
-
-            return groupId;
-          }
-
-          // стейкается всегда утилити токен, он же является ревард токеном
-          return this.stakingAssetId;
-    },
     stakingCurrency() {
-      return this.accountsStore.balances.find(({ groupId }) => groupId === this.stakingAssetId);
+      return getUtilityAsset(this.accountsStore.balances, this.network);
+    },
+    stakingAssetId() {
+      return this.stakingCurrency?.groupId ?? '';
+    },
+    historyAssets() {
+      return soraHistoryAssets(this.networksStore.getNetwork(this.network)?.assets);
     },
     rewardedCurrency() {
-      return this.accountsStore.balances.find(({ groupId }) => groupId === this.rewardedAssetId);
+      if (!isSora(this.network)) return this.stakingCurrency;
+      const { reward, rewardAsset } = this.historyAssets;
+      const group = this.accountsStore.balances.find(({ symbol, balances }) =>
+        balances.some((item) => isSameString(item.name, this.network) &&
+          (item.id === rewardAsset || (!item.id && isSameString(symbol, SORA_REWARD_ASSET))))
+      );
+      // Recovery actions can open before the wallet has loaded its VAL balance.
+      return group ?? { groupId: rewardAsset, symbol: reward?.symbol ?? SORA_REWARD_ASSET, priceId: reward?.priceId };
     },
-    history() {
-      if (!this.network) return [];
-
-          const stashHistory =
-            this.networksStore.getHistory(this.stakingAssetId, this.network.toLowerCase(), this.stakingNetwork.stashAddress)
-              ?.nodes ?? [];
-
-          const payeeHistory =
-            this.networksStore.getHistory(this.stakingAssetId, this.network.toLowerCase(), this.stakingNetwork.payeeAddress)
-              ?.nodes ?? [];
-
-          return [...stashHistory, ...payeeHistory];
+    rewardedAssetId() {
+      return this.rewardedCurrency?.groupId ?? '';
+    },
+    historyTarget() {
+      const position = this.stakingNetwork;
+      const chainId = this.networksStore.getNetwork(this.network)?.chainId;
+      return JSON.stringify([this.accountsStore.selectedWallet.address, this.network, chainId, this.stakingAssetId,
+        this.historyAssets.nativeAsset, this.historyAssets.rewardAsset, position?.stashAddress,
+        position?.payeeAddress, position?.isOtherPayee]);
     },
   },
   watch: {
+    historyTarget: { immediate: true, handler: 'loadHistory' },
     'accountsStore.selectedWallet.address'() {
       this.closeStakingManagement();
       this.showYourValidatorsForm = false;
@@ -361,8 +363,6 @@ export default defineComponent({ name: 'MyStake',
   },
   created() {
     if (this.$route.params.paramsLoaded !== 'true') void this.refreshStakingParams();
-
-        this.loadHistory();
   },
   methods: {
     async refreshStakingParams() {
@@ -373,20 +373,29 @@ export default defineComponent({ name: 'MyStake',
       }
     },
     async loadHistory() {
-      if (this.history.length !== 0) return;
-
-          this.networksStore.fetchHistory({
-            networkName: this.network,
-            assetId: this.stakingAssetId,
-            address: this.stakingNetwork.stashAddress,
-          });
-
-          if (this.stakingNetwork.isOtherPayee)
-            this.networksStore.fetchHistory({
-              networkName: this.network,
-              assetId: this.stakingAssetId,
-              address: this.stakingNetwork.payeeAddress,
-            });
+      const request = ++this.historyRequest;
+      this.historyFailed = false;
+      this.historyElement = null;
+      const networkName = this.network;
+      const position = this.stakingNetwork;
+      if (!networkName || !position?.stashAddress || !this.stakingAssetId) return;
+      const { nativeAsset, rewardAsset } = this.historyAssets;
+      const assetId = isSora(networkName) ? nativeAsset : this.stakingAssetId;
+      const targets = [{ address: position.stashAddress, id: assetId }];
+      // A SORA fetch replaces all asset pages for this one account.
+      if (position.isOtherPayee && position.payeeAddress && position.payeeAddress !== position.stashAddress) {
+        targets.push({ address: position.payeeAddress, id: rewardAsset });
+      }
+      await Promise.all(targets.map(async ({ address, id }) => {
+        const cached = this.networksStore.getHistory(id, networkName.toLowerCase(), address);
+        if (cached && !cached.stale && cached.timestamp + 30_000 > Date.now()) return;
+        try {
+          const result = await this.networksStore.fetchHistory({ networkName, assetId, address });
+          if (result === false && request === this.historyRequest) this.historyFailed = true;
+        } catch {
+          if (request === this.historyRequest) this.historyFailed = true;
+        }
+      }));
     },
     updateActiveTabName(name: MyStakingTab) {
       this.activeTabName = name;

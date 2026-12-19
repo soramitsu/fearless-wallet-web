@@ -21,10 +21,14 @@ vi.mock('@/consts/global', async (importOriginal) => ({
 }));
 
 const asset = (address: string) => ({ address, decimals: 18, balance: { transferable: '1000000000000000000' } });
-const withdraw = { operation: 'withdraw', amount: '1', expectedFee: '0.01', pool: {
+const withdraw = { walletAddress: 'legacy', operation: 'withdraw', amount: '1', expectedFee: '0.01', pool: {
   key: 'fixture', isFarm: false, baseAssetId: 'base', poolAssetId: 'pool', rewardAssetId: 'reward',
 } } as DemeterMutationRequest;
-const liquidity = { amount1: '1', amount2: '1', slippage: 0.5, isExchangeB: false } as RequestRemoveLiquidity;
+const liquidity = {
+  walletAddress: 'legacy',
+  position: { reserveA: '100000000000000000000', reserveB: '100000000000000000000',
+    supply: '10000000000000000000', available: '5000000000000000000' },
+  amount1: '1', amount2: '1', slippage: 0.5, isExchangeB: false } as RequestRemoveLiquidity;
 
 function setup() {
   let selected = 'legacy';

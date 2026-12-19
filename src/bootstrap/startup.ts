@@ -1,7 +1,6 @@
 import { installWebPasswordStorage } from './webPasswordStore';
+import { startupCopy } from './startupCopy';
 import { WALLET_STORAGE_UNAVAILABLE } from '@/extension/entry/backgroundBootstrap';
-import en from '@/locales/en/translation.json';
-import ru from '@/locales/ru/translation.json';
 
 /** Mount a recovery surface before importing wallet dependencies. Reloading
  * retries from a fresh application instance without duplicating subscriptions. */
@@ -10,7 +9,7 @@ export async function startWallet(
   prepare: () => Promise<unknown> = () => Promise.resolve(),
   timeoutMs = 20000
 ): Promise<void> {
-  const copy = (navigator.language.startsWith('ru') ? ru : en).ux;
+  const copy = startupCopy[navigator.language.startsWith('ru') ? 'ru' : 'en'];
   // The build-time palette (VITE_FW_PALETTE); the page entry has loaded the tokens before this runs.
   const neonGlass = process.env.VITE_FW_PALETTE !== 'legacy';
   const surface = document.createElement('section');

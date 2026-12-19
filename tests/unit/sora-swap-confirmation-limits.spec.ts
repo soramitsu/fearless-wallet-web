@@ -28,12 +28,24 @@ function fixture(output: boolean, freshAmount: string, decimals: number) {
     },
     networkService: { assetsMap: [assetA, assetB].map((asset) => ({ currencyId: asset.address, symbol: asset.symbol })) },
   };
-  const request = { assetAId: XOR, assetBId: VAL, amountA: '1.5', amountB: '2', isExchangeB: output, slippage: 0.5 };
+  const request = { assetA: { ...assetA }, assetB: { ...assetB }, assetAId: XOR, assetBId: VAL, amountA: '1.5', amountB: '2', isExchangeB: output, slippage: 0.5 };
   const prepare = () => prepareSwapExecution(request, client, state as never);
   return { client, swap, request, prepare };
 }
 
 describe('SORA execution retains the confirmed slippage bounds', () => {
+  it.each(['assetA', 'assetB'] as const)('rejects a change of %s identity since review', async (side) => {
+    const { request, prepare } = fixture(false, '2000000', 6);
+    request[side].address = '0x' + '01'.repeat(32);
+    await expect(prepare()).rejects.toThrow(/asset/);
+  });
+
+  it.each(['assetA', 'assetB'] as const)('rejects a change of %s decimals since review', async (side) => {
+    const { request, prepare } = fixture(false, '2000000', 6);
+    request[side].decimals = 18;
+    await expect(prepare()).rejects.toThrow(/asset/);
+  });
+
   it.each([6, 18])('rejects a refreshed receive quote below the approved minimum at %i decimals', async (decimals) => {
     const { prepare, swap } = fixture(false, String(19n * 10n ** BigInt(decimals) / 10n), decimals);
     await expect(prepare()).rejects.toThrow('The SORA quote moved beyond your confirmed slippage');

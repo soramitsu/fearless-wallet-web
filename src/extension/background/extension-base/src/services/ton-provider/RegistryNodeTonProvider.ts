@@ -1,3 +1,4 @@
+import { Address, type Cell } from '@ton/core';
 import {
   TonProviderError,
   type TonAccountBalance,
@@ -9,7 +10,6 @@ import {
   type TonNetworkKind,
   type TonWalletState,
 } from './types';
-import type { Address, Cell } from '@ton/core';
 import type { AccountEvent, Action, TokenRates, TonApiClient } from '@ton-api/client';
 
 type TonApiClientLike = {
@@ -66,6 +66,13 @@ class RegistryNodeTonProvider implements TonDataProvider {
     this.assertVerified();
 
     const { balances } = await this.client.accounts.getAccountJettonsBalances(address, { currencies: [currency] });
+
+    // The wire decoder can return a wallet object with no inner address.
+    for (const { jetton, walletAddress } of balances) {
+      if (!Address.isAddress(jetton?.address) || !Address.isAddress(walletAddress?.address)) {
+        throw new Error('Incomplete jetton address');
+      }
+    }
 
     return {
       holdings: balances.map(({ balance, jetton, walletAddress, price }) => ({
@@ -171,14 +178,18 @@ function toHistoryAction(action: Action): TonHistoryAction[] {
   }
 
   if (action.type === 'JettonSwap' && action.JettonSwap) {
-    const { amountIn, amountOut, dex, userWallet, jettonMasterIn, jettonMasterOut } = action.JettonSwap;
+    const { amountIn, amountOut, tonIn, tonOut, dex, userWallet, jettonMasterIn, jettonMasterOut } = action.JettonSwap;
+    const nativeIn = !jettonMasterIn && tonIn != null;
+    const nativeOut = !jettonMasterOut && tonOut != null;
 
     return [
       {
         type: 'jetton-swap',
         success,
-        amountIn: amountIn.toString(),
-        amountOut: amountOut.toString(),
+        amountIn: (nativeIn ? tonIn : amountIn)?.toString(),
+        amountOut: (nativeOut ? tonOut : amountOut)?.toString(),
+        nativeIn,
+        nativeOut,
         dex: String(dex),
         userWallet: userWallet?.address,
         jettonIn: jettonMasterIn ? { master: jettonMasterIn.address, symbol: jettonMasterIn.symbol } : undefined,

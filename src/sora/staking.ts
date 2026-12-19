@@ -121,7 +121,7 @@ export class SoraStaking {
   }
   async getMyStakingInfo(address: string): Promise<MyStakingInfo> {
     const stash = this.address(address);
-    const [bonded, destination, nominations, era] = await Promise.all([
+    const [bonded, storedDestination, nominations, era] = await Promise.all([
       this.api.query.staking.bonded(stash),
       this.api.query.staking.payee(stash),
       this.getNominations(stash),
@@ -148,7 +148,9 @@ export class SoraStaking {
         remainingDays: String(Math.ceil(hours / 24)),
       });
     }
-    const payee = destination.isAccount ? this.address(destination.asAccount) : String(destination.type ?? destination);
+    // Runtime metadata may expose the reward destination directly or as an Option.
+    const destination = opt(storedDestination);
+    const payee = destination?.isAccount ? this.address(destination.asAccount) : String(destination?.type ?? destination ?? 'None');
     return {
       myValidators: nominations?.targets ?? [],
       payee,
@@ -185,6 +187,7 @@ export class SoraStaking {
       overviews.map(([key, value]: Runtime) => [this.address(key.args[1]), opt(value)])
     );
     const result: Page[] = [];
+    const withPages = new Set<string>();
     for (const [key, optional] of pageEntries) {
       const page = opt(optional);
       if (!page) continue;
@@ -193,6 +196,7 @@ export class SoraStaking {
       if (!overview) throw new Error('Staking exposure overview is missing');
       const index = integer(key.args[2]);
       const own = index === 0 ? raw(overview.own) : 0n;
+      withPages.add(address);
       result.push({
         address,
         page: index,
@@ -207,7 +211,7 @@ export class SoraStaking {
     }
     // Validators without nominators still have an own-stake reward on page 0.
     for (const [address, overview] of metadata) {
-      if (overview && !result.some((page) => page.address === address))
+      if (overview && !withPages.has(address))
         result.push({
           address,
           page: 0,
@@ -258,6 +262,17 @@ export class SoraStaking {
     }
     return [...result.values()];
   }
+  // SORA's VAL pool is independent of the native reward, which may be zero.
+  // Only older metadata without the VAL storage item uses the native pool.
+  private eraReward(era: string): Promise<Runtime> {
+    const { xorFee, staking } = this.api.query;
+    return xorFee?.valStakingEraReward ? xorFee.valStakingEraReward(era) : staking.erasValidatorReward(era);
+  }
+  private get directValPayoutOnly(): boolean {
+    // The fee extension sees only the outer call. SORA 4.8.10 (spec 132)
+    // moved VAL into staking's AdditionalPayout, including utility batches.
+    return !!this.api.query.xorFee?.valStakingEraReward && integer(this.api.runtimeVersion?.specVersion) < 132;
+  }
   async getValidatorsInfo(): Promise<ValidatorInfoFull[]> {
     const expectedApi = this.api;
     const expectedRegistry = expectedApi.registry;
@@ -267,7 +282,7 @@ export class SoraStaking {
     const [entries, elected, rewards, points, rewardQuote] = await Promise.all([
       this.api.query.staking.validators.entries(),
       this.getElectedValidators(era),
-      this.api.query.staking.erasValidatorReward(prior),
+      this.eraReward(prior),
       this.api.query.staking.erasRewardPoints(prior),
       this.client.swap.getResultFromDexRpc(VAL, XOR, '1').catch(() => null),
     ]);
@@ -350,23 +365,44 @@ export class SoraStaking {
   private async claimed(era: string, validator: string): Promise<Set<number>> {
     const staking = this.api.query.staking;
     const controller = opt(await staking.bonded(validator));
+    // A past exposure can outlive its bond. SORA requires a matching
+    // stash/controller pair even when only VAL is payable.
+    const valRewards = !!this.api.query.xorFee?.valStakingEraReward;
+    if (valRewards && !controller) return new Set([-1]);
     const ledger = opt(await staking.ledger(controller ?? validator));
+    if (valRewards && (!ledger?.stash || this.address(ledger.stash) !== validator)) return new Set([-1]);
     const oldClaims = ledger?.legacyClaimedRewards ?? ledger?.claimedRewards ?? [];
     if ([...oldClaims].some((claimed) => String(claimed) === era)) return new Set([-1]);
     return staking.claimedRewards
       ? new Set<number>([...(await staking.claimedRewards(era, validator))].map(integer))
       : new Set();
   }
+  // A scan spans many eras and a quote may wait on multiple claim pages.
+  private rewardContextGuard() {
+    const api = this.api;
+    const registry = api.registry;
+    const version = api.runtimeVersion?.specVersion?.toString();
+    return () => {
+      if (this.api !== api || api.registry !== registry || version !== api.runtimeVersion?.specVersion?.toString())
+        throw new Error('SORA connection changed. Refresh pending rewards.');
+    };
+  }
   async getNominatorsReward(address: string): Promise<NominatorReward> {
+    const checkContext = this.rewardContextGuard();
     const stash = this.address(address);
     const active = integer(await this.getCurrentEra());
     const depth = integer(this.api.consts.staking.historyDepth ?? (await this.api.query.staking.historyDepth()));
     const results: NominatorReward = [];
+    const valRewards = !!this.api.query.xorFee?.valStakingEraReward;
+    const directOnly = this.directValPayoutOnly;
     // Query only completed eras and release each era's exposure data immediately.
     for (let eraNumber = Math.max(0, active - depth); eraNumber < active; eraNumber++) {
+      checkContext();
       const era = String(eraNumber);
-      const reward = raw(opt(await this.api.query.staking.erasValidatorReward(era)));
+      const reward = raw(opt(await this.eraReward(era)));
       if (!reward) continue;
+      // Payout requires the native era record to exist, even for Some(0).
+      if (valRewards && opt(await this.api.query.staking.erasValidatorReward(era)) == null) continue;
       const [pages, points] = await Promise.all([this.pages(era), this.api.query.staking.erasRewardPoints(era)]);
       const pointMap = new Map<string, bigint>(
         [...points.individual.entries()].map(([who, value]: Runtime) => [this.address(who), raw(value)])
@@ -387,7 +423,14 @@ export class SoraStaking {
         const stake = page.address === stash ? raw(page.own) : raw(nominator?.value);
         let value = share(gross - commission, stake, raw(page.total));
         if (page.address === stash) value += share(commission, raw(page.pageTotal), raw(page.total));
-        if (value > 0n) validators.set(page.address, (validators.get(page.address) ?? 0n) + value);
+        if (value === 0n) continue;
+        if (valRewards) {
+          // Bind the quote and submission to this exposure, including when
+          // other pages of the very same validator are also unclaimed.
+          const amount = human(value);
+          results.push({ era, page: page.page, directOnly, sumRewards: amount,
+            validators: [{ address: page.address, value: amount }] });
+        } else validators.set(page.address, (validators.get(page.address) ?? 0n) + value);
       }
       if (validators.size)
         results.push({
@@ -396,6 +439,7 @@ export class SoraStaking {
           validators: [...validators].map(([address, value]) => ({ address, value: human(value) })),
         });
     }
+    checkContext();
     return results;
   }
 
@@ -463,37 +507,77 @@ export class SoraStaking {
     await this.client.submit(this.api.tx.staking.withdrawUnbonded(count), pair);
   }
   private async payoutCall({ payouts, payee }: PayoutRequest): Promise<Runtime> {
-    const expectedApi = this.api;
+    const checkContext = this.rewardContextGuard();
+    const directOnly = this.directValPayoutOnly;
     const calls: Runtime[] = [];
-    if (payee !== undefined) calls.push(this.api.tx.staking.setPayee(this.destination(payee)));
-    const seen = new Set<string>();
+    let nativeMustBeZero = false;
+    if (payee !== undefined && directOnly) {
+      // A recovery claim may already have the requested destination. Never
+      // split a required payee change and a claim into separate signatures.
+      const stash = await this.getStashByController(this.client.address);
+      const current = stash && opt(await this.api.query.staking.payee(stash));
+      // VAL for Staked is minted to the stash as transferable funds. A
+      // nonzero native payout could still compound, so check it below.
+      nativeMustBeZero = current?.type === 'Staked';
+      const paysStash = current?.isAccount ? this.address(current.asAccount) === stash
+        : current?.type === 'Stash' || nativeMustBeZero;
+      if (payee !== 'Stash' || !paysStash)
+        throw new Error('This network cannot change the rewards destination and pay VAL in one transaction.');
+    } else if (payee !== undefined) calls.push(this.api.tx.staking.setPayee(this.destination(payee)));
+    const setupCalls = calls.length;
+    const checkedEras = new Set<string>();
+    const pages = new Map<string, { count: number; claimed: Set<number> }>();
+    const byPage = this.api.tx.staking.payoutStakersByPage && this.api.query.staking.erasStakersOverview;
     for (const item of payouts) {
       const era = String(integer(item.era));
+      const page = item.page === undefined ? undefined : integer(item.page);
+      if (this.api.query.xorFee?.valStakingEraReward && !checkedEras.has(era)) {
+        const [native, val] = await Promise.all([this.api.query.staking.erasValidatorReward(era), this.eraReward(era)]);
+        if (opt(native) == null || !raw(opt(val))) throw new Error('VAL era is no longer claimable. Refresh pending rewards.');
+        if (nativeMustBeZero && raw(opt(native)) > 0n)
+          throw new Error('The current rewards destination would restake native rewards.');
+        checkedEras.add(era);
+      }
       for (const input of item.validators) {
         const validator = this.address(input);
         const id = `${era}:${validator}`;
-        if (seen.has(id)) continue;
-        seen.add(id);
-        const claimed = await this.claimed(era, validator);
-        if (claimed.has(-1)) continue;
-        if (this.api.tx.staking.payoutStakersByPage && this.api.query.staking.erasStakersOverview) {
-          const overview = opt(await this.api.query.staking.erasStakersOverview(era, validator));
+        if (!pages.has(id)) {
+          const claimed = await this.claimed(era, validator);
+          const overview = byPage && opt(await this.api.query.staking.erasStakersOverview(era, validator));
           const count = overview ? Math.max(1, integer(overview.pageCount)) : 1;
-          for (let page = 0; page < count; page++)
-            if (!claimed.has(page)) calls.push(this.api.tx.staking.payoutStakersByPage(validator, era, page));
-        } else if (!claimed.has(0)) calls.push(this.api.tx.staking.payoutStakers(validator, era));
+          pages.set(id, { count, claimed });
+        }
+        const { count, claimed } = pages.get(id)!;
+        if (page !== undefined && (claimed.has(-1) || claimed.has(page) || page >= count))
+          throw new Error('Reward page is no longer claimable. Refresh pending rewards.');
+        if (claimed.has(-1)) continue;
+        const end = page === undefined ? count : page + 1;
+        for (let index = page ?? 0; index < end; index++) {
+          if (claimed.has(index)) continue;
+          claimed.add(index);
+          calls.push(byPage ? this.api.tx.staking.payoutStakersByPage(validator, era, index)
+            : this.api.tx.staking.payoutStakers(validator, era));
+        }
       }
     }
-    if (calls.length === (payee === undefined ? 0 : 1)) throw new Error('No claimable staking rewards');
-    if (this.api !== expectedApi) throw new Error('SORA connection changed; refresh staking parameters');
+    checkContext();
+    if (calls.length === setupCalls) throw new Error('No claimable staking rewards');
+    if (directOnly && calls.length !== 1) throw new Error('This network pays VAL only for individual reward claims.');
     return this.batch(calls);
   }
   async getPayoutNetworkFee(request: PayoutRequest): Promise<string> {
-    return this.client.fee(await this.payoutCall(request));
+    const checkContext = this.rewardContextGuard();
+    const call = await this.payoutCall(request);
+    checkContext();
+    const fee = await this.client.fee(call);
+    checkContext();
+    return fee;
   }
   async payout(request: PayoutRequest): Promise<void> {
     const pair = this.client.account?.pair;
+    const checkContext = this.rewardContextGuard();
     const transaction = await this.payoutCall(request);
+    checkContext();
     await this.client.submit(transaction, pair);
   }
 }

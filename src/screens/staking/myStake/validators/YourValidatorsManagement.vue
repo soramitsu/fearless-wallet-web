@@ -35,7 +35,8 @@
         <InfoRow
           text="assets.networkFee"
           data-testid="networkFee"
-          :value="`${fee} ${stakingAssetName}`"
+          :value="fee ? `${fee} ${stakingAssetName}` : '—'"
+          :isLoading="feePending"
           :price="feeValueString"
           borderType="default"
           icon="info"
@@ -43,6 +44,11 @@
         />
 
         <Tooltip text="staking.stakingFee" target=".network-fee" placement="right" />
+
+        <div v-if="!feePending && !fee" role="alert">
+          {{ $t('common.estimateFeeError') }}
+          <button type="button" data-testid="retryNomination" @click="estimateFee">{{ $t('ux.retry') }}</button>
+        </div>
       </div>
 
       <SelectionValidatorsForm
@@ -63,20 +69,15 @@
         size="big"
         fontSize="big"
         width="100%"
-        data-testId="confirmBtn"
+        data-testid="confirmBtn"
         :text="buttontext"
         :disabled="confirmBtnDisabled"
         @click="openSelectionValidatorsForm"
       />
 
       <ConfirmationPasswordPopup
-        v-if="showConfirmationPasswordPopup"
-        :currency="stakingCurrency"
-        :firstIcon="stakingAssetId"
-        :tx="tx"
-        :fee="fee"
-        :feeValue="feeValue"
-        extrinsicType="nominate"
+        v-if="approved"
+        v-bind="approved"
         @close="confirmationPasswordPopupClose"
       />
     </div>
@@ -86,18 +87,14 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-
 import type { FWValidatorInfoFull, RequestNominate } from '@extension-base/services/staking-service/types';
-import type { TokenGroup } from '@extension-base/background/types/types';
-import { recommendedValidatorAddresses } from '@/helpers/staking';
-import { WalletEcosystem } from '@/interfaces';
+import { canPayStakingFee, recommendedValidatorAddresses, type StakingConfirmation } from '@/helpers/staking';
 import SelectionValidatorsForm from '@/screens/staking/myStake/validators/SelectionValidatorsForm.vue';
 import YourValidators from '@/screens/staking/myStake/validators/YourValidators.vue';
 import ValidatorInfo from '@/screens/staking/myStake/validators/ValidatorInfo.vue';
 import ConfirmationPasswordPopup from '@/screens/wallet&asset/ConfirmationPasswordPopup.vue';
-import { fetchBalance, getNominateNetworkFee } from '@/extension/messaging';
+import { getNominateNetworkFee } from '@/extension/messaging';
 import { getCostOfAssets } from '@/helpers/transfers';
-import { isValidAmountAsset } from '@/helpers/currencies';
 import { useStakingStore } from '@/stores/staking';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -118,13 +115,14 @@ export default defineComponent({ name: 'YourValidatorsManagement',
       networksStore: useNetworksStore(),
       stakingStore: useStakingStore(),
       accountsStore: useAccountsStore(),
-      state: {},
-      showConfirmationPasswordPopup: false,
+      selection: new Set<string>(),
+      approved: null as StakingConfirmation<RequestNominate> | null,
       step: 1,
       isSuggested: false,
       selectedValidator: null,
-      fee: '0',
-      stashBalance: '0',
+      fee: '',
+      feePending: false,
+      feeRequest: 0,
     };
   },
   computed: {
@@ -142,51 +140,36 @@ export default defineComponent({ name: 'YourValidatorsManagement',
     },
     stakingAssetPrice() {
       const priceId = this.stakingCurrency?.priceId ?? '';
-
-          return this.networksStore.getAssetPrice(priceId).price;
+      return this.networksStore.getAssetPrice(priceId).price;
     },
     feeValueString() {
+      if (!this.fee || !this.stakingAssetPrice) return '';
       return `${this.accountsStore.fiatSymbol}${this.$n(+this.feeValue, 'price')}`;
     },
     showConfirmButton() {
-      return this.step !== 2 && !this.showValidatorInfo;
+      return this.step !== 2 && !this.showValidatorInfo && !this.approved;
     },
     isValidAmountAsset() {
-      // для controller аккаунта подставляем баланс stash аккаунта
-          const stakingCurrency: TokenGroup = this.stakingNetwork.isController
-            ? {
-                ...this.stakingCurrency,
-                balances: this.stakingCurrency.balances.map((item) => ({ ...item, transferable: this.stashBalance })),
-              }
-            : this.stakingCurrency;
-
-          return isValidAmountAsset(stakingCurrency, this.stakingNetwork.network, this.fee ?? '0', '0');
+      // Nomination fees are charged to the signer, including a controller acting for a separate stash.
+      return canPayStakingFee(this.stakingCurrency, this.network, this.fee);
     },
     confirmBtnDisabled() {
-      if (this.step === 4 || this.step === 5) return this.selectedValidatorsLength === 0 || this.fullMatchValidators;
-
-          if (this.step === 6) return !this.isValidAmountAsset;
-
-          return false;
+      if (this.step < 4) return false;
+      return !this.selectedValidatorsLength || this.selectedValidatorsLength > this.maxNominations ||
+        this.fullMatchValidators || (this.step === 6 && !this.isValidAmountAsset);
     },
     fullMatchValidators() {
-      if (this.stakingNetwork.myValidators.length === 0) return false;
-
-          return this.stakingNetwork.myValidators.every(({ address }) =>
-            this.selectedValidators.some((_address) => address === _address)
-          );
+      const current = this.stakingNetwork.myValidators;
+      return current.length > 0 && current.length === this.selection.size &&
+        current.every(({ address }) => this.selection.has(address));
     },
     buttontext() {
       if (this.step === 1) return 'common.edit';
-
-          if (this.step === 4 || this.step === 5) {
-            if (this.fullMatchValidators) return 'staking.validatorsAlreadyNominated';
-          }
-
-          if (this.step === 6 && !this.isValidAmountAsset)
-            return { text: 'assets.insufficientBalance', localeProps: { asset: this.stakingAssetName.toUpperCase() } };
-
-          return 'common.confirm';
+      if ((this.step === 4 || this.step === 5) && this.fullMatchValidators) return 'staking.validatorsAlreadyNominated';
+      if (this.step === 6 && this.fee && !this.isValidAmountAsset) {
+        return { text: 'assets.insufficientBalance', localeProps: { asset: this.stakingAssetName.toUpperCase() } };
+      }
+      return 'common.confirm';
     },
     showBackIcon() {
       return this.step !== 1 || this.showValidatorInfo;
@@ -196,119 +179,142 @@ export default defineComponent({ name: 'YourValidatorsManagement',
     },
     header() {
       if (this.showValidatorInfo) return 'staking.validatorInfo';
-
-          if (this.step === 1) return 'staking.yourValidators';
-
-          if (this.step === 2) return 'staking.validators';
-
-          if (this.step === 3) return 'common.warning';
-
-          if (this.step === 4) return 'staking.recommended';
-
-          if (this.step === 5) return 'staking.yourself';
-
-          if (this.step === 6) return 'common.confirmation';
-
-          return '';
+      if (this.step === 1) return 'staking.yourValidators';
+      if (this.step === 2) return 'staking.validators';
+      if (this.step === 3) return 'common.warning';
+      if (this.step === 4) return 'staking.recommended';
+      if (this.step === 5) return 'staking.yourself';
+      if (this.step === 6) return 'common.confirmation';
+      return '';
     },
     maxNominations() {
-      const maxNominations = this.stakingNetwork.maxNominations;
-
-          // Если количество валидаторов в сети меньше, чем maxNominations, то отображаем количество валидаторов как maxNominations
-          if (this.validators.length < maxNominations) return this.validators.length;
-
-          return maxNominations;
+      const limit = this.stakingNetwork.maxNominations;
+      return Number.isSafeInteger(limit) && limit > 0 ? Math.min(limit, this.validators.length) : 0;
     },
     showValidatorInfo() {
       return this.selectedValidator !== null;
     },
+    eligibleValidators(): FWValidatorInfoFull[] {
+      // Staking.nominate permits a blocked target only when retaining an existing nomination.
+      const current = new Set(this.stakingNetwork.myValidators.map(({ address }) => address));
+      return this.stakingNetwork.validators.filter(({ address, blocked }) => !blocked || current.has(address));
+    },
     validators() {
-      return Object.values(this.state);
+      return this.eligibleValidators.map((validator) => ({
+        ...validator, isSelect: this.selection.has(validator.address),
+      }));
     },
     selectedValidatorsLength() {
-      return this.selectedValidators.length;
+      return this.selection.size;
     },
-    selectedValidators() {
-      return Object.values(this.state)
-            .filter(({ isSelect }) => isSelect)
-            .map(({ address }) => address);
+    selectedValidators(): string[] {
+      return Array.from(this.selection);
+    },
+    nominationContext() {
+      const { stashAddress, myValidators, maxNominations } = this.stakingNetwork;
+      return JSON.stringify([
+        this.accountsStore.selectedWallet.address, this.network, stashAddress, maxNominations,
+        myValidators.map(({ address }) => address).sort(), this.eligibleValidators.map(({ address }) => address).sort(),
+      ]);
     },
     tx() {
       return {
-            from: this.accountsStore.selectedWallet.address,
-            networkName: this.network,
-            validators: this.selectedValidators,
-          } as RequestNominate;
+        from: this.accountsStore.selectedWallet.address,
+        networkName: this.network,
+        validators: this.selectedValidators,
+      } as RequestNominate;
     },
   },
   watch: {
-    "selectedValidators": 'srcWatcher',
+    nominationContext: {
+      flush: 'sync',
+      handler() {
+        this.invalidateFee();
+        this.step = 1;
+        this.selectedValidator = null;
+        this.isSuggested = false;
+        this.selection.clear();
+        // Catalogue updates invalidate a draft, but cannot cancel an already
+        // submitted nomination. A different signer or network ends this view.
+        if (this.approved && (this.approved.tx.from !== this.accountsStore.selectedWallet.address ||
+          this.approved.tx.networkName !== this.network)) this.approved = null;
+      },
+    },
   },
-  async mounted() {
-        this.stakingNetwork.validators.forEach((info) => {
-          this.state[info.address] = {
-            ...info,
-            isSelect: false,
-          };
-        });
-
-        if (this.stakingNetwork.isController) {
-          const balances = await fetchBalance({
-            address: this.stakingNetwork.stashAddress,
-            networks: [this.stakingNetwork.network],
-            walletEcosystem: WalletEcosystem.Substrate,
-          });
-
-          this.stashBalance = balances[0].balance;
-        }
+  beforeUnmount() {
+    this.feeRequest++;
   },
   methods: {
-    async srcWatcher() {
-      this.fee = await getNominateNetworkFee({ validators: this.selectedValidators, network: this.network });
+    invalidateFee() {
+      this.feeRequest++;
+      this.feePending = false;
+      this.fee = '';
+    },
+    async estimateFee() {
+      if (this.step !== 6 || this.feePending) return;
+      const request = ++this.feeRequest;
+      this.fee = '';
+      this.feePending = true;
+      try {
+        const fee = await getNominateNetworkFee({ validators: this.selectedValidators, network: this.network });
+        if (request === this.feeRequest && typeof fee === 'string' && /^\d+(?:\.\d+)?$/.test(fee) && Number.isFinite(+fee)) {
+          this.fee = fee;
+        }
+      } catch {
+        // Keep the selection available for retry without accepting a previous quote.
+      } finally {
+        if (request === this.feeRequest) this.feePending = false;
+      }
     },
     closeForm() {
       this.$emit('closeForm');
     },
     confirmationPasswordPopupClose(closeForm: boolean) {
-      this.showConfirmationPasswordPopup = false;
-
-          if (closeForm) {
-            void this.stakingStore.getMyStakingInfo({ network: this.network }).catch((error) => console.warn('Unable to refresh staking details', error));
-            this.closeForm();
-          }
+      this.approved = null;
+      if (closeForm) {
+        void this.stakingStore.getMyStakingInfo({ network: this.network })
+          .catch((error) => console.warn('Unable to refresh staking details', error));
+        this.closeForm();
+      }
     },
     openValidatorList(isSuggested = false) {
-      const recommended = isSuggested ? recommendedValidatorAddresses(this.validators, this.maxNominations) : new Set<string>();
-      this.validators.forEach((validator) => {
-        this.state[validator.address].isSelect = recommended.has(validator.address);
-      });
-
-          this.isSuggested = isSuggested;
-          this.step = isSuggested ? 3 : 5;
+      this.selection = isSuggested ? recommendedValidatorAddresses(this.validators, this.maxNominations) : new Set<string>();
+      this.isSuggested = isSuggested;
+      this.step = isSuggested ? 3 : 5;
     },
     updateSelectedValidators(value: boolean, address: string) {
-      this.state[address].isSelect = value;
+      if (this.step !== 4 && this.step !== 5) return;
+      if (!value) this.selection.delete(address);
+      else if (this.selection.size < this.maxNominations && this.eligibleValidators.some((validator) => validator.address === address)) {
+        this.selection.add(address);
+      }
     },
     openSelectionValidatorsForm() {
-      if (this.step === 4) this.step += 1;
-
-          if (this.step === 6) this.showConfirmationPasswordPopup = true;
-          else this.step += 1;
+      if (!this.showConfirmButton || this.confirmBtnDisabled) return;
+      if (this.step === 6) {
+        this.approved = {
+          tx: this.tx, extrinsicType: 'nominate', fee: this.fee,
+          currency: { symbol: this.stakingAssetName }, firstIcon: this.stakingAssetId,
+        };
+        return;
+      }
+      this.step = this.step === 4 ? 6 : this.step + 1;
+      if (this.step === 6) void this.estimateFee();
     },
     openValidatorInfo(validator: FWValidatorInfoFull) {
       this.selectedValidator = validator;
     },
     handlerBack() {
       if (this.showValidatorInfo) {
-            this.selectedValidator = null;
-
-            return;
-          }
-
-          if (this.step === 6 && this.isSuggested) this.step -= 1;
-          else if (this.step === 5) this.step -= 2;
-
-          this.step -= 1;
+        this.selectedValidator = null;
+      } else if (this.step === 6) {
+        this.invalidateFee();
+        this.step = this.isSuggested ? 4 : 5;
+      } else if (this.step === 5) {
+        this.step = 2;
+      } else if (this.step > 1) {
+        this.step--;
+      }
     },
   },
 });

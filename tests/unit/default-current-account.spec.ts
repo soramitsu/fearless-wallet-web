@@ -264,7 +264,7 @@ describe('removing the current account', () => {
     const state = await forget(SUBSTRATE, []);
     expect(state.updateCurrentAccount).not.toHaveBeenCalled();
     expect(state.setCurrentAccount).toHaveBeenCalledExactlyOnceWith(null, undefined, expect.any(Function));
-    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(SUBSTRATE.address);
+    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(SUBSTRATE.address, SUBSTRATE.meta.ethereumAddress);
   });
 
   it('leaves the selection alone when another account is removed', async () => {

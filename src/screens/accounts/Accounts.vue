@@ -1,5 +1,10 @@
 <template>
   <div class="accounts">
+    <section v-if="nexusKey" class="nexus" data-testid="nexusKeySummary">
+      <strong>{{ $t('nexusKey.title') }} · {{ nexusKey.name }}</strong>
+      <p>{{ $t('nexusKey.backup', { algorithm: nexusKey.name }) }}</p>
+      <p v-if="nexusKey.postQuantum" class="warning">{{ $t('nexusKey.warning') }}</p>
+    </section>
     <AccountsItem
       v-for="{ network, address, networkIcon } in chainAccounts"
       :key="network"
@@ -7,6 +12,7 @@
       :icon="networkIcon"
       :isMobile="isMobile"
       :address="address"
+      :localOnly="nexusKey?.postQuantum"
       @openAddEthereumAccountPopup="$emit('openAddEthereumAccountPopup')"
       @openAccountSettingsPopup="openAccountSettingsPopup"
     />
@@ -17,6 +23,7 @@
 import { defineComponent } from 'vue';
 
 import AccountsItem from './AccountsItem.vue';
+import { nexusAddressAlgorithm, nexusKeys } from '@/util/nexusKey';
 import { Components } from '@/router/routes';
 import { getChainAccounts, getIrohaChainAccounts } from '@/helpers/accounts';
 import { useNetworksStore } from '@/stores/networks';
@@ -35,6 +42,11 @@ export default defineComponent({ name: 'Account',
     };
   },
   computed: {
+    nexusKey() {
+      if (this.type !== 'iroha') return undefined;
+      const algorithm = nexusAddressAlgorithm(this.chainAccounts[0]?.address ?? '');
+      return algorithm && nexusKeys[algorithm];
+    },
     chainAccounts() {
       if (this.type === 'iroha') {
         return getIrohaChainAccounts(this.networksStore.allNetworks, this.accountsStore.selectedWallet);
@@ -80,6 +92,14 @@ export default defineComponent({ name: 'Account',
 </script>
 
 <style lang="scss" scoped>
+.nexus {
+  padding-block: 14px;
+  border-bottom: $default-border;
+  font-size: .875rem;
+  line-height: 1.45;
+  p { margin: 6px 0 0; color: $grayish-white; }
+  .warning { color: $simple-orange-color; }
+}
 .accounts {
   display: flex;
   flex-direction: column;

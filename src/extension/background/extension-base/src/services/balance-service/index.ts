@@ -25,11 +25,13 @@ import type {
   ResponseBalanceRequest,
   TokenGroup,
 } from '@extension-base/background/types/types';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { getMockAssets } from '@/extension/background/extension-base/src/background/helpers/assets';
 import { isSameString, isTonNetwork } from '@/helpers';
 import { type RelayChainName, WalletEcosystem, type NetworkName } from '@/interfaces';
 import { buildPortfolioSummary, createAssetKey, getPortfolioAssetId } from '@/portfolio/assetIdentity';
 import { buildWalletHoldings } from '@/portfolio/dashboard/holdings';
+import { tonWalletRaw } from '@/util/tonTransferPlan';
 import { labelLegacyEthereumXor } from '@/portfolio/legacyEthereumXor';
 
 const MAX_HIDDEN_KEYS_PER_WALLET = 5000;
@@ -55,6 +57,8 @@ interface NetworkBalanceRefresh {
 }
 
 type BalanceStorage = Pick<IState, 'assetBalances' | 'networkScanStates'>;
+
+type NetworkFinder = (chain: string) => NetworkJson | undefined;
 
 interface BalanceStorageMutation {
   /** Applies one change to the copy read for this write and names the keys it changed. */
@@ -93,6 +97,9 @@ export default class BalanceService {
 
   public async hydrateBalanceStorage(addresses: string[]): Promise<void> {
     const { assetBalances, networkScanStates } = await storage.get(['assetBalances', 'networkScanStates']);
+    // One pass over the registry and one key per balance for the whole restore. Searching every balance of the wallet,
+    // and the registry for each of them, for every saved row took ~190 ms of each worker start or wake (five wallets).
+    const findNetwork = this.networkFinder();
 
     addresses.forEach((address) => {
       this.networkScanStates[address] = { ...(networkScanStates?.[address] ?? {}) };
@@ -100,26 +107,43 @@ export default class BalanceService {
       if (!cached) return;
       if (!this.balanceMap[address]) this.balanceMap[address] = [];
 
+      // Where each balance is, by its network name and cache key. The first one in list order wins, as a search finds it.
+      const places = new Map<string, { group: TokenGroup; index: number }>();
+      const placeKey = (chain: string, key: string) => `${chain.toLowerCase()}\n${key}`;
+      const addPlace = (group: TokenGroup, index: number) => {
+        const { name } = group.balances[index];
+
+        if (typeof name !== 'string') return;
+
+        const key = placeKey(name, this.getStorageAssetKey(name, group.balances[index], findNetwork));
+
+        if (!places.has(key)) places.set(key, { group, index });
+      };
+
+      this.balanceMap[address].forEach((group) => group.balances.forEach((_, index) => addPlace(group, index)));
+
       Object.entries(cached).forEach(([storedKey, cachedItem]) => {
         if (!cachedItem?.id || !cachedItem.chain || cachedItem.state !== APIItemState.READY) return;
-        if (storedKey !== this.getStorageAssetKey(cachedItem.chain, cachedItem)) return;
+        if (storedKey !== this.getStorageAssetKey(cachedItem.chain, cachedItem, findNetwork)) return;
 
-        const item = this.withRegistryPriceId(this.asRegistryBalanceIfListed(cachedItem));
-        const group = this.balanceMap[address].find(({ balances }) =>
-          balances.some(
-            (balance) =>
-              isSameString(balance.name, item.chain) &&
-              this.getStorageAssetKey(item.chain, balance) === storedKey
-          )
-        );
-        const existing = group?.balances.findIndex(
-          (balance) =>
-            isSameString(balance.name, item.chain) &&
-            this.getStorageAssetKey(item.chain, balance) === storedKey
-        ) ?? -1;
+        const item = this.withRegistryPriceId(this.asRegistryBalanceIfListed(cachedItem, findNetwork), findNetwork);
+        if (item.type === 'jetton' && isTonNetwork(item.chain)) {
+          // Older cache entries could carry the display label in the network field.
+          if (item.address !== address || !tonWalletRaw(item.walletAddress)) return;
+          // Scan failures leave the last successful amount in storage for display.
+          // Keep the affected token unavailable for transfer after a worker restart.
+          if (this.networkScanStates[address][item.chain]?.failedAssetKeys?.includes(storedKey)) {
+            item.state = APIItemState.ERROR;
+          }
+          if (!isSameString(item.name, item.chain)) item.tokenName ??= item.name;
+          item.name = item.chain;
+        }
+        const place = places.get(placeKey(item.chain, storedKey));
 
-        if (group && existing >= 0) {
-          group.balances[existing] = { ...group.balances[existing], ...item };
+        if (place) {
+          const { group, index } = place;
+
+          group.balances[index] = { ...group.balances[index], ...item };
           if ('priceId' in item) group.priceId = item.priceId;
           return;
         }
@@ -128,10 +152,11 @@ export default class BalanceService {
 
         if (sameAssetGroup) {
           sameAssetGroup.balances.push({ ...item });
+          addPlace(sameAssetGroup, sameAssetGroup.balances.length - 1);
           return;
         }
 
-        this.balanceMap[address].push({
+        const group: TokenGroup = {
           balances: [{ ...item }],
           groupId: item.id,
           icon: item.assetIcon ?? item.icon,
@@ -141,7 +166,10 @@ export default class BalanceService {
           relayChain: item.relayChain as RelayChainName,
           symbol: item.symbol,
           tokenName: item.tokenName || item.symbol,
-        });
+        };
+
+        this.balanceMap[address].push(group);
+        addPlace(group, 0);
       });
     });
   }
@@ -175,6 +203,15 @@ export default class BalanceService {
 
   public updateBalanceStore(networkKey: string, item: BalanceItem, address: string) {
     const itemSnapshot = { ...item };
+    // SDK addresses own functions that IndexedDB cannot clone. Use the same
+    // plain byte representation in IndexedDB and extension JSON storage.
+    if (item.type === 'jetton' && item.walletAddress) {
+      const { workChain, hash } = item.walletAddress;
+      itemSnapshot.walletAddress = {
+        workChain,
+        hash: hash instanceof Uint8Array ? { type: 'Buffer', data: Array.from(hash) } : hash,
+      };
+    }
     const scan = this.activeNetworkRefreshes.get(JSON.stringify([address, networkKey]));
     // Preserve the read outcome before touching storage: a failed cache read must not hide an RPC failure.
     if (scan && itemSnapshot.state === APIItemState.ERROR) scan.failed = true;
@@ -375,9 +412,10 @@ export default class BalanceService {
    */
   private getStorageAssetKey(
     chain: string,
-    item: Pick<BalanceItem, 'id'> & Partial<BalanceItem>
+    item: Pick<BalanceItem, 'id'> & Partial<BalanceItem>,
+    findNetwork: NetworkFinder = (name) => this.findNetwork(name)
   ): string {
-    const network = this.state.networkService?.networkValues?.find(({ name }) => isSameString(name, chain));
+    const network = findNetwork(chain);
     const ecosystem = String(network?.ecosystem ?? item.relayChain ?? 'unknown');
     const chainId = String(network?.chainId ?? chain);
     const assetId = getPortfolioAssetId(item);
@@ -385,26 +423,50 @@ export default class BalanceService {
     return createAssetKey({ ecosystem, chainId, assetId });
   }
 
-  /**
-   * A cached ERC-20 token found through the token lists that the registry lists today is restored as the registry's
-   * asset, under the registry's id: the registry path reads it from now on and finds it by that id.
-   */
-  private asRegistryBalanceIfListed<T extends BalanceItem & { chain: string }>(item: T): T {
-    if (item.assetMetadataSource !== 'tokenList') return item;
+  // Cached human amounts cannot be reused when the unit or asset kind changes.
+  // Keep the row discoverable but wait for a new raw balance before showing funds.
+  private applyEvmRegistryUnits<T extends BalanceItem>(
+    item: T,
+    asset: Pick<NetworkJson['assets'][number], 'precision' | 'isUtility'>
+  ): T {
+    if (item.precision === asset.precision && !!item.isUtility === !!asset.isUtility) return item;
 
-    const registryAsset = this.findRegistryEvmAsset(item.chain, item.id);
+    return {
+      ...item,
+      state: APIItemState.PENDING,
+      precision: asset.precision,
+      isUtility: !!asset.isUtility,
+      free: undefined,
+      reserved: undefined,
+      locked: undefined,
+      miscFrozen: undefined,
+      frozen: undefined,
+      total: undefined,
+      transferable: undefined,
+      muchTotal: undefined,
+      timestamp: undefined,
+    };
+  }
+
+  /** Apply the current registry even to rows previously saved as verified. */
+  private asRegistryBalanceIfListed<T extends BalanceItem & { chain: string }>(item: T, findNetwork?: NetworkFinder): T {
+    const registryAsset = this.findRegistryEvmAsset(item.chain, item.id, findNetwork);
 
     if (!registryAsset) return item;
 
-    const restored: T = { ...item, id: registryAsset.id, assetMetadataTrust: 'verified', assetMetadataSource: 'registry' };
+    const current = this.applyEvmRegistryUnits(item, registryAsset);
+
+    if (item.assetMetadataSource !== 'tokenList' && current.id === registryAsset.id) return current;
+
+    const restored: T = { ...current, id: registryAsset.id, assetMetadataTrust: 'verified', assetMetadataSource: 'registry' };
 
     delete restored.tokenName;
 
     return restored;
   }
 
-  private findRegistryEvmAsset(networkKey: string, contract: string) {
-    const network = this.state.networkService?.networkValues?.find(({ name }) => isSameString(name, networkKey));
+  private findRegistryEvmAsset(networkKey: string, contract: string, findNetwork: NetworkFinder = (name) => this.findNetwork(name)) {
+    const network = findNetwork(networkKey);
 
     return network?.ecosystem === 'ethereum'
       ? network.assets?.find(({ id }) => isSameString(id, contract))
@@ -415,11 +477,34 @@ export default class BalanceService {
    * A cached balance of a registry asset takes the registry's price id of today, not the one it was cached with:
    * the registry may have corrected it since, and an asset on the untrusted list has none.
    */
-  private withRegistryPriceId<T extends BalanceItem & { chain: string }>(item: T): T {
-    const network = this.state.networkService?.networkValues?.find(({ name }) => isSameString(name, item.chain));
+  private withRegistryPriceId<T extends BalanceItem & { chain: string }>(
+    item: T,
+    findNetwork: NetworkFinder = (name) => this.findNetwork(name)
+  ): T {
+    const network = findNetwork(item.chain);
     const registryAsset = network?.assets?.find(({ id }) => id === item.id);
 
     return labelLegacyEthereumXor(network, registryAsset ? { ...item, priceId: registryAsset.priceId || undefined } : item);
+  }
+
+  /** The first registry network with this name, ignoring case. */
+  private findNetwork(chain: string): NetworkJson | undefined {
+    return this.state.networkService?.networkValues?.find(({ name }) => isSameString(name, chain));
+  }
+
+  /** `findNetwork` for many lookups in a row: the registry as it is now, read once into a map. */
+  private networkFinder(): NetworkFinder {
+    const byName = new Map<string, NetworkJson>();
+
+    for (const network of this.state.networkService?.networkValues ?? []) {
+      if (typeof network.name !== 'string') continue;
+
+      const name = network.name.toLowerCase();
+
+      if (!byName.has(name)) byName.set(name, network);
+    }
+
+    return (chain) => byName.get(chain.toLowerCase());
   }
 
   public async updateUtilityED(networkName: NetworkName): Promise<void> {
@@ -567,6 +652,7 @@ export default class BalanceService {
       assetMetadataSource: item.assetMetadataSource,
       scanCoverage: item.scanCoverage,
       walletAddress: item.walletAddress,
+      tokenName: item.tokenName,
     };
 
     const asset: TokenGroup = {
@@ -575,7 +661,7 @@ export default class BalanceService {
       mainNetwork: networkKey,
       providers: [],
       symbol: item.symbol!,
-      tokenName: item.name!,
+      tokenName: item.tokenName || item.name || item.symbol!,
       relayChain: item.relayChain as RelayChainName,
       priceId: item.priceId,
       balances: [balance],
@@ -696,7 +782,7 @@ export default class BalanceService {
    */
   public adoptEvmTokenAsRegistryAsset(
     networkKey: string,
-    registryAsset: Pick<NetworkJson['assets'][number], 'id' | 'symbol' | 'name' | 'priceId' | 'icon'>,
+    registryAsset: Pick<NetworkJson['assets'][number], 'id' | 'symbol' | 'name' | 'priceId' | 'icon' | 'precision' | 'isUtility'>,
     address: string
   ): void {
     const accountAddress = this.state.keyringService.getSubstrateAddress(address);
@@ -717,7 +803,7 @@ export default class BalanceService {
     }
 
     const adopted: BalanceItem = {
-      ...existing.group.balances[existing.index],
+      ...this.applyEvmRegistryUnits(existing.group.balances[existing.index], registryAsset),
       id: registryAsset.id,
       symbol: registryAsset.symbol,
       priceId: registryAsset.priceId || undefined,
@@ -854,13 +940,14 @@ export default class BalanceService {
 
     if (account) {
       return {
+        accountAddress: account.address,
         details: this.balanceMap[account.address] ?? [],
         scanStates: this.networkScanStates[account.address] ?? {},
         ...(discovery ? { discovery } : {}),
       };
     }
 
-    return { details: [] };
+    return { accountAddress: '', details: [] };
   }
 
   public generateDefaultBalance(address: string, walletEcosystem: WalletEcosystem) {
@@ -993,7 +1080,7 @@ export default class BalanceService {
       if (ecosystems.has(WalletEcosystem.Iroha) && wants(WalletEcosystem.Iroha)) {
         tasks.push(this.irohaBalanceService.fetchBalance({
           address,
-          irohaAddress: irohaAddress ?? publicAddress(WalletEcosystem.Iroha, 'taira'),
+          irohaAddress: irohaAddress ?? publicAddress(WalletEcosystem.Iroha, UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId),
           networks: irohaNetworks,
         }));
       }

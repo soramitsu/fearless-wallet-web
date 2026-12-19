@@ -1,4 +1,4 @@
-import { decodeAddress } from '@polkadot/util-crypto';
+import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import { storage } from '@extension-base/stores/Storage';
 import { BasicTxErrorCode, type BasicTxResponse, TransferErrorCode } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
@@ -24,16 +24,79 @@ import type {
   GetNominateNetworkFeeRequest,
   getRewardsRequest,
 } from '@extension-base/services/staking-service/types';
+import type { ValidatorExposure } from '@/sora/types';
 import { soraSubmissionUnknownResponse } from '@/sora/submission';
 import { FPNumber, api as apiSora } from '@/sora';
 import { getUtilityProps } from '@/extension/background/extension-base/src/background/handlers/utils';
 import { type NetworkName } from '@/interfaces';
 import { getDefaultStakingParams } from '@/helpers/staking';
 import { cut, isSameString } from '@/helpers';
+import { withTimeout } from '@/util/endpointFailover';
 import { IS_EXTENSION } from '@/consts/global';
 import { assertWalletAllowsRecoveryAction, isRecoveryStakingAction, isStoredWalletRecoveryOnly } from '@/util/walletRecoveryActions';
 import { isCapturedSoraPairStillSelected, isLocallySignableSelectedSoraPair } from '@/defi/soraAccountBinding';
 export * from '@/sora/types';
+
+// Legacy runtimes reward only the first 'limit' entries in stable, descending stake order.
+function nominatorRewardStatus(others: ValidatorExposure['others'], address: string, limit: number) {
+  let bestIndex = -1;
+  let bestStake = 0n;
+  for (let i = 0; i < others.length; i++) {
+    if (others[i].who !== address) continue;
+    if (!limit || others.length <= limit) return 'active';
+    const stake = BigInt(others[i].value);
+    if (bestIndex < 0 || stake > bestStake) {
+      bestIndex = i;
+      bestStake = stake;
+    }
+  }
+  if (bestIndex < 0) return 'absent';
+
+  let ahead = 0;
+  for (let i = 0; i < others.length; i++) {
+    const stake = BigInt(others[i].value);
+    if (stake > bestStake || (stake === bestStake && i < bestIndex)) {
+      ahead++;
+      if (ahead === limit) return 'oversubscribed';
+    }
+  }
+  return 'active';
+}
+
+// Shared contacts use SS58 prefix 42, and the staking adapter returns prefix 69.
+// Never fold case: the same Base58 characters with different case are different keys.
+function stakingAddressKey(address: string): string {
+  try {
+    return encodeAddress(address, 42);
+  } catch {
+    return address;
+  }
+}
+
+async function stakingContactNames(network: NetworkName): Promise<Map<string, string>> {
+  const names = new Map<string, string>();
+  try {
+    // Optional labels must not block an otherwise successful positions request.
+    const { addressBook } = await withTimeout(storage.get(['addressBook']), 2_000, () => new Error('Contact lookup timed out'));
+    if (!addressBook || typeof addressBook !== 'object' || Array.isArray(addressBook)) return names;
+    const add = (entries: typeof addressBook[string]) => {
+      if (!Array.isArray(entries)) return;
+      for (const entry of entries) {
+        if (typeof entry?.address !== 'string' || !entry.address.trim() ||
+            typeof entry.name !== 'string' || !entry.name.trim()) continue;
+        const key = stakingAddressKey(entry.address.trim());
+        if (!names.has(key)) names.set(key, entry.name.trim());
+      }
+    };
+    for (const [key, entries] of Object.entries(addressBook)) {
+      if (isSameString(key, network)) add(entries);
+    }
+    add(addressBook.all);
+  } catch {
+    // Storage can be unavailable even when the chain is connected.
+  }
+  return names;
+}
 
 export class StakingService {
   constructor(private state: State) {}
@@ -64,6 +127,8 @@ export class StakingService {
       const apiProps = this.state.getSubstrateApiMap[network.toLowerCase()];
       const isReady = await apiProps?.api?.isReady;
 
+      // Earn must distinguish an unavailable source from a confirmed zero stake.
+      if (params.requirePositions && (!isReady || !apiSora.connected)) throw new Error('Staking positions unavailable');
       if (!isReady) return getDefaultStakingParams(network);
 
       const validators = await this.getValidators(network);
@@ -107,43 +172,40 @@ export class StakingService {
     const address = isController ? this.state.formatAddress(stashWallet) : _address;
 
     const stakingInfo = await apiSora.staking.getMyStakingInfo(address);
-    const { addressBook } = await storage.get(['addressBook']);
-    const isControllerAndPayeeStaked = isController && stakingInfo.payee.toLowerCase() === 'staked';
-    const isControllerAndPayeeStash = isController && stakingInfo.payee.toLowerCase() === 'stash';
-    const isControllerAndPayeeController = isController && stakingInfo.payee.toLowerCase() === 'controller';
+    const [validatorsStatuses, contacts] = await Promise.all([
+      this.getValidatorsStatuses(address, network, stakingInfo.myValidators),
+      stakingContactNames(network),
+    ]);
 
-    const validatorsStatuses = await this.getValidatorsStatuses(address, network, stakingInfo.myValidators);
+    const displayName = (account: string): string => {
+      if (!account) return '';
+      const name = this.state.keyringService.getAccountName(account);
+      if (typeof name === 'string' && name.trim()) return name;
+      return contacts.get(stakingAddressKey(account)) ?? account;
+    };
 
-    const stashAccountName = this.state.keyringService.getAccountName(stashAddress);
-    const stashBookName = addressBook[network]?.find(({ address: _address }) =>
-      isSameString(_address, stashAddress)
-    )?.name;
-    const stashName = stashAccountName ?? stashBookName ?? stashAddress;
-
-    const payeeAddress = isControllerAndPayeeController
-      ? this.state.formatAddress(currentWallet, network)
-      : isControllerAndPayeeStaked || isControllerAndPayeeStash
-      ? stashAddress
-      : stakingInfo.payee;
-
-    const payeeAccountName = this.state.keyringService.getAccountName(payeeAddress);
-    const payeeBookName = addressBook[network]?.find(({ address: _address }) =>
-      isSameString(_address, payeeAddress)
-    )?.name;
-    const payeeName = payeeAccountName ?? payeeBookName ?? payeeAddress;
-
+    // The runtime returns either an account or a reward role, regardless of
+    // whether this view was opened with the stash or its controller.
     const controllerAddress = stakingInfo.controller;
-    const controllerAccountName = this.state.keyringService.getAccountName(controllerAddress);
-    const controllerBookName = addressBook[network]?.find(({ address: _address }) =>
-      isSameString(_address, controllerAddress)
-    )?.name;
-    const controllerName = controllerAccountName ?? controllerBookName ?? controllerAddress;
-
-    const isOtherPayee = payeeAddress !== this.state.formatAddress(stashWallet, network);
-
-    const isOtherController = isController
-      ? false
-      : controllerAddress !== this.state.formatAddress(stashWallet, network);
+    const stashName = displayName(stashAddress);
+    const controllerName = displayName(controllerAddress);
+    let payeeAddress = stakingInfo.payee;
+    switch (stakingInfo.payee.toLowerCase()) {
+      case 'staked':
+      case 'stash':
+        payeeAddress = stashAddress;
+        break;
+      case 'controller':
+        payeeAddress = controllerAddress;
+        break;
+      case 'none':
+        payeeAddress = '';
+        break;
+    }
+    const payeeName = payeeAddress ? displayName(payeeAddress) : stakingInfo.payee;
+    const stashKey = stakingAddressKey(stashAddress);
+    const isOtherPayee = Boolean(payeeAddress) && stakingAddressKey(payeeAddress) !== stashKey;
+    const isOtherController = !isController && stakingAddressKey(controllerAddress) !== stashKey;
 
     const result = {
       ...stakingInfo,
@@ -179,83 +241,69 @@ export class StakingService {
     network: NetworkName,
     myValidators: string[]
   ): Promise<ValidatorStatuses> {
+    const result: ValidatorStatuses = {
+      validatorsOversubscribed: [], validatorsWaiting: [], validatorsActive: [], validatorsInactive: [],
+    };
+    if (!myValidators.length) return result;
+
     const substrateAddress = this.state.keyringService.getSubstrateAddress(_address);
     const ethereumAddress = this.state.keyringService.getEthereumAddress(_address);
-    const address = this.state.formatAddress({ address: substrateAddress, ethereumAddress }, network);
+    // Compare the same case-sensitive SS58 representation that the staking adapter returns.
+    const address = apiSora.formatAddress(this.state.formatAddress({ address: substrateAddress, ethereumAddress }, network));
     const max = this.maxNominatorRewardedPerValidator();
     const activeEra = await apiSora.staking.getCurrentEra();
     const submittedIn = (await apiSora.staking.getNominations(address))?.submittedIn;
     const electedValidators = await apiSora.staking.getElectedValidators(activeEra);
 
-    // all nominations that are oversubscribed
-    const validatorsOversubscribed = electedValidators
-      .map((exposure) => {
-        if (!max) return null;
+    const defaultStatus = (submittedIn ?? 0) >= +activeEra ? 'waiting' : 'inactive';
+    const statuses = new Map<string, 'active' | 'waiting' | 'inactive' | 'oversubscribed'>();
+    for (const validator of myValidators) statuses.set(validator, defaultStatus);
 
-        const others = [...exposure.others].sort((a, b) => +(b.value ?? 0) - +(a.value ?? 0));
+    for (const { address: validator, others, total } of electedValidators) {
+      if (!statuses.has(validator)) continue;
+      const position = nominatorRewardStatus(others, address, max);
+      if (position === 'oversubscribed') result.validatorsOversubscribed.push(validator);
+      statuses.set(validator, position === 'absent' ? (total === '0' ? 'waiting' : defaultStatus) : position);
+    }
 
-        if (max > others.map(({ who }) => who.toString()).indexOf(address)) return null;
-
-        return myValidators.find((address) => isSameString(address, exposure.address));
-      })
-      .filter((validator): validator is string => !!validator); // && !nomsChilled.includes(nominee)
-
-    // first a blanket find of nominations not in the active set
-    const allValidatorsInactive = myValidators.filter((validator) => {
-      const exposure = electedValidators.find((entry) => isSameString(entry.address, validator));
-      return !exposure?.others.some(({ who }) => isSameString(who, address));
-    });
-
-    // Nominations outside the elected set cannot be active. A newly submitted
-    // nomination is still waiting until the next era, even without an exposure.
-    const validatorsWaiting = allValidatorsInactive.filter((validator) => {
-      if (validatorsOversubscribed.includes(validator)) return false;
-      const exposure = electedValidators.find((entry) => isSameString(entry.address, validator));
-      return exposure?.total === '0' || (submittedIn ?? 0) >= +activeEra;
-    });
-
-    // filter based on all inactives
-    const validatorsActive = myValidators.filter(
-      (validator) => !allValidatorsInactive.includes(validator) && !validatorsOversubscribed.includes(validator) // && !nomsChilled.includes(nominee)
-    );
-
-    // inactive also contains waiting, remove those
-    const validatorsInactive = allValidatorsInactive.filter(
-      (validator) => !validatorsWaiting.includes(validator) && !validatorsOversubscribed.includes(validator) // && !nomsChilled.includes(nominee)
-    );
-
-    return { validatorsOversubscribed, validatorsWaiting, validatorsActive, validatorsInactive };
+    // Oversubscribed validators follow election order. The other lists follow nomination order.
+    for (const validator of myValidators) {
+      switch (statuses.get(validator)) {
+        case 'active': result.validatorsActive.push(validator); break;
+        case 'waiting': result.validatorsWaiting.push(validator); break;
+        case 'inactive': result.validatorsInactive.push(validator); break;
+      }
+    }
+    return result;
   }
 
-  public async getRewards({ address, network }: getRewardsRequest): Promise<RewardsResponse> {
+  public async getRewards({ address }: getRewardsRequest): Promise<RewardsResponse> {
     const rewards = await apiSora.staking.getNominatorsReward(address);
+    // Historical payouts can outlive a validator's listing. The screen already
+    // has current display names, so a second catalog read is unnecessary.
+    const totals = new Map<string, FPNumber>();
+    let sum = FPNumber.ZERO;
+    for (const { validators } of rewards) {
+      for (const { address, value } of validators) {
+        totals.set(address, (totals.get(address) ?? FPNumber.ZERO).add(value));
+        sum = sum.add(value);
+      }
+    }
 
-    const validatorsRewards = rewards.reduce((result, { validators }) => {
-      validators.forEach(({ address, value }) => {
-        if (!result[address]) result[address] = new FPNumber(value);
-        else result[address] = result[address].add(new FPNumber(value));
-      });
-
-      return result;
-    }, {} as Record<string, FPNumber>);
-
-    const sum = Object.values(validatorsRewards)
-      .reduce((sum, rewards) => sum.add(new FPNumber(rewards)), FPNumber.ZERO)
-      .toString();
-
-    const allValidators = await this.getValidators(network);
-
+    const payouts = rewards.map(({ era, page, validators }) => ({
+      era, ...(page === undefined ? {} : { page }), validators: validators.map(({ address }) => address),
+    }));
+    const individual = rewards.length > 1 && rewards.some(row => row.directOnly)
+      ? rewards.map(({ validators }, index) => ({
+          payouts: [payouts[index]], sum: validators[0].value,
+          validators: [{ address: validators[0].address, rewards: validators[0].value }],
+        }))
+      : undefined;
     return {
-      sum,
-      payouts: rewards.map(({ era, validators }) => ({ era, validators: validators.map(({ address }) => address) })),
-      validators: Object.entries(validatorsRewards).map(([address, rewards]) => {
-        const info = this.getValidatorsInformation([address], allValidators)[0];
-
-        return {
-          ...info,
-          rewards: rewards.toString(),
-        };
-      }),
+      sum: sum.toString(),
+      payouts,
+      individual,
+      validators: Array.from(totals, ([address, amount]) => ({ address, rewards: amount.toString() })),
     };
   }
 
@@ -326,17 +374,16 @@ export class StakingService {
   }
 
   public async getMinNominatorBond(validators: FWValidatorInfoFull[], networkName: NetworkName) {
-    const haveFreeValidators = validators.some(({ isOversubscribed }) => !isOversubscribed);
-
-    if (haveFreeValidators || !validators.length || validators.some(({ nominators }) => !nominators.length)) {
-      return await apiSora.staking.getMinNominatorBond();
+    let min: bigint | undefined;
+    for (const { isOversubscribed, nominators } of validators) {
+      if (!isOversubscribed || !nominators.length) return apiSora.staking.getMinNominatorBond();
+      const cutoff = BigInt(nominators[nominators.length - 1].value);
+      if (min === undefined || cutoff < min) min = cutoff;
     }
-
-    const lastNominators = validators.map(({ nominators }) => +nominators[nominators.length - 1].value);
-    const min = Math.min(...lastNominators);
+    if (min === undefined) return apiSora.staking.getMinNominatorBond();
     const precision = getUtilityProps(networkName, this.state).precision;
 
-    return FPNumber.fromCodecValue(min + 1, precision).toNumber();
+    return FPNumber.fromCodecValue(min + 1n, precision).toNumber();
   }
 
   public getMaxNominations() {
@@ -354,11 +401,15 @@ export class StakingService {
   public async getPayoutsFee({ payouts, network }: GetPayoutsFeeRequest) {
     const precision = getUtilityProps(network, this.state).precision;
     const selectedAddress = IS_EXTENSION ? this.state.getAccountAddress() : '';
+    const checkAccount = () => {
+      if (IS_EXTENSION && this.state.getAccountAddress() !== selectedAddress) {
+        throw new Error('The staking account changed. Select the wallet and review the request again.');
+      }
+    };
     const destination = await this.recoveryPayoutDestination(selectedAddress);
-    if (IS_EXTENSION && this.state.getAccountAddress() !== selectedAddress) {
-      throw new Error('The staking account changed. Select the wallet and review the request again.');
-    }
+    checkAccount();
     const fee = await apiSora.staking.getPayoutNetworkFee({ payouts, ...destination });
+    checkAccount();
 
     return FPNumber.fromCodecValue(fee, precision).toString();
   }
@@ -377,7 +428,7 @@ export class StakingService {
     const fee = await apiSora.staking.getBondAndNominateNetworkFee({
       validators,
       controller: from,
-      payee: payoutAddress,
+      payee: payoutAddress === '' ? from : payoutAddress,
       value: amount,
     });
 

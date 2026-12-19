@@ -26,15 +26,15 @@
 
         <div v-else-if="showMyWallets">
           <WalletInfo
-            v-for="({ name, address, ethereumAddress, isMobile }, index) in acountsEcosystem"
-            :key="name + index"
-            :name="name"
-            :isSelected="getStatusWallet(address, ethereumAddress)"
-            :isMobile="isMobile"
-            :address="address"
+            v-for="choice in recipientWallets"
+            :key="choice.address"
+            :name="choice.name"
+            :isSelected="getStatusWallet(choice.recipient)"
+            :isMobile="choice.isMobile"
+            :address="choice.address"
             :showMenu="false"
             class="wallet"
-            @setWallet="setWallet(address, ethereumAddress)"
+            @setWallet="setWallet(choice)"
           />
         </div>
 
@@ -84,7 +84,8 @@
             :stakingNetwork="stakingNetwork"
             :stakingCurrency="stakingCurrency"
             :controllerAddress="controllerAddress"
-            :isValidController="isValidController"
+            :alreadyControlling="controllerStatus === 'inUse'"
+            :aria-busy="controllerStatus === 'checking'"
             @update:controllerAddress="updateControllerAddress"
           >
             <div class="activity-buttons">
@@ -124,6 +125,18 @@
               />
             </div>
           </Payee>
+
+          <button
+            v-if="isControllerAccount && controllerStatus === 'unavailable'"
+            type="button"
+            data-testid="retryController"
+            @click="checkController(controllerAddress)"
+          >
+            {{ $t('staking.setController') }} · {{ $t('ux.retry') }}
+          </button>
+
+          <p v-if="!hasFee && (showAmountInput || step === 2)" role="alert">{{ $t('common.estimateFeeError') }}</p>
+          <p v-if="pasteFailed" role="alert">{{ $t('assets.pasteFailed') }}</p>
         </template>
       </Scroll>
 
@@ -140,15 +153,8 @@
     </div>
 
     <ConfirmationPasswordPopup
-      v-if="showConfirmationPasswordPopup"
-      :currency="stakingCurrency"
-      :amount="amount"
-      :value="amountValue"
-      :fee="fee"
-      :feeValue="feeValue"
-      :firstIcon="stakingAssetId"
-      :extrinsicType="type"
-      :tx="tx"
+      v-if="approved"
+      v-bind="approved"
       @close="confirmationPasswordPopupClose"
     />
   </AboveForm>
@@ -158,7 +164,7 @@
 import { defineComponent } from 'vue';
 
 import type { TokenGroup } from '@extension-base/background/types/types';
-import { type StakingOperationParams, WalletEcosystem } from '@/interfaces';
+import type { StakingOperationParams } from '@/interfaces';
 import WithdrawUnbonded from '@/screens/staking/myStake/stakingForms/WithdrawUnbonded.vue';
 import Unbond from '@/screens/staking/myStake/stakingForms/Unbond.vue';
 import Rebond from '@/screens/staking/myStake/stakingForms/Rebond.vue';
@@ -166,14 +172,15 @@ import BondExtra from '@/screens/staking/myStake/stakingForms/BondExtra.vue';
 import ControllerAccount from '@/screens/staking/myStake/stakingForms/ControllerAccount.vue';
 import Payee from '@/screens/staking/myStake/stakingForms/Payee.vue';
 import ConfirmationPasswordPopup from '@/screens/wallet&asset/ConfirmationPasswordPopup.vue';
-import { getCostOfAssets } from '@/helpers/transfers';
+import { getCostOfAssets, walletChoices, type WalletChoice } from '@/helpers/transfers';
 import { calcTransferableSendMinusFee, isValidAmountAsset } from '@/helpers/currencies';
+import { canPayStakingFee, type StakingConfirmation } from '@/helpers/staking';
 import BaseApi from '@/util/BaseApi';
-import { checkController, fetchBalance } from '@/extension/messaging';
+import { checkController } from '@/extension/messaging';
 import WalletInfo from '@/screens/main/WalletInfo.vue';
 import EditAddressBook from '@/screens/wallet&asset/EditAddressBook.vue';
 import HistoryBook from '@/screens/wallet&asset/HistoryBook.vue';
-import { getClipboard } from '@/helpers';
+import { readClipboard } from '@/helpers';
 import { useStakingStore } from '@/stores/staking';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -202,23 +209,33 @@ export default defineComponent({ name: 'MainStakingForm',
       networksStore: useNetworksStore(),
       accountsStore: useAccountsStore(),
       stakingStore: useStakingStore(),
-      showConfirmationPasswordPopup: false,
+      approved: null as StakingConfirmation<StakingOperationParams> | null,
       isSuggested: false,
       showHistoryBook: false,
       showMyWallets: false,
-      isValidController: false,
+      controllerStatus: 'idle' as 'idle' | 'checking' | 'valid' | 'inUse' | 'unavailable',
       controllerCheckId: 0,
       formDisposed: false,
       showEditAddressBook: false,
       amount: '',
-      stashBalance: '0',
       step: 1,
       controllerAddress: '',
+      pasteRevision: 0,
+      pasteFailed: false,
       payoutAddress: '',
       newAddress: '',
     };
   },
   computed: {
+    showConfirmationPasswordPopup() {
+      return this.approved !== null;
+    },
+    pasteContext() {
+      return [
+        this.accountsStore.selectedWallet.address, this.network, this.type, this.controllerAddress, this.payoutAddress,
+        this.step, this.showHistoryBook, this.showMyWallets, this.showConfirmationPasswordPopup,
+      ];
+    },
     fee() {
       if (!this.networksStore.soraFees) return '';
 
@@ -241,7 +258,7 @@ export default defineComponent({ name: 'MainStakingForm',
           return '';
     },
     showMyWalletsButton() {
-      return this.acountsEcosystem.length !== 0;
+      return this.recipientWallets.length !== 0;
     },
     showBtn() {
       return !this.showHistoryBook && !this.showEditAddressBook && !this.showMyWallets;
@@ -301,13 +318,18 @@ export default defineComponent({ name: 'MainStakingForm',
 
           return this.step === 1;
     },
-    acountsEcosystem() {
-      if (this.isPayee || this.isControllerAccount) return this.accountsStore.allAcountsEcosystem;
-
-          return this.accountsStore.acountsEcosystem;
+    recipientWallets() {
+      if (!this.isPayee && !this.isControllerAccount) return [];
+      return walletChoices(this.accountsStore.allAcountsEcosystem, this.network);
     },
     isPayee() {
       return this.type === 'setPayee';
+    },
+    recipientContext() {
+      return JSON.stringify([this.type, this.network, this.stakingNetwork.stashAddress, this.accountsStore.selectedWallet.address]);
+    },
+    isValidController() {
+      return this.controllerStatus === 'valid';
     },
     isValidControllerAddress() {
       if (this.controllerAddress === '') return false;
@@ -319,61 +341,33 @@ export default defineComponent({ name: 'MainStakingForm',
 
           return BaseApi.validateAddress(this.payoutAddress, this.network);
     },
+    hasFee() {
+      // calcStaticNetworkFees uses zero when the operation could not be quoted.
+      return typeof this.fee === 'string' && Number.isFinite(+this.fee) && +this.fee > 0;
+    },
     confirmBtnDisabled() {
       if ((this.isControllerAccount || this.isPayee) && this.step === 1) return false;
-      if (this.fee === '' || this.fee === undefined || this.fee === null) return true;
+      if (!this.hasFee) return true;
       if (this.isControllerAccount) return !this.isValidController || !this.isValidControllerAddress || !this.isValidAmountAsset;
       if (this.isPayee) return !this.isValidPayoutAddress || !this.isValidAmountAsset;
       if (!Number.isFinite(Number(this.amount)) || Number(this.amount) <= 0) return true;
       return !this.isValidAmountAsset;
     },
     isValidAmountAsset() {
-      // для isRebond подменяем на сумму unbond`ов
-          // для isUnbond подменяем на суммарный стейк(activeStake)
-          // для isRedeem можно не подменять данные, тк инпут всегда isDisabled и значение подставляется автоматически и оно всегда корректное
-          const currencyByTypeOperation: TokenGroup = this.isRebond
-            ? {
-                ...this.stakingCurrency,
-                balances: this.stakingCurrency.balances.map((item) => ({
-                  ...item,
-                  transferable: this.stakingNetwork.unbond.sum,
-                })),
-              }
-            : this.isUnbond
-            ? {
-                ...this.stakingCurrency,
-                balances: this.stakingCurrency.balances.map((item) => ({
-                  ...item,
-                  transferable: this.stakingNetwork.activeStake,
-                })),
-              }
-            : this.stakingCurrency;
-
-          // Проверяем корерктно ли значение amount, которое ввел юзер
-          const isValid = isValidAmountAsset(currencyByTypeOperation, this.network, '0', this.amount);
-
-          if (!isValid) return false;
-
-          // Далее проверка на то, хватает ли Utility на оплату комиссии
-          // Для controller аккаунта подставляем баланс stash аккаунта, потому что комиссия списывается со stash
-          const stakingCurrency: TokenGroup = this.stakingNetwork.isController
-            ? {
-                ...this.stakingCurrency,
-                balances: this.stakingCurrency.balances.map((item) => ({
-                  ...item,
-                  transferable: this.stashBalance,
-                })),
-              }
-            : this.stakingCurrency;
-
-          // при этом для bondExtra проверяется то, что transferable баланса хватает на оплату и amount и fee
-          // комиссия по всем операциям списывается с transferable баланса
-          // по этому amount важен только при операции bondExtra
-          // в остальных случаях amount-это значение не относящееся к transferable балансу(мы проверили его выше)
-          // а значение уже залоченных токенов(unbond, rebond)
-          const amount = this.isBondExtra ? this.amount : '0';
-
-          return isValidAmountAsset(stakingCurrency, this.network, this.fee ?? '0', amount);
+      // The selected account pays the fee even when it manages another stash.
+      // Only a top-up also draws the requested amount from liquid funds.
+      if (this.isRedeem && this.amount !== this.stakingNetwork.redeemAmount) return false;
+      if (this.isUnbond || this.isRebond) {
+        const available = this.isUnbond ? this.stakingNetwork.activeStake : this.stakingNetwork.unbond.sum;
+        const stake: TokenGroup = {
+          ...this.stakingCurrency,
+          balances: this.stakingCurrency.balances.map(item => ({ ...item, transferable: available })),
+        };
+        if (!isValidAmountAsset(stake, this.network, '0', this.amount)) return false;
+      }
+      return this.isBondExtra
+        ? isValidAmountAsset(this.stakingCurrency, this.network, this.fee, this.amount)
+        : canPayStakingFee(this.stakingCurrency, this.network, this.fee);
     },
     stakingAssetId() {
       return this.stakingCurrency?.groupId;
@@ -396,9 +390,6 @@ export default defineComponent({ name: 'MainStakingForm',
 
           return this.networksStore.getAssetPrice(priceId).price;
     },
-    feeValue() {
-      return getCostOfAssets(this.fee, this.stakingAssetPrice).toString();
-    },
     amountValue() {
       return getCostOfAssets(this.amount, this.stakingAssetPrice).toString();
     },
@@ -416,44 +407,60 @@ export default defineComponent({ name: 'MainStakingForm',
     },
   },
   watch: {
+    showMyWalletsButton(available: boolean) {
+      if (!available) this.showMyWallets = false;
+    },
+    pasteContext: {
+      flush: 'sync',
+      handler() {
+        this.pasteRevision += 1;
+        this.pasteFailed = false;
+      },
+    },
+    'stakingNetwork.redeemAmount'(amount: string) {
+      if (this.isRedeem) this.amount = amount;
+    },
+    recipientContext: {
+      flush: 'sync',
+      handler() {
+        this.pasteRevision++;
+        this.controllerCheckId++;
+        this.controllerStatus = 'idle';
+        this.controllerAddress = '';
+        this.payoutAddress = '';
+        this.newAddress = '';
+        this.showMyWallets = false;
+        this.showHistoryBook = false;
+        this.showEditAddressBook = false;
+      },
+    },
     controllerAddress: { handler: 'checkController', flush: 'sync' },
   },
   beforeUnmount() {
+    this.pasteRevision += 1;
     this.formDisposed = true;
     this.controllerCheckId += 1;
   },
-  async mounted() {
+  mounted() {
     if (this.isRebond) {
-          const unlocking = this.stakingNetwork.unbond.unlocking;
-          const lastUnbond = unlocking[unlocking.length - 1]?.value ?? '';
-
-          this.amount = lastUnbond;
-        } else if (this.isRedeem) this.amount = this.stakingNetwork.redeemAmount;
-
-        if (this.stakingNetwork.isController) {
-          const address = this.stakingNetwork.stashAddress;
-          const network = this.stakingNetwork.network;
-          try {
-            const balances = await fetchBalance({ address, networks: [network], walletEcosystem: WalletEcosystem.Substrate });
-            if (!this.formDisposed && address === this.stakingNetwork.stashAddress && network === this.stakingNetwork.network) {
-              this.stashBalance = balances[0]?.balance ?? '0';
-            }
-          } catch {
-            // Leave fee funding unavailable when the balance cannot be fetched.
-          }
-        }
+      const unlocking = this.stakingNetwork.unbond.unlocking;
+      this.amount = unlocking[unlocking.length - 1]?.value ?? '';
+    } else if (this.isRedeem) this.amount = this.stakingNetwork.redeemAmount;
   },
   methods: {
     async checkController(value: string) {
       const requestId = ++this.controllerCheckId;
-      this.isValidController = false;
-      if (!this.isValidControllerAddress) return;
+      this.controllerStatus = 'idle';
+      if (!this.isControllerAccount || !this.isValidControllerAddress) return;
+      this.controllerStatus = 'checking';
+      let valid: boolean | undefined;
       try {
-        const valid = await checkController({ address: value });
-        if (!this.formDisposed && requestId === this.controllerCheckId && value === this.controllerAddress) this.isValidController = valid;
+        valid = await checkController({ address: value });
       } catch {
-        // A failed lookup must not authorize a controller change.
+        // Transport failures are retryable. Only an explicit rejection means the controller is busy.
       }
+      if (this.formDisposed || requestId !== this.controllerCheckId || value !== this.controllerAddress) return;
+      this.controllerStatus = valid === true ? 'valid' : valid === false ? 'inUse' : 'unavailable';
     },
     toggleEditBook(address: string = '') {
       this.showEditAddressBook = !this.showEditAddressBook;
@@ -472,18 +479,23 @@ export default defineComponent({ name: 'MainStakingForm',
       this.$emit('closeForm');
     },
     confirm() {
-      if (this.confirmBtnDisabled) return;
-      if (this.isControllerAccount && this.step === 1) this.step += 1;
-          else if (this.isPayee && this.step === 1) this.step += 1;
-          else this.showConfirmationPasswordPopup = true;
+      if (!this.showBtn || this.showConfirmationPasswordPopup || this.confirmBtnDisabled) return;
+      if ((this.isControllerAccount || this.isPayee) && this.step === 1) {
+        this.step += 1;
+        return;
+      }
+      this.approved = {
+        tx: this.tx, extrinsicType: this.type, amount: this.amount, fee: this.fee,
+        currency: { symbol: this.stakingAssetName }, firstIcon: this.stakingAssetId,
+      };
     },
     confirmationPasswordPopupClose(closeForm: boolean) {
-      this.showConfirmationPasswordPopup = false;
-
-          if (closeForm) {
-            void this.stakingStore.getMyStakingInfo({ network: this.network }).catch((error) => console.warn('Unable to refresh staking details', error));
-            this.closeForm();
-          }
+      const { from, networkName } = this.approved?.tx ?? this.tx;
+      this.approved = null;
+      if (!closeForm) return;
+      if (from === this.accountsStore.selectedWallet.address)
+        void this.stakingStore.getMyStakingInfo({ network: networkName }).catch((error) => console.warn('Unable to refresh staking details', error));
+      this.closeForm();
     },
     updateAmount(amount: string) {
       this.amount = amount;
@@ -505,28 +517,24 @@ export default defineComponent({ name: 'MainStakingForm',
     toggleHistoryBookVisibility() {
       this.showHistoryBook = !this.showHistoryBook;
     },
-    paste() {
-      this.setRecipient(getClipboard());
+    async paste() {
+      const request = ++this.pasteRevision;
+      const address = (await readClipboard().catch(() => '')).replace(/\s+/g, '');
+      if (request !== this.pasteRevision) return;
+      this.pasteFailed = !address;
+      if (address) this.setRecipient(address);
     },
     toggleMyWalletsVisibility() {
       this.showMyWallets = !this.showMyWallets;
     },
-    getStatusWallet(address: string, ethereumAddress: string) {
-      const currentAddress = BaseApi.formatAddress({ address, ethereumAddress }, this.network);
-          const currentRecipientAddress = BaseApi.formatAddress(
-            { address: this.payoutAddress, ethereumAddress: this.payoutAddress },
-            this.network
-          );
-
-          return currentAddress === currentRecipientAddress;
+    getStatusWallet(address: string) {
+      const recipient = this.isControllerAccount ? this.controllerAddress : this.payoutAddress;
+      return !!recipient && address === BaseApi.formatAddress({ address: recipient, ethereumAddress: recipient }, this.network);
     },
-    setWallet(address: string, ethereumAddress: string) {
-      const value = BaseApi.formatAddress({ address, ethereumAddress }, this.network);
-
-          if (this.isPayee) this.payoutAddress = value;
-          else if (this.isControllerAccount) this.controllerAddress = value;
-
-          this.toggleMyWalletsVisibility();
+    setWallet(choice: WalletChoice) {
+      if (!this.showMyWallets || !this.recipientWallets.includes(choice)) return;
+      this.setRecipient(choice.recipient);
+      this.showMyWallets = false;
     },
     setPayoutAddress(value = '') {
       this.payoutAddress = value;

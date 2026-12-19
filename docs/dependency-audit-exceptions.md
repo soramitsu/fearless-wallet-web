@@ -9,6 +9,22 @@ yarn audit:dependencies
 yarn audit:dependencies:production
 ```
 
+## Firefox lint selector parser
+
+The development dependency `web-ext` loads `addons-linter` and Cheerio.
+Both `cheerio-select` and its dependency `css-select` request `css-what` through
+`^6.1.0`. The matching Yarn resolution selects 8.1.0 to cover
+[selector escaping](https://github.com/advisories/GHSA-4x64-245j-54h4),
+[parsing](https://github.com/advisories/GHSA-2xp8-p559-r942) and
+[serialization](https://github.com/advisories/GHSA-9j36-46c5-8qff).
+
+The version crosses a major boundary. Run `yarn test:development-dependency-guards`
+on the pinned Node version to check both installed paths and ordinary CSS and
+jQuery selectors. Verify the exact warning set with `yarn lint:webext:firefox:keyless`
+for a local build without provider keys or `yarn lint:webext:firefox` for
+the provider-configured bundle. Revisit the pin when both parents support
+a patched version directly.
+
 ## Retired `image-size` exception
 
 The former development-only exceptions for npm advisory IDs `1138808`

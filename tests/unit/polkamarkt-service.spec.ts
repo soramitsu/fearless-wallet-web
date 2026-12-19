@@ -110,6 +110,27 @@ describe('PolkamarktService', () => {
     expect(snapshot.account.reason).toBe('Add a SORA account to trade or claim.');
   });
 
+  it('marks the snapshot incomplete when account queries fail despite a healthy market catalog', async () => {
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(new Response(JSON.stringify(fixture.catalog.legacyQueryResponse)))
+      .mockRejectedValue(new Error('activity offline'));
+    const service = new PolkamarktService({
+      apiRoot: baseApi(),
+      accountAddress: 'cnTrader',
+      indexerUrl: 'https://indexer.example/graphql',
+      signable: false,
+      authorizeBeforeSubmit: allowFinalAuthorization,
+      fetchFn,
+      submit: vi.fn(),
+      estimateFee: vi.fn().mockResolvedValue('1'),
+    });
+    const snapshot = await service.snapshot();
+    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(snapshot.markets).toHaveLength(2);
+    expect(snapshot.indexerStale).toBe(true);
+    expect(snapshot.warnings).toContain('Polkamarkt account activity is unavailable.');
+  });
+
   it('quotes values above Number.MAX_SAFE_INTEGER through raw integer RPC parameters', async () => {
     const quoteFixture = fixture.quotes[0];
     const rawRpc = vi.fn().mockResolvedValue(quoteFixture.response);
@@ -140,6 +161,85 @@ describe('PolkamarktService', () => {
     expect(estimateFee).toHaveBeenCalledWith(
       expect.objectContaining({ kind: 'buy', params: [7, 'Yes', '1000000000000000001', expect.any(String)] })
     );
+  });
+
+  it.each([
+    { marketId: '8' }, { marketId: 'bad' }, { outcome: 'No' }, { collateralIn: '1000000000000000000' },
+    { sharesOut: '1' }, { sharesOut: 'broken' }, { feeAmount: 'broken' }, { feeAmount: undefined },
+    { sharesOut: (1n << 128n).toString() }, { sharesOut: Number.MAX_SAFE_INTEGER + 1 },
+  ])('rejects a mismatched or unusable quote before fee estimation %j', async (change) => {
+    const estimateFee = vi.fn().mockResolvedValue('1');
+    const service = new PolkamarktService({
+      apiRoot: baseApi(), accountAddress: 'cnTrader', signable: true,
+      authorizeBeforeSubmit: allowFinalAuthorization, submit: vi.fn(), estimateFee,
+      rawRpc: vi.fn().mockResolvedValue({ ...fixture.quotes[0].response, ...change }),
+    });
+    await expect(service.quote({
+      marketId: '7', mode: 'buy', outcome: 'Yes', amount: '1.000000000000000001',
+    })).rejects.toThrow();
+    expect(estimateFee).not.toHaveBeenCalled();
+  });
+
+  it('accepts a valid sell quote and keeps the fee and share count exact', async () => {
+    const response = fixture.quotes[1].response;
+    const service = new PolkamarktService({
+      apiRoot: baseApi(), accountAddress: 'cnTrader', signable: true,
+      authorizeBeforeSubmit: allowFinalAuthorization, submit: vi.fn(), estimateFee: vi.fn().mockResolvedValue('1'),
+      rawRpc: vi.fn().mockResolvedValue(response),
+    });
+    await expect(service.quote({
+      marketId: '7', mode: 'sell', outcome: 'No', amount: '2.000000000000000001',
+    })).resolves.toMatchObject({
+      mode: 'sell', outcome: 'No', amount: '2.000000000000000001', feeAmount: '0.002',
+      networkFee: '0.000000000000000001', resultAmount: '1.198', minimumResult: '1.18602',
+    });
+  });
+
+  it.each(['0', 'invalid', (1n << 128n).toString()])('rejects an unusable network fee of %s', async (fee) => {
+    const service = new PolkamarktService({
+      apiRoot: baseApi(), accountAddress: 'cnTrader', signable: true,
+      authorizeBeforeSubmit: allowFinalAuthorization, submit: vi.fn(), estimateFee: vi.fn().mockResolvedValue(fee),
+      rawRpc: vi.fn(),
+    });
+    await expect(service.quote({ marketId: '7', mode: 'buy', outcome: 'Yes', amount: '1' })).rejects.toThrow();
+  });
+
+  it('rejects amounts over the runtime balance limit before querying the market', async () => {
+    const rawRpc = vi.fn();
+    const service = new PolkamarktService({
+      apiRoot: baseApi(), accountAddress: 'cnTrader', signable: true, rawRpc,
+      authorizeBeforeSubmit: allowFinalAuthorization, submit: vi.fn(), estimateFee: vi.fn().mockResolvedValue('1'),
+    });
+    await expect(service.quote({
+      marketId: '7', mode: 'sell', outcome: 'No', amount: '340282366920938463463.374607431768211456',
+    })).rejects.toThrow();
+    expect(rawRpc).not.toHaveBeenCalled();
+  });
+
+  it.each(['market', 'network', 'unchanged'])('checks the reviewed fees before final submission with %s fees', async (kind) => {
+    const apiRoot = baseApi();
+    const baseQuote = apiRoot.api.rpc.polkamarkt.quoteBuy.getMockImplementation()!;
+    apiRoot.api.rpc.polkamarkt.quoteBuy.mockImplementation((...args) => ({
+      ...baseQuote(...args),
+      feeAmount: kind === 'market' && apiRoot.api.rpc.polkamarkt.quoteBuy.mock.calls.length === 2
+        ? '1000000000000001' : '1000000000000000',
+    }));
+    const estimateFee = vi.fn().mockResolvedValueOnce('1000000000000000')
+      .mockResolvedValueOnce(kind === 'network' ? '1000000000000001' : '1000000000000000');
+    const submit = vi.fn().mockResolvedValue({ hash: 'ok' });
+    const authorizeBeforeSubmit = vi.fn();
+    const service = new PolkamarktService({
+      apiRoot, accountAddress: 'cnTrader', signable: true, rawRpc: vi.fn(), isDisclaimerAccepted: () => true,
+      authorizeBeforeSubmit, submit, estimateFee,
+    });
+    const result = await service.mutate({
+      action: 'buy', marketId: '7', mode: 'buy', outcome: 'Yes', amount: '1', minimumResult: '1.98',
+      feeAmount: '0.0010', networkFee: '0.001', disclaimerAccepted: true,
+    });
+    expect(result.status).toBe(kind === 'unchanged');
+    const expectedCalls = kind === 'unchanged' ? 1 : 0;
+    expect(submit).toHaveBeenCalledTimes(expectedCalls);
+    expect(authorizeBeforeSubmit).toHaveBeenCalledTimes(expectedCalls);
   });
 
   it('gates mutations on disclaimer acceptance and signability', async () => {

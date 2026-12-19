@@ -1,9 +1,11 @@
+import { createStorageBitcoinPendingSendStore } from '@extension-base/api/bitcoin/pendingSends';
+import { createStorageSolanaPendingSendStore } from '@extension-base/api/solana/pendingSends';
 import { StorageWeb } from '@extension-base/stores/StorageWeb';
 import { describe, expect, it, vi } from 'vitest';
 
 function createDatabaseHarness() {
   const put = vi.fn();
-  const read = { result: { authUrls: { existing: true } }, onsuccess: null as (() => void) | null };
+  const read = { result: { authUrls: { existing: true } } as unknown, onsuccess: null as (() => void) | null };
   const transaction = {
     error: null as Error | null,
     objectStore: vi.fn(() => ({ put, get: () => read })),
@@ -19,6 +21,31 @@ function createDatabaseHarness() {
 }
 
 describe('StorageWeb', () => {
+  it.each(['bitcoin', 'solana'] as const)('distinguishes a missing %s pending journal from damaged evidence', async (chain) => {
+    const { database, read, put } = createDatabaseHarness();
+    const storage = new StorageWeb();
+    vi.spyOn(storage, 'openDatabase').mockResolvedValue(database as unknown as IDBDatabase);
+    const journal = chain === 'bitcoin'
+      ? createStorageBitcoinPendingSendStore(storage)
+      : createStorageSolanaPendingSendStore(storage);
+    const key = `${chain}PendingSends`;
+    async function list(record: unknown) {
+      read.result = record;
+      const pending = journal.list();
+      await Promise.resolve();
+      read.onsuccess?.();
+      return pending;
+    }
+
+    await expect(list(undefined)).resolves.toEqual([]);
+    await expect(list({ authUrls: {} })).resolves.toEqual([]);
+    await expect(list({ [key]: [] })).resolves.toEqual([]);
+    for (const value of [null, undefined, {}, [null]]) {
+      await expect(list({ [key]: value })).rejects.toThrow('Invalid saved pending transaction records');
+    }
+    expect(put).not.toHaveBeenCalled();
+  });
+
   it('resolves set only after the IndexedDB transaction commits', async () => {
     const { database, put, transaction, read } = createDatabaseHarness();
     const storage = new StorageWeb();

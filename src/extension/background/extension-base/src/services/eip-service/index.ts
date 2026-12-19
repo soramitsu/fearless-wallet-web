@@ -169,9 +169,16 @@ export class EipService {
 
     // Detect accounts changed
     let currentAccountList = await this.getEvmCurrentAccount(url);
+    let latest: symbol;
 
     const onCurrentAccountChanged = async () => {
+      const ticket = Symbol();
+      latest = ticket;
       const newAccountList = await this.getEvmCurrentAccount(url);
+      if (ticket !== latest) return;
+      if (!newAccountList.every((address) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'evmAuthorizedAccount', address)
+      )) return;
 
       // Compare to void looping reload
       if (JSON.stringify(currentAccountList) !== JSON.stringify(newAccountList)) {
@@ -181,7 +188,8 @@ export class EipService {
       }
     };
 
-    const accountListSubscription = this.state.keyringService.currentAccountSubject.subscribe(onCurrentAccountChanged);
+    const refreshAccounts = () => { void onCurrentAccountChanged().catch(console.error); };
+    const accountListSubscription = this.state.keyringService.currentAccountSubject.subscribe(refreshAccounts);
 
     // Detect network chain
     const evmState = await this.getEvmState(url);
@@ -196,11 +204,11 @@ export class EipService {
 
         currentChainId = chainId;
       }
-
-      onCurrentAccountChanged();
     };
 
     const authUrlSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
+      // A slow or failed chain lookup must not delay an account revocation.
+      refreshAccounts();
       _onAuthChanged().catch(console.error);
     });
 

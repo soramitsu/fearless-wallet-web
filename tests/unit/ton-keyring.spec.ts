@@ -52,7 +52,7 @@ describe('TON keyring derivation', () => {
     await expect(deriveCompatibleTonKeyPair(['invalid'])).rejects.toMatchObject({ code: 'invalid_mnemonic' });
   });
 
-  it('derives Universal Wallet V2 TON v4r2 accounts from golden vectors', () => {
+  it('derives Universal Wallet V2 TON v4r2 accounts from golden vectors', async () => {
     for (const vector of vectors.vectors) {
       const account = deriveTonAccount({ mnemonic: vector.mnemonic });
       const { ton } = vector.expected;
@@ -64,9 +64,21 @@ describe('TON keyring derivation', () => {
       expect(account.workchain).toBe(TON_DEFAULT_WORKCHAIN);
       expect(account.workchain).toBe(ton.workchain);
       expect(account.publicKeyHex).toBe(ton.publicKeyHex);
-      expect(account.privateSeedHex).toMatch(/^[0-9a-f]{64}$/);
-      expect(account.secretKey).toHaveLength(64);
-      expect(account.secretKeyHex).toMatch(/^[0-9a-f]{128}$/);
+      for (const field of ['privateSeedHex', 'secretKeyHex', 'secretKey']) expect(account).not.toHaveProperty(field);
+      const pair = await deriveCompatibleTonKeyPair(vector.mnemonic.split(' '), account.publicKey);
+      try {
+        expect(Reflect.ownKeys(pair).sort()).toEqual(['publicKey', 'secretKey']);
+        expect(pair.secretKey).toHaveLength(64);
+        const message = Buffer.from('TON wallet derivation vector');
+        const key = Buffer.from(pair.secretKey);
+        try {
+          expect(signVerify(message, sign(message, key), Buffer.from(ton.publicKeyHex, 'hex'))).toBe(true);
+        } finally {
+          key.fill(0);
+        }
+      } finally {
+        pair.secretKey.fill(0);
+      }
       expect(account.addressBounceable).toBe(ton.addressBounceable);
       expect(account.addressNonBounceable).toBe(ton.addressNonBounceable);
       expect(account.address).toBe(ton.addressNonBounceable);

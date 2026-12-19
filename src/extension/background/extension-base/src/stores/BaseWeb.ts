@@ -3,6 +3,8 @@ import { openWebDatabase, WEB_STORE_NAME } from './WebDatabase';
 import { assertWebStorageWritable } from './WebStorageMode';
 import type { TransformStoredRecords } from './StoreMutation';
 
+const READ_PAGE_SIZE = 256;
+
 export default abstract class BaseWebStore<T> {
   #prefix: string;
   private static writeQueue: Promise<void> = Promise.resolve();
@@ -87,26 +89,38 @@ export default abstract class BaseWebStore<T> {
     });
   }
 
-  public async getAllItemsWithKeys(): Promise<{ key: IDBValidKey; value: T }[]> {
+  public async getAllItemsWithKeys(scope: 'all' | 'prefix' = 'all'): Promise<{ key: IDBValidKey; value: T }[]> {
     const db = await this.openDatabase();
     return new Promise((resolve, reject) => {
       const transaction = db.transaction(WEB_STORE_NAME, 'readonly');
       const objectStore = transaction.objectStore(WEB_STORE_NAME);
       const items: { key: IDBValidKey; value: T }[] = [];
 
-      objectStore.openCursor().onsuccess = (event: Event) => {
-        const cursor = (event.target as IDBRequest)?.result;
-
-        if (cursor) {
-          items.push({ key: cursor.key, value: cursor.value });
-          cursor.continue();
-        } else {
-          resolve(items);
-        }
+      // Every nonempty prefix ends in ':'. Its successor ';' bounds every possible suffix,
+      // including strings that start with U+FFFF. The upper endpoint belongs to another namespace.
+      const range = scope === 'prefix' && this.#prefix
+        ? IDBKeyRange.bound(this.#prefix, this.#prefix.slice(0, -1) + ';', false, true)
+        : undefined;
+      const readPage = (pageRange?: IDBKeyRange) => {
+        // One readonly transaction fixes the snapshot across pages. IndexedDB delivers
+        // these requests in order, with both results sorted by the same primary key.
+        const keys = objectStore.getAllKeys(pageRange, READ_PAGE_SIZE);
+        const values = objectStore.getAll(pageRange, READ_PAGE_SIZE);
+        values.onsuccess = () => {
+          const pageKeys = keys.result;
+          const pageValues = values.result;
+          for (let i = 0; i < pageKeys.length; i++) items.push({ key: pageKeys[i], value: pageValues[i] });
+          if (pageKeys.length === READ_PAGE_SIZE) {
+            const lastKey = pageKeys[pageKeys.length - 1];
+            readPage(range ? IDBKeyRange.bound(lastKey, range.upper, true, true) : IDBKeyRange.lowerBound(lastKey, true));
+          }
+        };
       };
 
-      transaction.onerror = () => reject(transaction.error);
+      transaction.oncomplete = () => resolve(items);
+      transaction.onerror = (event) => reject((event.target as IDBRequest).error ?? new Error('Wallet account enumeration failed.'));
       transaction.onabort = () => reject(transaction.error ?? new Error('Wallet account enumeration was aborted.'));
+      readPage(range);
     });
   }
 
@@ -126,7 +140,7 @@ export default abstract class BaseWebStore<T> {
   public async allMap(update: (value: Record<string, T>) => void): Promise<void> {
     const map: Record<string, T> = {};
 
-    const entries = await this.getAllItemsWithKeys();
+    const entries = await this.getAllItemsWithKeys('prefix');
     for (const { key, value } of entries) {
       if (typeof key === 'string' && key.startsWith(this.#prefix)) {
         map[key.slice(this.#prefix.length)] = value;
@@ -158,6 +172,21 @@ export default abstract class BaseWebStore<T> {
 
   public getAndWait(key: string): Promise<T | undefined> {
     return this.enqueueWrite(() => this.getByKey(`${this.#prefix}${key}`), false);
+  }
+
+  public getManyAndWait(keys: readonly string[]): Promise<(T | undefined)[]> {
+    const names = keys.map(key => this.#prefix + key);
+    return this.enqueueWrite(async () => {
+      const db = await this.openDatabase();
+      return new Promise<(T | undefined)[]>((resolve, reject) => {
+        const transaction = db.transaction(WEB_STORE_NAME, 'readonly');
+        const store = transaction.objectStore(WEB_STORE_NAME);
+        const requests = names.map(name => store.get(name));
+        transaction.oncomplete = () => resolve(requests.map(request => request.result));
+        transaction.onerror = event => reject((event.target as IDBRequest).error ?? new Error('Wallet storage read failed.'));
+        transaction.onabort = () => reject(transaction.error ?? new Error('Wallet storage read was aborted.'));
+      });
+    }, false);
   }
 
   public getAllAndWait(): Promise<Record<string, T>> {

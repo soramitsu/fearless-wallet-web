@@ -1,10 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import { Metadata, TypeRegistry } from '@polkadot/types';
 import polkadotMetadata from '@polkadot/types-support/metadata/static-polkadot';
 import kusamaMetadata from '@polkadot/types-support/metadata/static-kusama';
 import {
   indexedDbMetadataStorage,
   isUsableMetadataHex,
+  isUsableMetadataLength,
   normalizeGenesisHash,
   resetSubstrateMetadataDatabaseForTests,
   SubstrateMetadataCache,
@@ -13,7 +15,6 @@ import {
   type SubstrateMetadataRecord,
   type SubstrateMetadataStorage,
 } from '@extension-base/stores/SubstrateMetadataCache';
-import type { HexString } from '@polkadot/util/types';
 
 const POLKADOT = '0x91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
 const KUSAMA = '0xb0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe';
@@ -56,7 +57,17 @@ describe('Substrate runtime metadata cache', () => {
     expect(cached).toEqual({ key: `${POLKADOT}-1002005`, hex: polkadotMetadata });
     // What is read back decodes to the runtime that was saved.
     expect(new Metadata(new TypeRegistry(), cached!.hex).toHex()).toBe(polkadotMetadata);
-    expect(storage.records.get(POLKADOT)).toMatchObject({ format: 1, genesisHash: POLKADOT, specVersion: 1002005 });
+    expect(storage.records.get(POLKADOT)).toMatchObject({ format: 2, genesisHash: POLKADOT, specVersion: 1002005 });
+  });
+
+  it.each([32767, 32768, 32769, 65537])('round-trips every byte across hex conversion boundaries (%i bytes)', async (length) => {
+    const cache = new SubstrateMetadataCache(memoryStorage());
+    const bytes = Uint8Array.from({ length }, (_, index) => index % 256);
+    bytes.set([0x6d, 0x65, 0x74, 0x61, 16]);
+    const expected = `0x${Buffer.from(bytes).toString('hex')}`;
+
+    await expect(cache.write(POLKADOT, 1, bytes)).resolves.toBe(true);
+    await expect(cache.read(POLKADOT)).resolves.toEqual({ key: `${POLKADOT}-1`, hex: expected });
   });
 
   it('keeps only the latest spec of a chain: an upgraded runtime replaces the old one', async () => {
@@ -79,23 +90,19 @@ describe('Substrate runtime metadata cache', () => {
 
     await cache.write(POLKADOT, 1002005, polkadotMetadata);
     const saved = storage.records.get(POLKADOT) as SubstrateMetadataRecord;
-    // One digit of the metadata flipped: still well-formed hex of a supported version, but not what was saved.
-    const index = 4000;
-    const flipped = `${saved.hex.slice(0, index)}${saved.hex[index] === '0' ? '1' : '0'}${saved.hex.slice(index + 1)}` as HexString;
-    storage.records.set(POLKADOT, { ...saved, hex: flipped });
+    // Change one byte outside the header, preserving the SCALE magic and version.
+    new Uint8Array(saved.frame)[4000] ^= 1;
 
     await expect(cache.read(POLKADOT)).resolves.toBeUndefined();
     expect(storage.records.has(POLKADOT)).toBe(false);
   });
 
   it.each([
-    ['cut short', (record: SubstrateMetadataRecord) => ({ ...record, hex: record.hex.slice(0, 5000) })],
+    ['cut short', (record: SubstrateMetadataRecord) => ({ ...record, frame: record.frame.slice(0, 5000) })],
     ['claimed for another spec', (record: SubstrateMetadataRecord) => ({ ...record, specVersion: record.specVersion + 1 })],
     ['saved under another chain', (record: SubstrateMetadataRecord) => ({ ...record, genesisHash: KUSAMA })],
-    ['not metadata', (record: SubstrateMetadataRecord) => ({ ...record, hex: `0x00000000${record.hex.slice(10)}` })],
-    ['an unsupported metadata version', (record: SubstrateMetadataRecord) => ({ ...record, hex: `0x6d6574610d${record.hex.slice(12)}` })],
-    ['an odd-length hex', (record: SubstrateMetadataRecord) => ({ ...record, hex: `${record.hex}0` })],
-    ['an unknown record format', (record: SubstrateMetadataRecord) => ({ ...record, format: 2 })],
+    ['a typed view with an unrelated backing buffer', (record: SubstrateMetadataRecord) => ({ ...record, frame: new Uint8Array(record.frame, 0, 12) })],
+    ['an unknown record format', (record: SubstrateMetadataRecord) => ({ ...record, format: 3 })],
     ['missing its digest', (record: SubstrateMetadataRecord) => ({ ...record, digest: undefined })],
     ['a spec version that is not a number', (record: SubstrateMetadataRecord) => ({ ...record, specVersion: '1002005' })],
     ['a string', () => 'metadata'],
@@ -113,11 +120,81 @@ describe('Substrate runtime metadata cache', () => {
     expect(storage.records.has(POLKADOT)).toBe(false);
   });
 
-  /** The record as if it had been saved that way: its digest matches, so only the checks of its content can refuse it. */
-  async function resigned(record: SubstrateMetadataRecord, hex: string): Promise<SubstrateMetadataRecord> {
-    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${record.genesisHash}-${record.specVersion}:${hex}`));
-    return { ...record, hex: hex as HexString, digest: Array.from(new Uint8Array(digest), (byte) => byte.toString(16).padStart(2, '0')).join('') };
+  // Generate format 1 independently using the exact bytes hashed by the previous wallet.
+  async function legacyRecord(hex: string) {
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`${POLKADOT}-1002005:${hex}`));
+    return { format: 1, genesisHash: POLKADOT, specVersion: 1002005, hex, digest: bytesToHex(new Uint8Array(digest)), savedAt: 0 };
   }
+
+  it('serves an existing format 1 record and replaces it on the next normal write', async () => {
+    const storage = memoryStorage();
+    const cache = new SubstrateMetadataCache(storage);
+    storage.records.set(POLKADOT, await legacyRecord(polkadotMetadata));
+    await expect(cache.read(POLKADOT)).resolves.toEqual({ key: `${POLKADOT}-1002005`, hex: polkadotMetadata });
+    expect(storage.put).not.toHaveBeenCalled();
+    await expect(cache.write(POLKADOT, 1002006, kusamaMetadata)).resolves.toBe(true);
+    expect(storage.records.get(POLKADOT)).toMatchObject({ format: 2, specVersion: 1002006 });
+    await expect(cache.read(POLKADOT)).resolves.toEqual({ key: `${POLKADOT}-1002006`, hex: kusamaMetadata });
+  });
+
+  it('rejects a legacy record with valid hex and a mismatched digest', async () => {
+    const storage = memoryStorage();
+    const cache = new SubstrateMetadataCache(storage);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    storage.records.set(POLKADOT, { ...await legacyRecord(polkadotMetadata), hex: kusamaMetadata });
+    await expect(cache.read(POLKADOT)).resolves.toBeUndefined();
+    expect(storage.records.size).toBe(0);
+  });
+
+  it('saves exactly the supplied view even if its backing buffer changes during the write', async () => {
+    const original = hexToBytes(polkadotMetadata.slice(2));
+    const backing = new Uint8Array(original.length + 100);
+    const view = backing.subarray(50, 50 + original.length);
+    view.set(original);
+    const storage = memoryStorage();
+    const cache = new SubstrateMetadataCache(storage);
+    const saved = cache.write(POLKADOT, Number.MAX_SAFE_INTEGER, view);
+    backing.fill(0);
+    await expect(saved).resolves.toBe(true);
+    await expect(cache.read(POLKADOT)).resolves.toEqual({ key: `${POLKADOT}-${Number.MAX_SAFE_INTEGER}`, hex: polkadotMetadata });
+  });
+
+  it('rejects correctly checksummed frames with the wrong identity, magic or version', async () => {
+    const storage = memoryStorage();
+    const cache = new SubstrateMetadataCache(storage);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await cache.write(POLKADOT, 1, polkadotMetadata);
+    const saved = storage.records.get(POLKADOT) as SubstrateMetadataRecord;
+    const prefixSize = saved.frame.byteLength - (polkadotMetadata.length - 2) / 2;
+    for (const index of [0, prefixSize, prefixSize + 4]) {
+      const frame = saved.frame.slice(0);
+      new Uint8Array(frame)[index] = 0;
+      const digest = bytesToHex(new Uint8Array(await crypto.subtle.digest('SHA-256', frame)));
+      storage.records.set(POLKADOT, { ...saved, frame, digest });
+      await expect(cache.read(POLKADOT)).resolves.toBeUndefined();
+    }
+  });
+
+  it('rejects out-of-bounds binary metadata before hashing', async () => {
+    const storage = memoryStorage();
+    const cache = new SubstrateMetadataCache(storage);
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    await cache.write(POLKADOT, 1, polkadotMetadata);
+    const saved = storage.records.get(POLKADOT) as SubstrateMetadataRecord;
+    const prefixSize = saved.frame.byteLength - (polkadotMetadata.length - 2) / 2;
+    for (const length of [1023, 16 * 1024 * 1024 + 1]) {
+      const frame = new Uint8Array(prefixSize + length);
+      frame.set(new Uint8Array(saved.frame, 0, prefixSize + 5));
+      const digest = vi.spyOn(crypto.subtle, 'digest');
+      storage.records.set(POLKADOT, { ...saved, frame: frame.buffer });
+      await expect(cache.read(POLKADOT)).resolves.toBeUndefined();
+      await expect(cache.write(POLKADOT, 1, frame.subarray(prefixSize))).resolves.toBe(false);
+      expect(digest).not.toHaveBeenCalled();
+      digest.mockRestore();
+    }
+    expect(isUsableMetadataLength(1024)).toBe(true);
+    expect(isUsableMetadataLength(16 * 1024 * 1024)).toBe(true);
+  });
 
   it.each([
     ['an unsupported metadata version', (hex: string) => `0x6d6574610d${hex.slice(12)}`],
@@ -126,14 +203,12 @@ describe('Substrate runtime metadata cache', () => {
     ['characters that are not hex', (hex: string) => `${hex.slice(0, -2)}zz`],
     ['upper-case hex', (hex: string) => `0x${hex.slice(2).toUpperCase()}`],
     ['too little metadata to be a runtime', (hex: string) => hex.slice(0, 1000)],
-  ])('refuses a record whose digest matches but whose metadata has %s', async (_case, alter) => {
+  ])('refuses a legacy record whose digest matches but whose metadata has %s', async (_case, alter) => {
     const storage = memoryStorage();
     const cache = new SubstrateMetadataCache(storage);
     vi.spyOn(console, 'warn').mockImplementation(() => undefined);
 
-    await cache.write(POLKADOT, 1002005, polkadotMetadata);
-    const saved = storage.records.get(POLKADOT) as SubstrateMetadataRecord;
-    storage.records.set(POLKADOT, await resigned(saved, alter(saved.hex)));
+    storage.records.set(POLKADOT, await legacyRecord(alter(polkadotMetadata)));
 
     await expect(cache.read(POLKADOT)).resolves.toBeUndefined();
     expect(storage.records.has(POLKADOT)).toBe(false);

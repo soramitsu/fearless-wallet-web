@@ -32,22 +32,27 @@ class TonStore extends SubscribableStore<TonStoreAccount> {
   }
 
   async readAll(): Promise<TonStoreAccount[]> {
-    const records = await readWalletRecords();
-    this.hasUnreadableRecords = false;
+    const prefix = this.getPrefix();
+    const accounts: TonStoreAccount[] = [];
+    let unreadable = false;
+    const collect = (key: IDBValidKey, value: unknown) => {
+      if (typeof key !== 'string' || !key.startsWith(prefix)) return;
+      const record = value as TonStoreAccount;
+      if (!record || key !== prefix + record.address || !/^[a-f0-9]{64}$/i.test(record.publicKeyHex)) {
+        unreadable = true;
+        console.warn('Stored TON account could not be loaded; recovery data is retained.', key.slice(prefix.length));
+      } else {
+        accounts.push(record);
+      }
+    };
 
-    return Object.entries(records)
-      .filter(([key]) => key.startsWith(this.getPrefix()))
-      .flatMap(([key, value]) => {
-        const record = value as TonStoreAccount;
-
-        if (!record || key !== this.getPrefix() + record.address || !/^[a-f0-9]{64}$/i.test(record.publicKeyHex)) {
-          this.hasUnreadableRecords = true;
-          console.warn('Stored TON account could not be loaded; recovery data is retained.', key.slice(this.getPrefix().length));
-          return [];
-        }
-
-        return [record];
-      });
+    if (this instanceof BaseWebStore) {
+      for (const { key, value } of await this.getAllItemsWithKeys('prefix')) collect(key, value);
+    } else {
+      for (const [key, value] of Object.entries(await readWalletRecords())) collect(key, value);
+    }
+    this.hasUnreadableRecords = unreadable;
+    return accounts;
   }
 
   async saveMany(accounts: TonStoreAccount[]): Promise<void> {

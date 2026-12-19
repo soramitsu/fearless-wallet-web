@@ -11,6 +11,7 @@ import {
   normalizeIrohaToriiBaseUrl,
   normalizeIrohaTransferAmount,
   prepareIrohaTransfer,
+  quoteIrohaTransfer,
   type IrohaTransferCodec,
   type IrohaTransferCodecInput,
   type IrohaTransferFrameSizer,
@@ -24,9 +25,11 @@ import {
   IrohaToriiWalletClient,
   IrohaTransactionRejectedError,
 } from '@extension-base/services/iroha-torii-service';
+import { PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
 import { IROHA_TRANSACTION_WIRE, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { WalletEcosystem } from '@/interfaces';
 
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
@@ -135,7 +138,10 @@ function createState({
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...(body && typeof body === 'object' && 'items' in body ? PUBLIC_ROUTE : {}),
+    },
     status,
   });
 }
@@ -155,6 +161,7 @@ function scriptedTorii(script: ToriiScript = {}) {
       return jsonResponse(
         script.capabilities ?? {
           abi_version: 1,
+          crypto: { sm: { allowed_signing: ['ed25519', 'secp256k1'] }, curves: { allowed_curve_ids: [1, 4] } },
           data_model_version: IROHA_TRANSACTION_WIRE.dataModelVersion,
           signed_transaction_schema_hash_hex: IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash,
         }
@@ -231,6 +238,18 @@ describe('background Iroha transfer', () => {
     else process.env.VUE_APP_ENABLE_IROHA_TRANSFERS = originalEnableIrohaTransfers;
   });
 
+  it.each(['ml-dsa', 'ml-dsa-87'] as const)('refuses unsupported %s senders and recipients before signing', async (algorithm) => {
+    const { client, submitted } = scriptedTorii();
+    const codec = { buildAndSignTransfer: vi.fn() };
+    const key = deriveIrohaAddress({ mnemonic: MNEMONIC, algorithm });
+    await expect(makeIrohaTransfer(transferParams(createState({ publicKeyHex: key.publicKeyHex })),
+      codec, getIrohaTransferFrameBytes, client)).rejects.toThrow('iroha_signing_algorithm_unavailable');
+    await expect(makeIrohaTransfer(transferParams(createState(), { to: key.address }),
+      codec, getIrohaTransferFrameBytes, client)).rejects.toThrow('iroha_recipient_algorithm_unavailable');
+    expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
+    expect(submitted).toHaveLength(0);
+  });
+
   it('rejects an increased or missing approved fee before signing or submitting', async () => {
     for (const approvedMaxFee of ['0.009', undefined]) {
       const { client, submitted } = scriptedTorii();
@@ -242,6 +261,47 @@ describe('background Iroha transfer', () => {
       expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
       expect(submitted).toHaveLength(0);
     }
+  });
+
+  it('rejects malformed SDK transaction bytes and hash before submission', async () => {
+    const hash = 'a'.repeat(63) + '1';
+
+    for (const malformed of [
+      { signedTransaction: new Uint8Array(), signedTransactionHashHex: hash },
+      { signedTransaction: [1, 2, 3], signedTransactionHashHex: hash },
+      { signedTransaction: new Uint8Array([1]), signedTransactionHashHex: 'f'.repeat(63) },
+      { signedTransaction: new Uint8Array([1]), signedTransactionHashHex: '0'.repeat(64) },
+    ]) {
+      const { client, submitted } = scriptedTorii();
+      const codec = { buildAndSignTransfer: vi.fn().mockResolvedValue(malformed) };
+
+      await expect(makeIrohaTransfer(transferParams(), codec, getIrohaTransferFrameBytes, client)).rejects.toThrow(
+        malformed.signedTransactionHashHex === hash ? 'invalid_iroha_signed_transaction' : 'invalid_iroha_transaction_hash'
+      );
+      expect(codec.buildAndSignTransfer).toHaveBeenCalledTimes(1);
+      expect(submitted).toHaveLength(0);
+    }
+  });
+
+  it('rejects Nexus SDK signing when the stored mnemonic does not match the account public key', async () => {
+    const nexus = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    const sender = fixture.vectors[0].expected.iroha.nexus;
+
+    await expect(browserIrohaTransferCodec.buildAndSignTransfer({
+      amount: '1',
+      authority: sender.i105,
+      creationTimeMs: 1_792_674_000_000,
+      derivationPath: "m/44'/617'/0'/0'",
+      destinationAccountId: NEXUS_COUNTERPARTY,
+      feeAssetDefinitionId: nexus.nativeAsset.id,
+      maxFee: '0.01',
+      mnemonicOrSeed: fixture.vectors[1].mnemonic,
+      networkId: nexus.networkId,
+      networkPrefix: nexus.chainDiscriminant,
+      signingPublicKeyHex: sender.publicKeyHex,
+      sourceAssetId: nexus.nativeAsset.id + '#' + sender.i105,
+      ttlMs: 60_000,
+    })).rejects.toThrow('iroha_signing_key_mismatch');
   });
 
   it('stays disabled without the release flag and makes no request', async () => {
@@ -325,6 +385,25 @@ describe('background Iroha transfer', () => {
         600
       )
     ).toBe('0.5106');
+  });
+
+  it('quotes Minamoto fees only for its own genesis and XOR definition', async () => {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    const params = transferParams(createState(), {
+      networkKey: 'Nexus', assetId: profile.nativeAsset.id, from: STORED_ACCOUNT, to: NEXUS_COUNTERPARTY,
+    });
+    const script = {
+      genesis: profile.networkId, definitions: { [profile.nativeAsset.id]: 9 },
+      fees: { ...TAIRA_FEES, fee_asset_id: profile.nativeAsset.id },
+    };
+    await expect(estimateIrohaTransferFee(params, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    await expect(makeIrohaTransfer(params, undefined, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    const quote = (overrides: ToriiScript) =>
+      quoteIrohaTransfer(scriptedTorii({ ...script, ...overrides }).client, prepareIrohaTransfer(params), getIrohaTransferFrameBytes, Date.now());
+    await expect(quote({})).resolves.toMatchObject({ fee: '0.01' });
+    await expect(quote({ genesis: NETWORK_ID })).rejects.toThrow('iroha_network_reset');
+    await expect(quote({ fees: TAIRA_FEES })).rejects.toThrow('iroha_fee_estimation_unavailable');
+    expect(() => prepareIrohaTransfer({ ...params, to: TAIRA_COUNTERPARTY })).toThrow();
   });
 
   it('prices an incomplete send form as a placeholder transfer', async () => {

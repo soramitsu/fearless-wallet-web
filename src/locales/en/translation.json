@@ -241,7 +241,7 @@
     "walletDetailsDescription": "Accounts, keys, and export",
     "networksAssets": "Networks & assets",
     "networksAssetsDescription": "Display filters, nodes, and asset preferences",
-    "irohaConnectDescription": "SORA 3 wallet sessions for Uranai and Iroha dApps",
+    "irohaConnectDescription": "Connect Iroha dApps on SORA Taira",
     "walletConnectDescription": "WalletConnect sessions for compatible ecosystems",
     "tonConnectDescription": "Sites connected to your TON wallets",
     "buildUnavailable": "Build unavailable",
@@ -274,11 +274,11 @@
   "irohaConnectPage": {
     "backToSettings": "Back to settings",
     "walletBridge": "SORA 3 wallet bridge",
-    "walletMode": "Wallet mode · Uranai compatible",
+    "walletMode": "Wallet mode · IrohaConnect v1",
     "sakuraTitle": "Connect with a falling sakura.",
-    "intro": "Pair a dApp with your SORA Nexus or Taira account. Fearless asks before the session and before every signature.",
+    "intro": "Pair an Iroha dApp with your account. Fearless asks before the session and shows every transaction, decoded, before it signs.",
     "linkLabel": "IrohaConnect link",
-    "pasteHint": "Paste the wallet link shown by Uranai or another compatible dApp.",
+    "pasteHint": "Paste the IrohaConnect link the dApp shows.",
     "paste": "Paste",
     "openingRelay": "Opening relay…",
     "connectWallet": "Connect wallet",
@@ -320,7 +320,7 @@
     },
     "live": {
       "connectionRequested": "{appName} is requesting a connection.",
-      "signatureReview": "A contract signature needs your review.",
+      "signatureReview": "A transaction needs your review.",
       "connectedTo": "Connected to {appName}.",
       "openingRelay": "Opening the IrohaConnect relay.",
       "ready": "IrohaConnect is ready."
@@ -331,6 +331,8 @@
     "clipboardUnavailable": "Clipboard access is unavailable. Paste the link into the field."
   },
   "tonConnect": {
+    "mainnet": "TON Mainnet",
+    "testnet": "TON Testnet",
     "connectDescription": "This site will see your TON wallet address. Fearless asks you before every signature.",
     "proofNotice": "This site also asks for a signature proving this wallet is yours, for {domain}. It cannot move funds.",
     "manifestMismatch": "This app's details belong to {app}, not {site}. Connect only if you trust {site}."
@@ -759,6 +761,8 @@
       "name": "Name"
     },
     "networkManagementTip": "To complete a transaction and view transactions history, select a network",
+    "pasteFailed": "No address was pasted. Copy an address or enter it here.",
+    "contactSaveFailed": "The contact could not be saved. Try again.",
     "createContact": "Create contact",
     "feeDescription": "Every time you send cryptography to the blockchain, a network fee is charged. In fact, the network fee is a reward for miners and nodes that broadcast your transaction to the blockchain.",
     "saveAddressForAllNetwork": "Save address for all networks",
@@ -771,6 +775,7 @@
     "transfer": "Transfer",
     "reward": "Reward",
     "extrinsic": "Extrinsic",
+    "historyUnavailable": "Transaction history is unavailable",
     "noHistory": "Your history will appear here",
     "history": "History",
     "balance": "Balance:",

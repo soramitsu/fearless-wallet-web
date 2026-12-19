@@ -11,10 +11,15 @@ function fixture() {
   const suspended = new BehaviorSubject(false);
   const handles = new Map<string, () => void>();
   const sent: unknown[] = [];
+  const grant = { isAllowed: true, evmAuthorizedAccount: '0x1234', currentEvmNetworkKey: 'Ethereum' };
   const state = {
-    getAuthInfo: vi.fn().mockResolvedValue({ isAllowed: true, evmAuthorizedAccount: '0x1234', currentEvmNetworkKey: 'Ethereum' }),
+    getAuthInfo: vi.fn(async () => ({ ...grant })),
     keyringService: { currentAccountSubject: new BehaviorSubject(null) },
     requestService: {
+      authRequestHandler: {
+        mayPublishAccount: (site: string, field: keyof typeof grant, address: string) =>
+          site === url && grant.isAllowed && grant[field] === address,
+      },
       getEvmNetworkInfo: vi.fn().mockReturnValue({ name: 'Ethereum', chainId: 1 }),
       subscribeAuthorizeUrlSubject: new Subject(),
     },
@@ -32,7 +37,7 @@ function fixture() {
   const port = { onDisconnect: { addListener: vi.fn() }, postMessage: vi.fn() };
   const service = new EipService(state as unknown as State);
   const subscribe = (id: string) => service.evmSubscribeEvents(url, id, port as unknown as chrome.runtime.Port);
-  return { service, subscribe, getBlock, suspended, handles, sent };
+  return { service, subscribe, getBlock, suspended, handles, sent, grant, state };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -40,6 +45,33 @@ afterEach(() => { vi.useRealTimers(); });
 
 // Each check asks the site's node for its latest block. A quiet wallet (WorkerSleepService) asks nothing.
 describe("a site's EVM event subscription checking its network", () => {
+  it('suppresses an address when permission changes between the lookup and the callback', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    await subscribe('events');
+    grant.evmAuthorizedAccount = '0x5678';
+    state.keyringService.currentAccountSubject.next(null);
+    grant.isAllowed = false;
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([{ type: 'accountsChanged', payload: [] }]);
+  });
+
+  it('discards a late empty result after a newer grant has been published', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    await subscribe('events');
+    let resolve!: (value: typeof grant) => void;
+    state.getAuthInfo.mockReturnValueOnce(new Promise<typeof grant>((done) => { resolve = done; }));
+    state.keyringService.currentAccountSubject.next(null);
+    grant.evmAuthorizedAccount = '0x5678';
+    state.keyringService.currentAccountSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    resolve({ ...grant, isAllowed: false });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([{ type: 'accountsChanged', payload: ['0x5678'] }]);
+  });
+
   it('checks every few seconds while the wallet is connected', async () => {
     const { subscribe, getBlock, sent } = fixture();
     await subscribe('events');

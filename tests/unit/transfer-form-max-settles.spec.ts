@@ -4,6 +4,7 @@ import { defineComponent, h, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 const mocks = vi.hoisted(() => ({
+  checkScamAddress: vi.fn(),
   checkTransfer: vi.fn(),
   network: {
     active: true,
@@ -17,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock('@/extension/messaging', () => ({
   checkCrossChain: vi.fn(),
-  checkScamAddress: vi.fn(async () => ({ info: null, value: false })),
+  checkScamAddress: mocks.checkScamAddress,
   checkTransfer: mocks.checkTransfer,
 }));
 vi.mock('@/consts/global', async (importOriginal) => ({
@@ -67,9 +68,17 @@ import { FPNumber } from '@/sora/number';
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
 
 type Form = {
+  accountsStore: {
+    balances: { balances: { transferable: string }[] }[];
+    selectedWallet: { ethereumAddress: string };
+  };
   buttonDisabled: boolean;
+  handlerContinueButton: () => Promise<void>;
   isFetchingFees: boolean;
+  isScamAddress: boolean;
   setMax: () => Promise<void>;
+  showConfirmationPasswordPopup: boolean;
+  step: number;
   tx: { amount: string; approvedMaxFee: string };
 };
 
@@ -99,7 +108,7 @@ function mountForm() {
     },
   });
 
-  mount(Host, {
+  const wrapper = mount(Host, {
     global: {
       mocks: { $n: (value: number) => String(value), $router: { push: vi.fn() }, $t: (key: string) => key },
       stubs: {
@@ -125,7 +134,7 @@ function mountForm() {
     },
   });
 
-  return { form: () => form.value!, state };
+  return { form: () => form.value!, state, wrapper };
 }
 
 async function wait(ms: number) {
@@ -142,6 +151,7 @@ describe('Send screen Max on a network whose fee moves every block', () => {
     setActivePinia(createPinia());
     let quote = 0;
 
+    mocks.checkScamAddress.mockReset().mockResolvedValue({ info: null, value: false });
     mocks.checkTransfer.mockReset();
     mocks.checkTransfer.mockImplementation(async () => ({
       destEstimateFee: '0',
@@ -151,6 +161,107 @@ describe('Send screen Max on a network whose fee moves every block', () => {
   });
 
   afterEach(() => vi.useRealTimers());
+
+  it('checks a recipient already filled in when Send opens', async () => {
+    const { state } = mountForm();
+    await wait(0);
+    expect(mocks.checkScamAddress).toHaveBeenCalledWith({ address: state.recipient.value, network: 'Base' });
+  });
+
+  it('ignores a previous recipient’s late reply after the new recipient has a warning', async () => {
+    const { form, state } = mountForm();
+    await wait(0);
+    let finish: () => void;
+    mocks.checkScamAddress.mockReturnValueOnce(new Promise((resolve) => {
+      finish = () => resolve({ info: null, value: false });
+    }));
+    state.recipient.value = `0x${'33'.repeat(20)}`;
+    await wait(0);
+    mocks.checkScamAddress.mockResolvedValueOnce({ info: null, value: true });
+    state.recipient.value = `0x${'44'.repeat(20)}`;
+    await wait(0);
+    expect(form().isScamAddress).toBe(true);
+    finish();
+    await wait(0);
+    expect(form().isScamAddress).toBe(true);
+  });
+
+  it('cancels queued fee requests when the form closes', async () => {
+    const { state, wrapper } = mountForm();
+    await wait(0);
+    state.amount.value = '0.3';
+    await wait(0);
+    mocks.checkTransfer.mockClear();
+    wrapper.unmount();
+    await wait(2500);
+    expect(mocks.checkTransfer).not.toHaveBeenCalled();
+  });
+
+  it.each(['0.0000001', '0.123456789012345678'])('quotes the exact balance %s for Max', async (balance) => {
+    const { form } = mountForm();
+    form().accountsStore.balances[0].balances[0].transferable = balance;
+    await wait(2100);
+    await form().setMax();
+    expect(mocks.checkTransfer).toHaveBeenLastCalledWith(expect.objectContaining({ amount: balance, sendMax: true }));
+  });
+
+  async function reviewMax() {
+    const result = mountForm();
+    await wait(2100);
+    await result.form().setMax();
+    await wait(2500);
+    await result.form().handlerContinueButton();
+    expect(result.form().step).toBe(2);
+    return result;
+  }
+
+  it('requires review again when the sender changes, even after a successful new quote', async () => {
+    const { form } = await reviewMax();
+    const nextSender = `0x${'33'.repeat(20)}`;
+    form().accountsStore.selectedWallet.ethereumAddress = nextSender;
+    await wait(2500);
+    expect(mocks.checkTransfer).toHaveBeenLastCalledWith(expect.objectContaining({ from: nextSender }));
+    expect(form().step).toBe(1);
+    await form().handlerContinueButton();
+    expect(form().showConfirmationPasswordPopup).toBe(false);
+  });
+
+  it('keeps the reviewed Max amount fixed when more funds arrive', async () => {
+    const { form, state } = await reviewMax();
+    const reviewed = state.amount.value;
+    form().accountsStore.balances[0].balances[0].transferable = '2';
+    await wait(2500);
+    expect(state.amount.value).toBe(reviewed);
+    expect(form().step).toBe(2);
+    await form().handlerContinueButton();
+    expect(form().showConfirmationPasswordPopup).toBe(true);
+  });
+
+  it('keeps the pending popup on the submitted transfer while the form switches wallets', async () => {
+    const { form, wrapper } = await reviewMax();
+    await form().handlerContinueButton();
+    await wait(0);
+    const popup = wrapper.getComponent({ name: 'ConfirmationPasswordPopup' });
+    const sent = { ...(popup.props('tx') as { from: string }) };
+    expect(sent.from).toBe(form().accountsStore.selectedWallet.ethereumAddress);
+    form().accountsStore.selectedWallet.ethereumAddress = `0x${'33'.repeat(20)}`;
+    await wait(2500);
+    expect(popup.props('tx')).toEqual(sent);
+  });
+
+  it('returns to editing if the reviewed amount becomes unaffordable', async () => {
+    const { form, state } = mountForm();
+    state.amount.value = '0.4';
+    await wait(2500);
+    await form().handlerContinueButton();
+    expect(form().step).toBe(2);
+    form().accountsStore.balances[0].balances[0].transferable = '0.3';
+    await wait(0);
+    expect(form().buttonDisabled).toBe(true);
+    expect(form().step).toBe(1);
+    await form().handlerContinueButton();
+    expect(form().showConfirmationPasswordPopup).toBe(false);
+  });
 
   it('settles on the balance less the fee being approved and lets the user continue', async () => {
     const { form, state } = mountForm();

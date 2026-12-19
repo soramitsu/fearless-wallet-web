@@ -98,7 +98,7 @@ export default class FWExtensionBase {
 
   validateDerivationPath({ value, keypairType }: DerivationPath): boolean {
     try {
-      this.state.keyringService.createFromUri(`${VALID_MNEMONIC}${value}`, keypairType);
+      this.state.keyringService.createFromUri(`${VALID_MNEMONIC}${value}`, keypairType).lock();
 
       return true;
     } catch {

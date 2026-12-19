@@ -119,7 +119,7 @@
 <script setup lang="ts">
 import { computed, onDeactivated, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import type { GroupNetworkOption, PortfolioTokenChild } from '@/portfolio/tokenLens';
+import { tokenRowPrice, type GroupNetworkOption, type PortfolioTokenChild } from '@/portfolio/tokenLens';
 import RoundActions, { type RoundAction } from '@/screens/portfolio/RoundActions.vue';
 import PortfolioGroupNetworkPicker from '@/screens/wallet&asset/wallet/PortfolioGroupNetworkPicker.vue';
 import { formatChange } from '@/portfolio/dashboard/format';
@@ -168,12 +168,10 @@ const groupName = computed(() => {
 
 const listedChildren = computed(() => (row.value ? [...row.value.children, ...(zeroOpen.value ? row.value.zeroChildren : [])] : []));
 
-const pricedChild = computed(() =>
-  row.value ? [...row.value.children, ...row.value.zeroChildren].find(({ asset }) => asset.unitPrice !== null) : undefined
-);
-const price = computed(() => (pricedChild.value?.asset.unitPrice ? formatPrice(pricedChild.value.asset.unitPrice) : ''));
+const quote = computed(() => row.value ? tokenRowPrice(row.value) : null);
+const price = computed(() => (quote.value ? formatPrice(quote.value.unitPrice) : ''));
 const priceChange = computed(() => {
-  const percent = pricedChild.value?.asset.priceChangePercent;
+  const percent = quote.value?.priceChangePercent;
   if (percent === null || percent === undefined) return null;
 
   const change = formatChange('0', percent, '');

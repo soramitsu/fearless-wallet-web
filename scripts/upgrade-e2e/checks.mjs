@@ -268,6 +268,34 @@ export async function checkTonExports(r, popup, profile, password = profile.mast
 /** The seqno the TI stand-in reports (mock-services.mjs runGetMethod). */
 const MOCK_TON_SEQNO = 7;
 
+// This offline fixture sends 0.1 native TON through the local TI stand-in. Poll
+// the read-only quote while balances load. Never retry a submission on timeout.
+export async function sendReviewedTonFixture(popup, request) {
+  const reply = await waitFor(async () => {
+    const answer = await popup.call('pri(accounts.checkTransfer)', request);
+    const errors = answer.ok?.errors;
+    if (!answer.err && !answer.ok?.tonTransferPlan && errors?.length === 1 &&
+        errors[0].message === 'ton_transfer_review_required') return undefined;
+
+    return answer;
+  }, 45_000, 'the native TON transfer quote');
+
+  const quote = reply.ok;
+  const plan = quote?.tonTransferPlan;
+  if (reply.err || quote?.errors?.length || !plan || request.amount !== '0.1' ||
+      plan.networkKey !== request.networkKey || plan.from !== request.from || plan.to !== request.to ||
+      plan.assetId !== request.assetId || plan.nativeId !== request.assetId || plan.amount !== request.amount ||
+      plan.kind !== 'native' || plan.wallet !== null || plan.precision !== 9 || plan.units !== '100000000' ||
+      typeof plan.account !== 'string' || !plan.account || plan.fee !== '0.02' ||
+      quote.estimateFee !== plan.fee || quote.destEstimateFee !== '0') {
+    throw new Error('Missing or mismatched native TON review for the upgrade fixture');
+  }
+
+  return popup.call('pri(accounts.makeTransfer)', {
+    ...request, tonTransferPlan: plan, approvedMaxFee: quote.estimateFee,
+  });
+}
+
 /**
  * A6: each TON wallet sends 0.1 TON through the TI stand-in (the build reads the wallet state from it and sends through
  * it); the recorded message is signed with the key stored for that account.
@@ -296,15 +324,7 @@ export async function checkTonTransfers(r, ctx, session, popup, profile) {
       amount: '0.1',
       assetId: ton.assets[0].id,
     };
-    // Balances arrive from TI shortly after unlock; until then the transfer has nothing to read.
-    const result = await waitFor(
-      async () => {
-        const answer = await popup.call('pri(accounts.makeTransfer)', request);
-        return answer.ok?.status === true || ctx.mocks.sent.length > sentBefore ? answer : undefined;
-      },
-      45000,
-      `the TON transfer of ${wallet.name}`
-    ).catch((error) => ({ err: String(error?.message ?? error) }));
+    const result = await sendReviewedTonFixture(popup, request).catch(error => ({ err: String(error?.message ?? error) }));
     const sent = ctx.mocks.sent.slice(sentBefore).at(-1);
     const verified =
       sent &&
@@ -316,7 +336,7 @@ export async function checkTonTransfers(r, ctx, session, popup, profile) {
     r.check(
       'A6',
       `${wallet.name}: a TON transfer is signed with the stored key and sent through the verified provider`,
-      !!verified?.ok,
+      ctx.mocks.sent.length === sentBefore + 1 && !!verified?.ok,
       result.err ?? verified
     );
   }

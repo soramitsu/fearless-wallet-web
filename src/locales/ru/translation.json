@@ -347,7 +347,7 @@
     "walletDetailsDescription": "Счета, ключи и экспорт",
     "networksAssets": "Сети и активы",
     "networksAssetsDescription": "Фильтры отображения, узлы и настройки активов",
-    "irohaConnectDescription": "Сеансы кошелька SORA 3 для Uranai и Iroha dApps",
+    "irohaConnectDescription": "Подключение dApp Iroha в SORA Taira",
     "walletConnectDescription": "Сеансы WalletConnect для совместимых экосистем",
     "tonConnectDescription": "Сайты, подключённые к вашим TON-кошелькам",
     "buildUnavailable": "Недоступно в сборке",
@@ -380,11 +380,11 @@
   "irohaConnectPage": {
     "backToSettings": "Назад к настройкам",
     "walletBridge": "Мост кошелька SORA 3",
-    "walletMode": "Режим кошелька · совместимо с Uranai",
+    "walletMode": "Режим кошелька · IrohaConnect v1",
     "sakuraTitle": "Подключитесь под падающей сакурой.",
-    "intro": "Свяжите dApp со своей учетной записью SORA Nexus или Taira. Fearless запрашивает подтверждение перед сеансом и каждой подписью.",
+    "intro": "Свяжите dApp Iroha со своей учетной записью. Fearless спрашивает перед сеансом и показывает каждую транзакцию в расшифрованном виде перед подписью.",
     "linkLabel": "Ссылка IrohaConnect",
-    "pasteHint": "Вставьте ссылку кошелька, показанную Uranai или другим совместимым dApp.",
+    "pasteHint": "Вставьте ссылку IrohaConnect, которую показывает dApp.",
     "paste": "Вставить",
     "openingRelay": "Открываем ретранслятор…",
     "connectWallet": "Подключить кошелек",
@@ -426,7 +426,7 @@
     },
     "live": {
       "connectionRequested": "{appName} запрашивает подключение.",
-      "signatureReview": "Подпись контракта требует вашей проверки.",
+      "signatureReview": "Транзакция требует вашей проверки.",
       "connectedTo": "Подключено к {appName}.",
       "openingRelay": "Открываем ретранслятор IrohaConnect.",
       "ready": "IrohaConnect готов."
@@ -437,6 +437,8 @@
     "clipboardUnavailable": "Буфер обмена недоступен. Вставьте ссылку в поле."
   },
   "tonConnect": {
+    "mainnet": "Основная сеть TON",
+    "testnet": "Тестовая сеть TON",
     "connectDescription": "Этот сайт увидит адрес вашего TON-кошелька. Fearless спрашивает вас перед каждой подписью.",
     "proofNotice": "Сайт также просит подпись, подтверждающую, что этот кошелёк ваш, для {domain}. Она не может переводить средства.",
     "manifestMismatch": "Данные этого приложения принадлежат {app}, а не {site}. Подключайтесь, только если доверяете {site}."
@@ -544,6 +546,8 @@
     },
     "networkManagementTip": "Чтобы начать перевод и смотреть историю транзакций, выберете нужную сеть",
     "feeDescription": "Каждый раз, когда вы отправляете криптографию в блокчейн, взимается плата за сеть. По сути, сетевая плата — это вознаграждение для майнеров и узлов, которые транслируют вашу транзакцию в блокчейн.",
+    "pasteFailed": "Адрес не вставлен. Скопируйте адрес или введите его здесь.",
+    "contactSaveFailed": "Не удалось сохранить контакт. Попробуйте ещё раз.",
     "createContact": "Создать контакт",
     "saveAddressForAllNetwork": "Сохранить адрес для всех сетей",
     "addContact": "Добаить контакт",
@@ -555,6 +559,7 @@
     "transfer": "Переводы",
     "reward": "Награды",
     "extrinsic": "Экстринсики",
+    "historyUnavailable": "История транзакций недоступна",
     "noHistory": "Здесь появится история",
     "history": "История",
     "balance": "Баланс:",

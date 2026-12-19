@@ -114,7 +114,7 @@ import { defineComponent } from 'vue';
 import TransferForm from './TransferForm.vue';
 import { firstCharToUp, cut, isSora } from '@/helpers/';
 import { getTransferAssetPrice } from '@/helpers/currencies';
-import { formattedNumber } from '@/helpers/numbers';
+import { formatTransferAmount } from '@/helpers/numbers';
 import { BRIDGE_MIN_VALUES_TO_SORA, BRIDGE_MIN_VALUES_FROM_SORA } from '@/consts/sora';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -213,7 +213,7 @@ export default defineComponent({ name: 'CrossChainForm',
       return `${firstCharToUp(this.destinationNetwork)}`;
     },
     amountString() {
-      return `${this.amount} ${this.assetName}`;
+      return `${formatTransferAmount(this.amount, this.$i18n?.locale)} ${this.assetName}`;
     },
     // The portfolio's trusted price for the asset this route moves on its origin network, or `null`.
     assetPrice() {
@@ -226,10 +226,10 @@ export default defineComponent({ name: 'CrossChainForm',
       return `${this.accountsStore.fiatSymbol}${this.$n(+this.value, 'price')}`;
     },
     originalNetworkFeeString() {
-      return `${formattedNumber(+this.originNetFee, { decimalsValue: 7 })} ${this.originalNetworkUtilityAssetUpper}`;
+      return `${formatTransferAmount(this.originNetFee, this.$i18n?.locale)} ${this.originalNetworkUtilityAssetUpper}`;
     },
     destinationNetworkFeeString() {
-      return `${formattedNumber(+this.destNetFee)} ${this.assetName}`;
+      return `${formatTransferAmount(this.destNetFee, this.$i18n?.locale)} ${this.assetName}`;
     },
     runtimeMinimumString() {
       const value = this.runtimeMinimum || this.reviewedRoute?.minimum || '0';

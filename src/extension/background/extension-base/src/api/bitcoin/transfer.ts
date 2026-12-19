@@ -1,5 +1,4 @@
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
-import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { type BasicTxResponse, type ResponseBitcoinTransferQuote } from '@extension-base/background/types/types';
 import {
   BitcoinBroadcastError,
@@ -8,6 +7,7 @@ import {
 } from '@extension-base/services/bitcoin-indexer-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
+import { captureBitcoinSession, guardBitcoinScope } from './guard';
 import {
   getDefaultBitcoinPendingSendStore,
   resolveBitcoinPendingSends,
@@ -18,7 +18,7 @@ import {
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
 import { decodeBitcoinRecipient, isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
-import { getBitcoinReceivePath } from '@/util/bitcoinKeyring';
+import { deriveBitcoinReceiveAddress, getBitcoinReceivePath } from '@/util/bitcoinKeyring';
 import {
   discoverBitcoinWalletAddresses,
   type BitcoinDiscoveryClient,
@@ -33,6 +33,7 @@ import {
   type BitcoinOutpoint,
   type BitcoinSendSource,
 } from '@/util/bitcoinSend';
+import { includesWrappedBitcoin } from '@/util/bitcoinRecovery';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 
 const BITCOIN_DECIMALS = 8;
@@ -47,6 +48,7 @@ type BitcoinTransferParams = {
   bitcoinFeeRateSatPerVbyte?: number;
   bitcoinFeeTargetBlocks?: number;
   bitcoinIncludeUnconfirmed?: boolean;
+  bitcoinIncludeWrapped?: boolean;
   bitcoinMaxInputs?: number;
   bitcoinSelectedOutpoints?: BitcoinOutpoint[];
   callback?: HandleBasicTx;
@@ -70,6 +72,11 @@ type BitcoinQuoteClient = Pick<BitcoinEsploraClient, 'getFeeEstimates' | 'getUtx
   BitcoinDiscoveryClient &
   Partial<BitcoinPendingSendClient>;
 type DiscoveryOptions = { gapLimit?: number; maxLookahead?: number };
+type ScanOptions = DiscoveryOptions & {
+  includeWrapped?: boolean;
+  assertCurrent?: () => void;
+  assertScope?: () => Promise<void>;
+};
 type BitcoinDiscoveredTransferSources = {
   changeAddress: string;
   discovery: BitcoinWalletDiscoveryResult;
@@ -108,10 +115,14 @@ export async function quoteBitcoinTransfer(
   const network = getBitcoinNetworkKind(params.state.networkService.networkMap[params.networkKey]);
   const source = resolveBitcoinTransferSource(params.state, params.from, network);
   const indexer = client ?? new BitcoinEsploraClient({ network });
-  const discovered = await getQuoteDiscovery(params.state, source, network, indexer, discoveryOptions);
+  const assertCurrent = captureBitcoinSession(params.state);
+  const includeWrapped = await includesWrappedBitcoin(source.source.address);
+  const assertScope = guardBitcoinScope(source.source.address, includeWrapped, assertCurrent);
+  const discovered = await getQuoteDiscovery(params.state, source, network, indexer, { ...discoveryOptions, includeWrapped, assertCurrent, assertScope });
   const { inMempool, unresolved } = await loadPendingSends(pendingStore, source, network, indexer, params.state);
   const amountSat = optionalBitcoinAmountToSats(params.amount);
   const quote = await quoteBitcoinSend({
+    assertScope,
     amountSat,
     client: indexer,
     feeRateSatPerVbyte: params.bitcoinFeeRateSatPerVbyte,
@@ -124,6 +135,7 @@ export async function quoteBitcoinTransfer(
     toAddress: params.to,
   });
 
+  await assertScope();
   // The earlier send the Send screen describes: one waiting in the mempool
   // blocks sending, an unknown one has its coins reused.
   const previous = latestPendingSend(inMempool) ?? latestPendingSend(unresolved);
@@ -136,6 +148,7 @@ export async function quoteBitcoinTransfer(
     unavailableReason === 'bitcoin_previous_send_pending' || unavailableReason === 'bitcoin_previous_send_unconfirmed';
 
   return {
+    ...(includeWrapped ? { includesWrapped: true } : {}),
     awaitingConfirmation: satsToBitcoinString(quote.awaitingConfirmationSat),
     fee: satsToBitcoinString(quote.feeSat ?? 0),
     feeRateSatPerVbyte: quote.feeRateSatPerVbyte,
@@ -165,7 +178,7 @@ export async function makeBitcoinTransfer(
   discoveryOptions: DiscoveryOptions = {},
   pendingStore: BitcoinPendingSendStore = getDefaultBitcoinPendingSendStore()
 ): Promise<void> {
-  const assertCurrent = captureWalletResetGuard(params.state);
+  const assertCurrent = captureBitcoinSession(params.state);
   await assertSendCapability(params.state, 'bitcoinSend');
   if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
   const approvedMaxFeeSat = bitcoinAmountToSats(params.approvedMaxFee);
@@ -179,16 +192,22 @@ export async function makeBitcoinTransfer(
   const recipient = normalizeRecipient(to, network);
   invalidateQuoteDiscovery(state, source.accountAddress, network);
   return withLocalTransferLock(`bitcoin:${network}:${source.source.address}`, 'bitcoin_previous_send_pending', async () => {
-    const discovered = await discoverBitcoinTransferSources(source, network, indexer, discoveryOptions);
+    // Changing which accounts can fund a payment requires a new review, even if the fee stays the same.
+    const includeWrapped = params.bitcoinIncludeWrapped === true;
+    const assertScope = guardBitcoinScope(source.source.address, includeWrapped, assertCurrent);
+
+    await assertScope();
+    const discovered = await discoverBitcoinTransferSources(source, network, indexer, { ...discoveryOptions, includeWrapped, assertCurrent, assertScope });
     const { inMempool, unresolved } = await loadPendingSends(pendingStore, source, network, indexer, params.state);
 
     // Its coins are spent in the mempool, so no new transaction could conflict
     // with it: nothing new is signed until it confirms.
     if (inMempool.length) throw new Error('bitcoin_previous_send_unconfirmed');
 
-    assertCurrent();
+    await assertScope();
     const prepared = await prepareBitcoinSend({
       assertCurrent,
+      assertScope,
       amountSat,
       approvedMaxFeeSat,
       changeAddress: discovered.changeAddress,
@@ -208,7 +227,7 @@ export async function makeBitcoinTransfer(
       throw error instanceof BitcoinSendError ? new Error(toBitcoinTransferErrorCode(error.code), { cause: error }) : error;
     });
 
-    assertCurrent();
+    await assertScope();
     // Recorded before broadcast: a service worker stopped mid-request must still
     // find this transaction on the next send.
     await pendingStore.save({
@@ -225,7 +244,7 @@ export async function makeBitcoinTransfer(
 
     // Preserve the durable record on cancellation. Identical bytes may already
     // have been submitted by an earlier attempt; reset cannot prove otherwise.
-    assertCurrent();
+    await assertScope();
     let broadcastTxid: string;
 
     try {
@@ -305,11 +324,14 @@ export async function discoverBitcoinTransferSources(
   source: BitcoinTransferSource,
   network: BitcoinNetworkKind,
   client: BitcoinDiscoveryClient,
-  options: DiscoveryOptions = {}
+  options: ScanOptions = {}
 ): Promise<BitcoinDiscoveredTransferSources> {
   const discovery = await discoverBitcoinWalletAddresses({
     client,
     gapLimit: options.gapLimit,
+    includeWrapped: options.includeWrapped,
+    assertCurrent: options.assertCurrent,
+    assertWrapped: options.assertScope,
     maxLookahead: options.maxLookahead,
     mnemonicOrSeed: source.mnemonicOrSeed,
     network,
@@ -357,7 +379,7 @@ function getQuoteDiscovery(
   source: BitcoinTransferSource,
   network: BitcoinNetworkKind,
   client: BitcoinDiscoveryClient,
-  options: { gapLimit?: number; maxLookahead?: number }
+  options: ScanOptions
 ): Promise<BitcoinDiscoveredTransferSources> {
   let entries = quoteDiscoveryCache.get(state);
 
@@ -366,7 +388,7 @@ function getQuoteDiscovery(
     quoteDiscoveryCache.set(state, entries);
   }
   const cache = entries;
-  const key = JSON.stringify([source.accountAddress, source.source.address, network, options.gapLimit, options.maxLookahead]);
+  const key = JSON.stringify([source.accountAddress, source.source.address, network, options.gapLimit, options.maxLookahead, options.includeWrapped]);
   const cached = cache.get(key);
 
   if (cached && cached.expiresAt > Date.now()) return cached.result;
@@ -532,6 +554,9 @@ export function resolveBitcoinTransferSource(
   );
 
   if (!seed) throw new Error('bitcoin_mnemonic_unavailable');
+  // A stored address never authorizes probing a different passphrase's accounts.
+  const derived = deriveBitcoinReceiveAddress({ mnemonicOrSeed: seed, network, passphrase });
+  if (derived !== sourceAddress.toLowerCase()) throw new Error('bitcoin_discovery_source_mismatch');
 
   return {
     accountAddress: account.address,

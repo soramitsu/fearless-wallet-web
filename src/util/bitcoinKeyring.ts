@@ -1,9 +1,10 @@
-import { bech32 } from '@scure/base';
+import { base58, bech32 } from '@scure/base';
 import { HDKey } from '@scure/bip32';
 import { ripemd160 } from '@noble/hashes/legacy';
 import { sha256 } from '@noble/hashes/sha2';
 import { mnemonicToSeedSync } from 'bip39';
 import type { KeypairType } from '@subwallet/keyring/types';
+import { isBip49Path } from '@/util/bitcoin';
 
 export const BITCOIN_MAINNET_FIRST_RECEIVE_PATH = "m/84'/0'/0'/0/0";
 export const BITCOIN_TESTNET_FIRST_RECEIVE_PATH = "m/84'/1'/0'/0/0";
@@ -44,14 +45,16 @@ export const getBitcoinFirstReceivePath = (network: BitcoinDerivationNetwork = '
 export const getBitcoinReceivePath = (
   network: BitcoinDerivationNetwork = 'mainnet',
   index = 0,
-  change = 0
+  change = 0,
+  purpose: 84 | 49 = 84
 ): string => {
   assertBip32Index(index, 'receive');
   if (change !== 0 && change !== 1) throw new Error('Invalid Bitcoin change index');
 
   const coinType = network === 'mainnet' ? 0 : 1;
 
-  return `m/84'/${coinType}'/0'/${change}/${index}`;
+  if (purpose !== 84 && purpose !== 49) throw new Error('Invalid Bitcoin purpose');
+  return `m/${purpose}'/${coinType}'/0'/${change}/${index}`;
 };
 
 export const buildBitcoinReceiveSuri = ({
@@ -73,21 +76,36 @@ const deriveKey = (
   path: string,
   passphrase = ''
 ): { privateKey: Uint8Array; publicKey: Uint8Array } => {
-  const root = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonicOrSeed.trim(), passphrase));
-  const child = root.derive(path);
+  const seed = mnemonicToSeedSync(mnemonicOrSeed.trim(), passphrase);
+  let root: HDKey | undefined;
+  let child: HDKey | undefined;
+  try {
+    root = HDKey.fromMasterSeed(seed);
+    child = root.derive(path);
+    const publicKey = child.publicKey;
+    if (!publicKey) throw new Error(`Unable to derive Bitcoin public key for path ${path}`);
+    const privateKey = child.privateKey;
+    if (!privateKey) throw new Error(`Unable to derive Bitcoin private key for path ${path}`);
 
-  if (!child.publicKey) throw new Error(`Unable to derive Bitcoin public key for path ${path}`);
-  if (!child.privateKey) throw new Error(`Unable to derive Bitcoin private key for path ${path}`);
-
-  return {
-    privateKey: child.privateKey,
-    publicKey: child.publicKey,
-  };
+    // The child owns its bytes. Hand out an independent, writable copy.
+    return { privateKey: Uint8Array.from(privateKey), publicKey };
+  } finally {
+    seed.fill(0);
+    child?.wipePrivateData();
+    if (root !== child) root?.wipePrivateData();
+  }
 };
 
 const encodeP2wpkhAddress = (publicKey: Uint8Array, network: BitcoinDerivationNetwork): string =>
   bech32.encode(network === 'mainnet' ? 'bc' : 'tb', [0, ...bech32.toWords(hash160(publicKey))]);
 
+const encodeWrappedAddress = (publicKey: Uint8Array, network: BitcoinDerivationNetwork): string => {
+  const redeemScript = Uint8Array.of(0, 20, ...hash160(publicKey));
+  const payload = Uint8Array.of(network === 'mainnet' ? 5 : 196, ...hash160(redeemScript));
+  return base58.encode(Uint8Array.of(...payload, ...sha256(sha256(payload)).slice(0, 4)));
+};
+
+/** The caller owns the returned private key and must clear it after use. */
 export const deriveBitcoinKey = ({
   mnemonicOrSeed,
   network = 'mainnet',
@@ -100,13 +118,20 @@ export const deriveBitcoinKey = ({
   path?: string;
 }): BitcoinDerivedKey => {
   const receivePath = path ?? getBitcoinFirstReceivePath(network);
+  const wrapped = isBip49Path(receivePath, network);
+  if (/^m\/49(?:'|\/|$)/u.test(receivePath) && !wrapped) throw new Error('Invalid Bitcoin BIP49 path');
   const key = deriveKey(mnemonicOrSeed, receivePath, passphrase);
 
-  return {
-    ...key,
-    address: encodeP2wpkhAddress(key.publicKey, network),
-    path: receivePath,
-  };
+  try {
+    return {
+      ...key,
+      address: (wrapped ? encodeWrappedAddress : encodeP2wpkhAddress)(key.publicKey, network),
+      path: receivePath,
+    };
+  } catch (error) {
+    key.privateKey.fill(0);
+    throw error;
+  }
 };
 
 export const deriveBitcoinReceiveAddress = ({
@@ -120,5 +145,7 @@ export const deriveBitcoinReceiveAddress = ({
   passphrase?: string;
   path?: string;
 }): string => {
-  return deriveBitcoinKey({ mnemonicOrSeed, network, passphrase, path }).address;
+  const key = deriveBitcoinKey({ mnemonicOrSeed, network, passphrase, path });
+  key.privateKey.fill(0);
+  return key.address;
 };

@@ -93,6 +93,24 @@ describe('BitcoinEsploraClient', () => {
     ]);
   });
 
+  it('preserves the confirmation status of an outspend and rejects malformed evidence', async () => {
+    const spend = { spent: true, txid: TXID };
+    const fetchFn = vi.fn()
+      .mockResolvedValueOnce(jsonResponse({ ...spend, status: { confirmed: true, block_height: 123 } }))
+      .mockResolvedValueOnce(jsonResponse({ ...spend, status: { confirmed: false } }))
+      .mockResolvedValueOnce(jsonResponse(spend))
+      .mockResolvedValueOnce(jsonResponse({ ...spend, status: { confirmed: 'false' } }))
+      .mockResolvedValueOnce(jsonResponse({ ...spend, txid: [TXID] }));
+    const client = new BitcoinEsploraClient({ fetchFn });
+    const coin = '22'.repeat(32);
+
+    await expect(client.getOutspend(coin, 0)).resolves.toMatchObject({ ...spend, status: { confirmed: true, block_height: 123 } });
+    await expect(client.getOutspend(coin, 0)).resolves.toMatchObject({ ...spend, status: { confirmed: false } });
+    await expect(client.getOutspend(coin, 0)).resolves.toEqual(spend);
+    await expect(client.getOutspend(coin, 0)).rejects.toThrow('invalid_status_response');
+    await expect(client.getOutspend(coin, 0)).rejects.toThrow('invalid_outspend_response');
+  });
+
   it('fetches fee estimates and broadcasts raw transactions', async () => {
     const calls: Array<{ init?: RequestInit; url: string }> = [];
     const fetchFn = vi.fn(async (input: string | URL, init?: RequestInit) => {
@@ -108,10 +126,11 @@ describe('BitcoinEsploraClient', () => {
     expect(await client.broadcastTransaction('00aa')).toBe(TXID);
 
     expect(calls).toEqual([
-      { init: undefined, url: 'https://bitcoin.example/api/fee-estimates' },
+      { init: { signal: expect.any(AbortSignal) }, url: 'https://bitcoin.example/api/fee-estimates' },
       {
         init: {
           body: '00aa',
+          signal: expect.any(AbortSignal),
           headers: { 'content-type': 'text/plain' },
           method: 'POST',
         },

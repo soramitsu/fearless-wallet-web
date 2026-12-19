@@ -241,7 +241,7 @@
     "walletDetailsDescription": "𒌅𒌒𒉺𒀜 𒋗𒈪𒅎, 𒈾𒄠𒍝𒆪, 𒌑 𒋗𒍪𒌑𒌝",
     "networksAssets": "𒊑𒅅𒊓𒌅𒌝 𒌑 𒈠𒀝𒆪𒊒",
     "networksAssetsDescription": "𒈬𒁀𒅈𒊒𒌑 𒊭 𒀀𒈠𒊑𒅎, 𒈠𒊍𒍝𒊒, 𒌑 𒅆𒈠𒀜 𒈠𒀝𒆪𒊑",
-    "irohaConnectDescription": "𒉿𒀸𒁍 𒊭 𒆠𒋛𒅎 SORA 3 𒀀𒈾 Uranai 𒌑 dApps Iroha",
+    "irohaConnectDescription": "𒉿𒀸𒁍 𒊭 𒆠𒋛𒅎 SORA Taira 𒀀𒈾 dApps Iroha",
     "walletConnectDescription": "𒉿𒀸𒁍 WalletConnect 𒀀𒈾 𒆠𒅖𒊭𒋾𒅎 𒈠𒄴𒊑𒋾𒅎",
     "tonConnectDescription": "𒀀𒊭𒊒 𒊭 𒀀𒈾 𒆠𒊓𒋾𒅎 TON 𒅗𒊍𒊒",
     "buildUnavailable": "𒁉𒉌𒌅𒌝 𒆷 𒁀𒊭𒀀𒀜",
@@ -274,7 +274,7 @@
   "irohaConnectPage": {
     "backToSettings": "𒀀𒈾 𒅆𒈠𒋾𒅎 𒌅𒌨",
     "walletBridge": "𒅗𒍝𒊒𒌝 𒊭 𒆠𒋛𒅎 SORA 3",
-    "walletMode": "𒀀𒆷𒀝𒌅𒌝 𒊭 𒆠𒋛𒅎 · Uranai 𒈠𒄴𒊒𒌝",
+    "walletMode": "𒀀𒆷𒀝𒌅𒌝 𒊭 𒆠𒋛𒅎 · IrohaConnect v1",
     "sakuraTitle": "𒄿𒈾 𒉿𒅕𒄭𒅎 𒈠𒆠𒀉𒋾𒅎 𒆪𒍪𒌨.",
     "intro": "dApp 𒀀𒈾 𒌅𒌒𒉿𒅗 𒊭 SORA Nexus 𒌑 𒇻 Taira 𒆪𒍪𒌨. Fearless 𒆷𒄠 𒉿𒀸𒁉𒅎 𒌑 𒆷𒄠 𒆪𒌌𒆷𒀜 𒆪𒉡𒊌𒆠𒅎 𒂊𒊑𒌍𒅗.",
     "linkLabel": "𒊑𒅅𒋢𒌝 𒊭 IrohaConnect",
@@ -331,6 +331,8 @@
     "clipboardUnavailable": "𒌅𒌒𒁍𒌝 𒊭 𒋡𒋾𒅎 𒆷 𒁀𒋗𒌑. 𒊑𒅅𒊓𒄠 𒄿𒈾 𒀸𒊑𒅎 𒀭𒉌𒄿𒅎 𒋗𒆪𒌦."
   },
   "tonConnect": {
+    "mainnet": "𒊑𒅅𒋢𒌝 𒊭 𒊑𒅆𒅎 TON",
+    "testnet": "𒊑𒅅𒋢𒌝 𒊭 𒆷𒈠𒁲𒅎 TON",
     "connectDescription": "𒀸𒊒𒌝 𒊭 𒆠𒋛𒅗 TON 𒀀𒈾 𒀸𒊑𒅎 𒀭𒉌𒄿𒅎 𒅔𒈾𒄠𒈠𒅈. Fearless 𒆷𒄠 𒆪𒌌𒆷𒀜 𒆪𒉡𒊌𒆠𒅎 𒂊𒊑𒌍𒅗.",
     "proofNotice": "𒀸𒊒𒌝 𒀭𒉡𒌑𒌝 𒆪𒉡𒊌𒅗𒄠 𒀀𒈾 {domain} 𒂊𒊑𒌍𒅗: 𒆠𒋢𒌝 𒀭𒉡𒌑𒌝 𒆠𒋢𒅗. 𒆪𒉡𒊌𒆪𒌝 𒀭𒉡𒌑𒌝 𒈠𒀝𒆪𒊏𒄠 𒌌 𒌑𒊭𒀊𒁀𒀠.",
     "manifestMismatch": "𒌅𒌒𒉺𒀜 𒅁𒅆𒅎 𒊭 {app}, 𒌌 𒊭 {site}. 𒋗𒌝𒈠 𒀀𒈾 {site} 𒋫𒅗𒀠, 𒊑𒅅𒊓𒄠 𒆪𒌦."
@@ -759,6 +761,8 @@
       "name": "𒋗𒈬𒌝"
     },
     "networkManagementTip": "𒀀𒈾 𒅁𒊭𒄠 𒋗𒌌𒇻𒈪𒅎 𒌑 𒌅𒌒𒉺𒀜 𒌑𒈪 𒉺𒉡𒋾𒅎 𒀀𒈠𒊑𒅎, 𒊑𒅅𒊓𒄠 𒇷𒆥",
+    "pasteFailed": "𒌅𒌒𒁍𒌝 𒊭 𒋡𒋾𒅎 𒆷 𒁀𒋗𒌑. 𒊭𒉌𒅖 𒂊𒁍𒍑.",
+    "contactSaveFailed": "𒋫𒀊𒉺𒀀𒄠 𒈾𒍝𒊏𒄠 𒆷 𒉌𒇷𒀪𒀪. 𒊭𒉌𒅖 𒂊𒁍𒍑.",
     "createContact": "𒁉𒉌 𒋫𒀊𒉺𒀀𒄠",
     "feeDescription": "𒆪𒌌𒆷𒀜 𒋗𒁍𒌌 𒅗𒊍𒉿𒅎 𒊭 𒉿𒊑𒅖𒋾𒅎 𒀀𒈾 𒊑𒅅𒊓𒀜 𒌅𒌒𒉿 𒈪𒅅𒊓𒄠 𒊭 𒊑𒅅𒋛𒅎 𒄿𒊑𒅖. 𒈪𒅅𒋢 𒋗 𒆠𒅖𒋾 𒄩𒉿𒊑 𒌑 𒈠𒊍𒍝𒊑 𒊭 𒅁𒊭𒅗 𒄿𒈾 𒊑𒅅𒊓𒀜 𒌅𒌒𒉿 𒌑𒊭𒀊𒉺𒊒.",
     "saveAddressForAllNetwork": "𒀸𒊏𒄠 𒀀𒈾 𒊑𒅅𒊓𒋾𒅎 𒅗𒇷𒄿𒅆𒈾 𒌑𒍪𒌨",
@@ -771,6 +775,7 @@
     "transfer": "𒋗𒁍𒇻𒌝",
     "reward": "𒋗𒌌𒈠𒉡𒌝",
     "extrinsic": "𒅆𒅁𒊒𒌝 𒀀𒄷𒌑𒌝",
+    "historyUnavailable": "𒆷 𒁀𒋗𒌑",
     "noHistory": "𒌅𒌒𒉺𒀜 𒌑𒈪 𒉺𒉡𒋾𒅎 𒀭𒈾𒀀 𒅔𒈾𒄠𒊒",
     "history": "𒌅𒌒𒉺𒀜 𒌑𒈪 𒉺𒉡𒋾𒅎",
     "balance": "𒉌𒅅𒅗𒊍𒋢𒌝:",

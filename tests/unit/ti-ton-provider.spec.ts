@@ -111,6 +111,15 @@ describe('TI adapter (TONSWAP indexer routes)', () => {
     await expect(provider.getRates()).resolves.toBeUndefined();
   });
 
+  it('rejects a malformed action list without treating a transaction as empty history', async () => {
+    const txs = [{ ...tiResponses.deployed.txsPage1.body.txs[0], actions: null }];
+    const { provider } = ti({
+      [`GET ${ACCOUNT}/txs?page=1`]: { status: 200, body: { network: 'mainnet', page_size: 10, txs } },
+    });
+    await provider.verify();
+    await expect(provider.getHistory(ADDRESS, 100)).rejects.toMatchObject({ code: 'ton_provider_invalid_response' });
+  });
+
   it('turns its transaction history into wallet events', async () => {
     const { provider } = ti({ [`GET ${ACCOUNT}/txs?page=1`]: asMainnet(tiResponses.deployed.txsPage1) });
     await provider.verify();

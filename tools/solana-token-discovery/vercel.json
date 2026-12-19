@@ -1,0 +1,4 @@
+{
+  "framework": null,
+  "functions": { "api/discovery.js": { "maxDuration": 12 } }
+}

@@ -247,3 +247,28 @@ describe('Universal Wallet password helpers', () => {
     expect(await probe('ton', MNEMONIC, { tonAddress: LEGACY.tonAddress })).toBe('unknown');
   });
 });
+
+describe('restoring a selected Nexus key', () => {
+  it.each(['secp256k1', 'ml-dsa', 'ml-dsa-87'] as const)('reproduces %s without probing the old Ed25519 address', async (algorithm) => {
+    const fields = deriveUniversalWalletKeyringFields(MNEMONIC, PASSWORD, [], algorithm);
+    const pair = fixture({ jsonBackupMeta: fields });
+    const probe = probeAll({ iroha: 'funded' });
+    await enroll(pair, PASSWORD, probe);
+    expect(probe.mock.calls.map(([network]) => network)).not.toContain('iroha');
+    expect(pair.meta).toMatchObject(fields);
+    expect(matchUniversalWalletPassphrase(pair.meta, 'iroha', MNEMONIC, [PASSWORD])).toBe(PASSWORD);
+    expect(matchUniversalWalletPassphrase(pair.meta, 'iroha', MNEMONIC, ['incorrect'])).toBeUndefined();
+    const accounts = (pair.meta as FWKeyringMeta).universalWallet?.publicAccounts.filter(
+      ({ ecosystem }) => ecosystem === WalletEcosystem.Iroha
+    );
+    expect(accounts?.map((account) => account.publicKeyHex)).toEqual([fields.irohaPublicKeyHex, fields.irohaPublicKeyHex]);
+  });
+
+  it('never accepts a backup hint for a different address', async () => {
+    const fields = deriveUniversalWalletKeyringFields(MNEMONIC, PASSWORD, [], 'secp256k1');
+    const pair = fixture({ jsonBackupMeta: { ...fields, irohaAddress: LEGACY.irohaAddress } });
+    await enroll(pair, PASSWORD, probeAll({}));
+    expect(pair.meta.irohaPublicKeyHex).toBeUndefined();
+    expect(pair.meta.irohaAddress).toBeUndefined();
+  });
+});

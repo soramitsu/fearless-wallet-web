@@ -12,7 +12,15 @@ export function dataApiRequestConfig(value: string): AxiosRequestConfig {
   dataApiUrl(value);
   // Fetch must reject redirects before a provider can forward wallet queries
   // or API credentials elsewhere. Axios' maxRedirects only covers Node HTTP.
-  return { timeout: 10_000, adapter: 'fetch', fetchOptions: { redirect: 'error', credentials: 'omit' } };
+  // Axios derives Request.credentials from withCredentials and has a
+  // separate same-origin cookie-to-header path for the XSRF token.
+  return {
+    timeout: 10_000,
+    adapter: 'fetch',
+    withCredentials: false,
+    withXSRFToken: false,
+    fetchOptions: { redirect: 'error', credentials: 'omit' },
+  };
 }
 
 export function getEthereumExplorerApiKey(value: string): string | undefined {

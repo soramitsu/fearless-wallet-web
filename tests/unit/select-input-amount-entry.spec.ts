@@ -123,6 +123,31 @@ describe('typing an amount', () => {
 });
 
 describe('pasting an amount', () => {
+  it.each([
+    ['1,25', '12'],
+    ['0,001', '12'],
+    ['12 34', '12'],
+    ['12\n34', '12'],
+    ['1,2,3', '12'],
+    [' 1,234.50 ', '1234.50'],
+    ['1\u202f234.50', '1234.50'],
+    ['0.000000000000000001', '0.000000000000000001'],
+  ])('accepts only unambiguous amounts when inserting %j', async (text, expected) => {
+    const wrapper = await mountHost({ initial: '12' });
+
+    for (const type of ['paste', 'drop']) {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.defineProperty(event, type === 'paste' ? 'clipboardData' : 'dataTransfer', {
+        value: { getData: () => text },
+      });
+      // Emulate the browser replacing the selection unless the component rejected the inserted text.
+      if (field(wrapper).element.dispatchEvent(event)) await replaceWith(wrapper, text);
+      expect(wrapper.vm.amount).toBe(expected);
+      if (expected === '12') expect(wrapper.vm.updates).toEqual([]);
+    }
+    wrapper.unmount();
+  });
+
   it('reads grouped text as its plain amount', async () => {
     const wrapper = await mountHost();
 

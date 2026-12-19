@@ -11,25 +11,25 @@
     @handlerClose="$emit('handlerClose')"
   >
     <div class="account-settings">
-      <div v-if="showExport && !isOfflineNexus" class="row" @click="$emit('openExportAccountPage')">
+      <div v-if="showExport && !isMinamoto" class="row" @click="$emit('openExportAccountPage')">
         <Icon icon="export" className="icon" />
 
         <div class="label" data-testid="exportAccount">{{ $t('accounts.exportAccount') }}</div>
       </div>
 
-      <div v-if="showNodeSwitch && !isOfflineNexus" class="row" @click="openNetwork">
+      <div v-if="showNodeSwitch && !isMinamoto" class="row" @click="openNetwork">
         <Icon icon="currency-switch" className="icon" />
 
         <div class="label" data-testid="switchNode">{{ $t('accounts.switchNode') }}</div>
       </div>
 
-      <div v-if="showCopyAddress" class="row" @click="copyAddress">
+      <div v-if="showCopyAddress && addressByNetwork" class="row" @click="copyAddress">
         <Icon icon="copy-2" className="icon" />
 
         <div class="label" data-testid="copyAddress">{{ $t('accounts.copyAddress') }}</div>
       </div>
 
-      <div v-if="!isOfflineNexus && haveExplorers" class="row" @click="openExplorer">
+      <div v-if="!isMinamoto && haveExplorers" class="row" @click="openExplorer">
         <Icon icon="globus" className="icon" />
 
         <div class="label" data-testid="viewIn">{{ buttonText }}</div>
@@ -46,6 +46,8 @@ import { Components } from '@/router/routes';
 import { setClipboard } from '@/helpers';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
+import { receiveAddressForNetwork } from '@/helpers/receiveAddress';
+import { nexusAddressAlgorithm, nexusKeys } from '@/util/nexusKey';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
 export default defineComponent({ name: 'AccountSettingsPopup' ,
@@ -63,11 +65,11 @@ export default defineComponent({ name: 'AccountSettingsPopup' ,
     };
   },
   computed: {
-    isOfflineNexus() {
+    isMinamoto() {
       const nexus = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
       const chainId = this.networkProps?.chainId;
 
-      return !nexus.enabledByDefault && (chainId === nexus.chainId || chainId === nexus.id);
+      return chainId === nexus.chainId || chainId === nexus.id;
     },
     networkProps() {
       return this.networksStore.getNetwork(this.selectedNetwork);
@@ -110,11 +112,19 @@ export default defineComponent({ name: 'AccountSettingsPopup' ,
           return this.buttonTopClick + 7;
     },
     addressByNetwork() {
-      return BaseApi.formatAddress(this.accountsStore.selectedWallet, this.selectedNetwork);
+      const wallet = this.accountsStore.selectedWallet;
+      if (this.networkProps?.ecosystem === 'iroha') {
+        const account = this.accountsStore.accounts.find(({ address }) => address === wallet.address);
+        const address = receiveAddressForNetwork(wallet, account, this.networkProps);
+        const algorithm = nexusAddressAlgorithm(address);
+        return algorithm && !nexusKeys[algorithm].postQuantum ? address : '';
+      }
+      return BaseApi.formatAddress(wallet, this.selectedNetwork);
     },
   },
   methods: {
     copyAddress() {
+      if (!this.addressByNetwork) return;
       setClipboard(this.addressByNetwork);
 
           this.close();

@@ -178,6 +178,7 @@ export interface MyStakingInfo extends DefaultStakingParams, Omit<SoraMyStakingI
 
 export type StakingParamsRequest = {
   networks: NetworkName[];
+  requirePositions?: boolean;
 };
 
 export type CheckControllerRequest = {
@@ -191,14 +192,20 @@ export type getRewardsRequest = {
 
 export type StakingParamsResponse = StakingParams[];
 
-export type ValidatorReward = FWValidatorInfoFull & {
+export type ValidatorReward = {
+  address: string;
   rewards: string;
 };
 
-export type RewardsResponse = {
+export type RewardClaim = {
   validators: ValidatorReward[];
   sum: string; // per all current Eras
   payouts: Payouts;
+};
+
+export type RewardsResponse = RewardClaim & {
+  /** Only individual calls pay VAL on earlier SORA runtimes. */
+  individual?: RewardClaim[];
 };
 
 export type StakingNetworkRequest = {

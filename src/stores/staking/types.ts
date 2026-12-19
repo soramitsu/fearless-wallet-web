@@ -16,7 +16,7 @@ export interface NetworkParams extends StakingParams {
 
 export type StakingHistory = HistoryElement | SoraHistoryElement; // TODO
 
-export type GetStakingNetwork = (networkName: NetworkName) => NetworkParams;
+export type GetStakingNetwork = (networkName: NetworkName) => NetworkParams | undefined;
 
 export type GetStakingHistory = (
   networkName: NetworkName,

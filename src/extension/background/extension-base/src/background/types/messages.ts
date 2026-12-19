@@ -1,3 +1,16 @@
+import type {
+  RequestHashiAssets,
+  RequestHashiContinue,
+  RequestHashiContinueQuote,
+  RequestHashiQuote,
+  RequestHashiTransfer,
+  ResponseHashiAssets,
+  ResponseHashiContinueQuote,
+  ResponseHashiQuote,
+  ResponseHashiTransfer,
+  RequestHashiTransfers,
+  ResponseHashiTransfers,
+} from '@/hashi/types';
 import type { RecoveryRecordSummary } from '@extension-base/stores/WalletRecoveryRecords';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { EvmRequests, SolanaRequests, TonRequests } from '@extension-base/services/request-service/types';
@@ -38,7 +51,9 @@ import type {
   DemeterPoolsResponse,
 } from '@extension-base/services/pools-service/types';
 import type {
+  NftSendTx,
   NftTx,
+  NftSettings,
   CheckNftResponse,
   AvailableNftPayload,
   AvailableNftResponse,
@@ -134,6 +149,7 @@ import type {
   RequestCheckSwap,
   ResponseCheckSwap,
   ResponseMakeSwap,
+  SwapProgress,
   RequestUpdateMeta,
   RequestTotalBalances,
   ResponseTotalBalances,
@@ -214,6 +230,7 @@ import type {
   OnboardingStories,
   FiatJson,
   TonEventTokens,
+  TonHistorySnapshot,
 } from '@/interfaces';
 
 export interface RequestSignatures {
@@ -269,7 +286,7 @@ export interface RequestSignatures {
   'pri(accounts.update.currentNetwork)': [string, boolean];
   'pri(accounts.totalBalances)': [RequestTotalBalances | null, ResponseTotalBalances[]];
   'pri(accounts.portfolioHoldings)': [RequestPortfolioHoldings | null, ResponsePortfolioHoldings[]];
-  'pri(accounts.getHistory)': [RequestGetHistory, TonEventTokens];
+  'pri(accounts.getHistory)': [RequestGetHistory, TonEventTokens | TonHistorySnapshot];
 
   // App Management - networks
   // Network, APIs, Custom tokens functions
@@ -324,8 +341,12 @@ export interface RequestSignatures {
   'pri(accounts.checkCrossChain)': [RequestCheckCrossChain, ResponseCheckCrossChain];
   'pri(accounts.makeCrossChain)': [RequestCrossChain, BasicTxResponse, BasicTxResponse];
 
+  'pri(accounts.swapReceiptStatus)': [
+    import('@extension-base/stores/SoraSwapJournal').SwapReceiptRequest,
+    import('@extension-base/stores/SoraSwapJournal').SwapReceiptStatus
+  ];
   'pri(accounts.checkSwap)': [RequestCheckSwap, ResponseCheckSwap];
-  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap];
+  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap, SwapProgress];
 
   'pri(policy.soraDisclaimer.status)': [null, SoraDisclaimerStatus];
   'pri(policy.soraDisclaimer.accept)': [{ version: number }, SoraDisclaimerStatus];
@@ -335,6 +356,14 @@ export interface RequestSignatures {
   'pri(security.legacyExposure.update)': [RequestUpdateLegacyExposure, LegacyExposureStatus];
 
   'pri(accounts.soraFees.subscribe)': [null, SoraFees, SoraFees];
+
+  // HASHI: SORA ↔ Ethereum bridge
+  'pri(hashi.assets)': [RequestHashiAssets, ResponseHashiAssets];
+  'pri(hashi.quote)': [RequestHashiQuote, ResponseHashiQuote];
+  'pri(hashi.send)': [RequestHashiTransfer, ResponseHashiTransfer];
+  'pri(hashi.continueQuote)': [RequestHashiContinueQuote, ResponseHashiContinueQuote];
+  'pri(hashi.continue)': [RequestHashiContinue, ResponseHashiTransfer];
+  'pri(hashi.transfers)': [RequestHashiTransfers, ResponseHashiTransfers];
   'pri(accounts.checkScamAddress)': [RequestCheckScam, ResponseCheckScam];
 
   // Staking
@@ -473,9 +502,10 @@ export interface RequestSignatures {
   'pri(nft.get.all)': [string, AlchemyOwnedNftsResponse];
   'pri(nft.subscribe)': [null, ChainNftState, ChainNftState];
   'pri(nft.fetch)': [string, void];
-  'pri(nft.send)': [NftTx, ResponseNftTransfer];
+  'pri(nft.send)': [NftSendTx, ResponseNftTransfer];
   'pri(nft.fetchNftsForContract)': [AvailableNftPayload, AvailableNftResponse];
   'pri(nft.checkSend)': [NftTx, CheckNftResponse];
+  'pri(nft.settings.get)': [string, NftSettings];
   'pri(nft.settings)': [RequestSettingsChangePayload, void];
 
   // popup

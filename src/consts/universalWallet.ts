@@ -31,7 +31,7 @@ const UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS = {
 } as const;
 
 const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
-  mainnet: 'https://api.mainnet-beta.solana.com',
+  mainnet: 'https://solana-rpc.publicnode.com',
   devnet: 'https://api.devnet.solana.com',
 } as const;
 
@@ -39,7 +39,7 @@ const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
 // node. Balances, blockhashes, simulation and broadcast all come from these;
 // nothing on the send path depends on the si.soramitsu.io indexer.
 const UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS = {
-  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://solana-rpc.publicnode.com', 'https://solana.drpc.org'],
+  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://public.rpc.solanavibestation.com'],
   devnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet],
 } as const;
 
@@ -79,7 +79,15 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
     chainId: 'sora:nexus:global',
     chainDiscriminant: 753,
     toriiBaseUrl: 'https://minamoto.sora.org',
+    networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
+    // Minamoto is enrolled for reads. The transfer profile remains off.
     enabledByDefault: false,
+    nativeAsset: {
+      id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
+      symbol: 'XOR',
+      decimals: 9,
+      name: 'XOR',
+    },
   },
 } as const;
 
@@ -147,11 +155,10 @@ const UNIVERSAL_WALLET_SOLANA_NETWORKS = {
     id: 'solana-devnet',
     chainId: 'solana:devnet',
     name: 'Solana Devnet',
-    indexerUrl: UNIVERSAL_WALLET_INDEXERS.solana,
     rpcUrl: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     historyApi: {
       type: 'solana',
-      url: UNIVERSAL_WALLET_INDEXERS.solana,
+      url: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     },
     enabledByDefault: false,
     nativeAsset: {
@@ -232,6 +239,12 @@ const UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY: UniversalWalletChainRegistryE
   slip44CoinType: 607,
   endpoints: [
     {
+      id: 'ton-mainnet-rpc',
+      kind: 'rpc',
+      url: 'https://tonapi.io',
+      readOnly: false,
+    },
+    {
       id: 'ton-mainnet-indexer',
       kind: 'indexer',
       url: UNIVERSAL_WALLET_INDEXERS.ton,
@@ -283,12 +296,6 @@ const UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY: UniversalWalletChainRegistr
   slip44CoinType: 501,
   endpoints: [
     {
-      id: 'solana-devnet-indexer',
-      kind: 'indexer',
-      url: UNIVERSAL_WALLET_SOLANA_NETWORKS.devnet.indexerUrl,
-      readOnly: true,
-    },
-    {
       id: 'solana-devnet-rpc',
       kind: 'rpc',
       url: UNIVERSAL_WALLET_SOLANA_NETWORKS.devnet.rpcUrl,
@@ -322,19 +329,29 @@ const UNIVERSAL_WALLET_NEXUS_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry =
   id: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.id,
   ecosystem: WalletEcosystem.Iroha,
   chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId,
-  displayName: 'SORA Nexus',
-  enabledByDefault: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.enabledByDefault,
+  displayName: 'SORA Minamoto Mainnet',
+  nativeAsset: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset,
+  enabledByDefault: true,
   derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
   slip44CoinType: 617,
-  features: ['transfer', 'offline-cash', 'sccp', 'governance'],
+  features: ['receive'],
   endpoints: [
     {
       id: 'sora-nexus-mainnet-torii',
       kind: 'torii',
       url: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.toriiBaseUrl,
-      readOnly: false,
+      readOnly: true,
     },
   ],
+};
+
+const UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry = {
+  ...UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+  id: 'ton-testnet',
+  chainId: 'ton:testnet',
+  displayName: 'TON Testnet',
+  enabledByDefault: false,
+  endpoints: [{ id: 'ton-testnet-rpc', kind: 'rpc', url: 'https://testnet.tonapi.io', readOnly: false }],
 };
 
 const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
@@ -343,6 +360,7 @@ const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
     UNIVERSAL_WALLET_BITCOIN_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_BITCOIN_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+    UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TAIRA_REGISTRY_ENTRY,

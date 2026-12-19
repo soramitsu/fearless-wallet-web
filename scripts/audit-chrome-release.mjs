@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 
+import { Buffer } from 'node:buffer';
 import { execFileSync } from 'node:child_process';
+import console from 'node:console';
 import { createHash, createPublicKey } from 'node:crypto';
 import { realpathSync } from 'node:fs';
 import fs from 'node:fs/promises';
@@ -8,9 +10,12 @@ import path from 'node:path';
 import os from 'node:os';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+import { TextDecoder } from 'node:util';
 import { inflateRawSync, inflateSync } from 'node:zlib';
 import { parseAst } from 'rollup/parseAst';
+import { auditIrohaSendReadiness } from './audit-iroha-send-readiness.mjs';
 import { assertNoKnownKeyExfiltration } from './audit-key-exfiltration.mjs';
+import { requireBitcoinReleaseSource } from './bitcoin-transfer-source.mjs';
 import { readReleaseTransferFlags } from './release-transfer-flags.mjs';
 
 import { auditBundleHosts, DEFAULT_ALLOWLIST_PATH, readHostAllowlist } from './audit-bundle-hosts.mjs';
@@ -70,7 +75,7 @@ const EXPECTED_EXTENSION_CSP =
 function expectedReleaseFlags(rootDir) {
   return {
     ...readReleaseTransferFlags(rootDir),
-    VUE_APP_ENABLE_IROHA_CONNECT: 'false',
+    VUE_APP_ENABLE_IROHA_CONNECT: 'true',
     VUE_APP_ENABLE_SOLANA_TRANSFERS: 'true',
     VUE_APP_EXTENSION_SMOKE: 'false',
     VUE_APP_PORTFOLIO_DASHBOARD: 'true',
@@ -338,7 +343,7 @@ function reachableJavaScript(files, roots, label) {
 function validateSafeRelativePath(value, label, allowDirectory) {
   requireCondition(typeof value === 'string' && value.length > 0, `${label} has an empty path`);
   requireCondition(!value.includes('\0'), `${label} contains a NUL byte`);
-  requireCondition(!/[\u0000-\u001f\u007f]/u.test(value), `${label} contains a control character`);
+  requireCondition([...value].every((character) => character >= ' ' && character !== '\u007f'), `${label} contains a control character`);
   requireCondition(!value.includes('\\'), `${label} uses a backslash path separator`);
   requireCondition(!value.startsWith('/'), `${label} is absolute`);
   requireCondition(!/^[A-Za-z]:/u.test(value), `${label} uses a drive-qualified path`);
@@ -1156,6 +1161,10 @@ export async function auditChromeRelease({
     };
   }
 
+  // CLI and programmatic release checks must use the same evidence. The
+  // separate preparation step also verifies funded transfers on the ledger.
+  if (release) requireBitcoinReleaseSource(rootDir);
+
   const directoryFiles = await readDirectoryArtifact(distDir, zipPath);
   requireCondition(directoryFiles.has('manifest.json'), `${distDir} has no root manifest.json`);
   const directoryManifest = parseJson(directoryFiles.get('manifest.json'), 'Chrome directory manifest.json');
@@ -1176,6 +1185,9 @@ export async function auditChromeRelease({
   validateReproducedWasm(directoryFiles, 'Chrome directory artifact');
   validateReproducedWasm(zipFiles, 'Chrome ZIP artifact');
   const releaseFlags = expectedReleaseFlags(rootDir);
+  if (release && releaseFlags.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true') {
+    await auditIrohaSendReadiness({ root: rootDir, requireReady: true });
+  }
   // The reviewed host list ships with this script, not with the tree being audited.
   const allowedHosts = await readHostAllowlist(hostAllowlistPath);
   auditBundleHosts(directoryFiles, allowedHosts, 'Chrome directory artifact');
@@ -1229,7 +1241,8 @@ Every build fails when the package contains the 3.0.x phrase-upload strings, nam
 scripts/release-network-hosts.json does not list, ships a WebAssembly file that no recorded source rebuild
 reproduces, or has a popup or service worker that does not read the production chain list and feature config (a
 bundle built without NODE_ENV=production).
---release additionally requires the production manifest key and OAuth client ID, verifies the stable extension ID,
+--release checks Bitcoin and Taira receipt age and transfer sources when enabled. Funded transaction verification
+runs separately during release preparation. The artifact check requires the production manifest key and OAuth client ID, verifies the stable extension ID,
 and requires the build metadata to name the checked-out HEAD commit, a clean source tree, and the current yarn.lock.`;
 }
 
@@ -1271,9 +1284,10 @@ async function main() {
       return;
     }
     const result = await auditChromeRelease(options);
+    const label = result.release ? 'Chrome release artifact' : 'Chrome package (no release qualification)';
     const identity = result.release ? `; extension ID ${result.extensionId}` : '';
     console.log(
-      `Chrome release audit passed: version ${result.version}; ${result.fileCount} files; ${result.archiveBytes} bytes; ZIP SHA-256 ${result.zipSha256}${identity}`
+      `${label} audit passed: version ${result.version}; ${result.fileCount} files; ${result.archiveBytes} bytes; ZIP SHA-256 ${result.zipSha256}${identity}`
     );
   } catch (error) {
     console.error(`Chrome release audit failed: ${error.message}`);

@@ -167,9 +167,10 @@ write_ios_ready() {
     '    let response = ["attestationObject": "value", "authenticatorData": "value"]' \
     '    return String(describing: response)' \
     '  }' \
-    '  static func assertionJSON(for credential: ASAuthorizationPlatformPublicKeyCredentialAssertion, userHandle: Data) throws -> String {' \
+    '  static func assertionJSON(for credential: ASAuthorizationPlatformPublicKeyCredentialAssertion) throws -> String {' \
     '    _ = credential.rawAuthenticatorData' \
     '    _ = credential.signature' \
+    '    let userHandle = credential.userID' \
     '    let encodedCredentialID = "credential-id"' \
     '    let credential: [String: Any] = [' \
     '      "id": encodedCredentialID,' \
@@ -184,6 +185,23 @@ write_ios_ready() {
     '      .replacingOccurrences(of: "+", with: "-")' \
     '      .replacingOccurrences(of: "/", with: "_")' \
     '      .replacingOccurrences(of: "=", with: "")' \
+    '  }' \
+    '  static func assertionJSON(credentialID: Data, clientDataJSON: Data, authenticatorData: Data, signature: Data, userHandle: Data) throws -> String {' \
+    '    try assertionJSON(credentialID: credentialID, clientDataJSON: clientDataJSON, authenticatorData: authenticatorData, signature: signature, userHandle: userHandle, allowNullUserHandle: false)' \
+    '  }' \
+    '  static func credentialDirectedAssertionJSON(credentialID: Data, allowedCredentialID: Data, clientDataJSON: Data, authenticatorData: Data, signature: Data, userHandle: Data?) throws -> String {' \
+    '    guard credentialID == allowedCredentialID else { throw PasskeyBackupError.invalidCredentialResponse }' \
+    '    return try assertionJSON(credentialID: credentialID, clientDataJSON: clientDataJSON, authenticatorData: authenticatorData, signature: signature, userHandle: userHandle, allowNullUserHandle: true)' \
+    '  }' \
+    '  private static func assertionJSON(credentialID: Data, clientDataJSON: Data, authenticatorData: Data, signature: Data, userHandle: Data?, allowNullUserHandle: Bool) throws -> String {' \
+    '    let encodedHandle: Any' \
+    '    if let userHandle {' \
+    '      try PasskeyBackupContract.validateUserId(userHandle)' \
+    '      encodedHandle = try encodeRequired(userHandle)' \
+    '    } else if allowNullUserHandle {' \
+    '      encodedHandle = NSNull()' \
+    '    } else { throw PasskeyBackupError.invalidCredentialResponse }' \
+    '    return String(describing: encodedHandle)' \
     '  }' \
     '}'
   write_file "$repo/fearlessTests/PasskeyBackupCredentialResponseSerializerTests.swift" \
@@ -549,6 +567,62 @@ expect_command_failure() {
 
 reset_fixture
 expect_success "complete passkey backup fixture"
+
+# Cover multiple grep batches and a partial final batch. Keep the only matching
+# file in a directory containing both whitespace and a literal newline.
+gradle="$workspace/fearless-Android/gradle"
+catalog="$gradle/"$'version catalogs\nandroid'
+mkdir -p "$catalog"
+for ((i = 0; i < 257; i++)); do
+  printf '%s\n' '// No credentials declared here.' > "$gradle/empty-$i.gradle.kts"
+done
+mv "$gradle/libs.versions.toml" "$catalog/"
+expect_success "credential catalog in a multiline path among many build scripts"
+mkdir -p "$gradle/build"
+mv "$catalog/libs.versions.toml" "$gradle/build/"
+expect_failure "generated catalog cannot satisfy credentials checks" "Android must declare androidx.credentials:credentials for passkey support"
+
+write_split_ios_fixture() {
+  local model="$workspace/fearless-iOS/fearless/Common/Model"
+  node - "$model" <<'NODE'
+const fs = require('node:fs')
+const model = process.argv[2]
+const contract = model + '/PasskeyBackupContract.swift'
+const lines = fs.readFileSync(contract, 'utf8').replaceAll('PASSKEY_RP_ID', 'passkeyRelyingPartyId').split('\n')
+const parts = {
+  PasskeyBackupCloudStorage: /recordType =|Field =/,
+  PasskeyBackupServiceModels: /Path = |maximumResponseBytes =/,
+  HTTPPasskeyBackupChallengeService: /response.body.count/,
+  PasskeyBackupHTTPTransport: /Policy.followsRedirects|withTaskCancellationHandler/,
+  PasskeyBackupWorkflow: /final class PasskeyBackupWorkflow|result.credentialId|revoked.credentialId/
+}
+for (const [name, pattern] of Object.entries(parts)) {
+  fs.writeFileSync(model + '/' + name + '.swift', lines.filter(line => pattern.test(line)).join('\n') + '\n')
+}
+fs.writeFileSync(contract, lines.filter(line => !Object.values(parts).some(pattern => pattern.test(line))).join('\n'))
+NODE
+}
+
+reset_fixture
+write_split_ios_fixture
+expect_success "complete split iOS passkey backup fixture"
+
+model="$workspace/fearless-iOS/fearless/Common/Model"
+mv "$model/PasskeyBackupWorkflow.swift" "$model/OtherWorkflow.swift"
+expect_failure "missing split iOS workflow" "iOS passkey backup component missing"
+ln -s OtherWorkflow.swift "$model/PasskeyBackupWorkflow.swift"
+expect_failure "symlinked split iOS workflow" "iOS passkey backup component missing"
+
+reset_fixture
+write_split_ios_fixture
+cp "$model/PasskeyBackupServiceModels.swift" "$model/Unused.swift"
+perl -pi -e 's/256 \* 1024/512 * 1024/' "$model/PasskeyBackupServiceModels.swift"
+expect_failure "split iOS limit changed despite unused copy" "iOS passkey transport hard response-size ceiling missing"
+
+reset_fixture
+write_split_ios_fixture
+perl -pi -e 's/fearlesswallet\.io/wrong.invalid/ if /passkeyRelyingPartyId =/' "$model/PasskeyBackupContract.swift"
+expect_failure "split iOS wrong relying party" "iOS passkey RP ID missing"
 
 reset_fixture
 cp -R "$workspace/fearless-Android" "$workspace/fearless-Android-retired-fixture"
@@ -1042,7 +1116,107 @@ expect_failure "ios WebAuthn credential type drift" "iOS WebAuthn public-key cre
 
 reset_fixture
 perl -0pi -e 's/userHandle: Data/userHandle: Data?/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
-expect_failure "ios optional WebAuthn user handle" "iOS WebAuthn optional assertion user handle is forbidden by the challenge service"
+expect_failure "ios optional discoverable WebAuthn user handle" "iOS discoverable assertion must require a nonoptional user handle"
+
+reset_fixture
+perl -0pi -e 's/allowNullUserHandle: false/allowNullUserHandle: true/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios discoverable assertion enables null handles" "iOS discoverable assertion must require a nonoptional user handle and disable null serialization"
+
+reset_fixture
+perl -0pi -e 's/credentialID == allowedCredentialID/credentialID != allowedCredentialID/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios directed assertion accepts a different credential" "iOS credential-directed null user handle must reject a mismatched credential"
+
+reset_fixture
+perl -0pi -e 's/    guard credentialID == allowedCredentialID else \{ throw PasskeyBackupError.invalidCredentialResponse \}/    \/\/ guard credentialID == allowedCredentialID else { throw PasskeyBackupError.invalidCredentialResponse }/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios directed credential binding is only a comment" "iOS credential-directed null user handle must reject a mismatched credential"
+
+reset_fixture
+perl -0pi -e 's/allowedCredentialID: Data, //' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios directed assertion omits allowed credential input" "iOS credential-directed assertion must receive an exact allowed credential ID"
+
+reset_fixture
+perl -0pi -e 's/private static func assertionJSON/static func assertionJSON/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios null-capable helper becomes public" "iOS assertion helper must validate present handles and reject unapproved null handles"
+
+reset_fixture
+perl -0pi -e 's/else if allowNullUserHandle/else if true/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios helper accepts unrestricted null handles" "iOS assertion helper must validate present handles and reject unapproved null handles"
+
+reset_fixture
+perl -0pi -e 's/try PasskeyBackupContract.validateUserId\(userHandle\)/try ignoreUserId(userHandle)/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios helper stops validating present handles" "iOS assertion helper must validate present handles and reject unapproved null handles"
+
+reset_fixture
+printf '%s\n' 'func unsafeAssertion(userHandle: Data?) {}' >> "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios adds an unrestricted optional handle entry" "iOS optional assertion handles must be confined to the bound credential path and private helper"
+
+reset_fixture
+printf '%s\n' '// A rejected example: userHandle: Data? allowNullUserHandle: true' >> "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_success "exact-credential null handles remain accepted with explanatory comments"
+
+reset_fixture
+cat >> "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift" <<'SWIFT'
+let rawDocumentation = #"https://example.test/{ userHandle: Data? allowNullUserHandle: true }"#
+let nestedDocumentation = "https://example.test/\(String(describing: "nested // \(1)"))"
+let multilineDocumentation = ##"""
+userHandle: Data? allowNullUserHandle: true {{{
+"""##
+/* outer { /* inner userHandle: Data? */ allowNullUserHandle: true } */
+SWIFT
+expect_success "Swift raw multiline interpolated strings and nested comments cannot alter code guards"
+
+for kind in ordinary raw multiline; do
+  reset_fixture
+  node - "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift" "$kind" <<'NODE'
+const fs = require('fs'), file = process.argv[2];
+const guard = 'guard credentialID == allowedCredentialID else { throw PasskeyBackupError.invalidCredentialResponse }';
+const source = fs.readFileSync(file, 'utf8');
+if (!source.includes(guard)) throw new Error('guard fixture missing');
+const quoted = process.argv[3] === 'raw' ? `#"${guard}"#`
+  : process.argv[3] === 'multiline' ? `"""\n${guard}\n"""` : `"${guard}"`;
+fs.writeFileSync(file, source.replace(guard, `let documentation = ${quoted}`));
+NODE
+  expect_failure "ios directed guard exists only in a $kind string" "iOS credential-directed null user handle must reject a mismatched credential"
+done
+
+reset_fixture
+perl -0pi -e 's/return try assertionJSON\(credentialID: credentialID/return try assertionJSON(credentialID: unrelatedID/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios directed serializer substitutes an unbound credential ID" "iOS credential-directed null user handle must reject a mismatched credential"
+
+reset_fixture
+printf '%s\n' '/* unclosed comment' >> "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+expect_failure "ios incomplete source cannot hide missing guards" "unclosed Swift block comment"
+
+for mutation in revoke-all-list-schema missing-revoke-all-confirmation false-revoke-confirmation \
+  unrestricted-handle missing-null-binding missing-challenge-credential; do
+  reset_fixture
+  node - "$workspace/config/passkey-backup-challenge-service.openapi.json" "$mutation" <<'NODE'
+const fs = require('fs');
+const file = process.argv[2], mutation = process.argv[3];
+const data = JSON.parse(fs.readFileSync(file, 'utf8')), schemas = data.components.schemas;
+switch (mutation) {
+  case 'revoke-all-list-schema':
+    data.paths['/api/passkey-backup/v1/credentials/revoke-all'].post.requestBody.content['application/json'].schema.$ref = '#/components/schemas/CredentialListRequest';
+    break;
+  case 'missing-revoke-all-confirmation': delete schemas.CredentialRevokeAllRequest.properties.confirmFinalRecoveryRemoval; break;
+  case 'false-revoke-confirmation': schemas.CredentialRevokeRequest.properties.confirmFinalRecoveryRemoval.const = false; break;
+  case 'unrestricted-handle': schemas.AssertionAuthenticatorResponse.properties.userHandle.oneOf = [{type: 'string'}, {type: 'null'}]; break;
+  case 'missing-null-binding': delete schemas.AssertionAuthenticatorResponse.properties.userHandle.description; break;
+  case 'missing-challenge-credential': delete schemas.AssertionChallengeRequest.properties.credentialId; break;
+  default: throw new Error(`unknown mutation ${mutation}`);
+}
+fs.writeFileSync(file, JSON.stringify(data, null, 2));
+NODE
+  case "$mutation" in
+    revoke-all-list-schema) reason="request schema must be CredentialRevokeAllRequest" ;;
+    missing-revoke-all-confirmation) reason="CredentialRevokeAllRequest must expose explicit true final-recovery-removal confirmation" ;;
+    false-revoke-confirmation) reason="CredentialRevokeRequest must expose explicit true final-recovery-removal confirmation" ;;
+    unrestricted-handle) reason="assertion userHandle must allow only Base64UrlUserId or explicit null" ;;
+    missing-null-binding) reason="assertion null userHandle must document exact-credential challenge binding" ;;
+    missing-challenge-credential) reason="schema ref must point to components/schemas" ;;
+  esac
+  expect_failure "$mutation" "$reason"
+done
 
 reset_fixture
 perl -0pi -e 's/replacingOccurrences\(of: "=", with: ""\)/replacingOccurrences(of: "=", with: "=")/' "$workspace/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"

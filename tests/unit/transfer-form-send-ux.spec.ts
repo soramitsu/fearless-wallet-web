@@ -3,6 +3,7 @@ const { checkTransfer, checkCrossChain } = vi.hoisted(() => ({ checkTransfer: vi
 vi.mock('@/extension/messaging', () => ({ checkTransfer, checkCrossChain, checkScamAddress: vi.fn() }));
 vi.mock('@/screens/wallet&asset/ConfirmationPasswordPopup.vue', () => ({ default: { template: '<div />' } }));
 
+import { Address } from '@ton/core';
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
 
 type FormMethod = (this: Record<string, unknown>, ...args: unknown[]) => unknown;
@@ -40,7 +41,7 @@ function context(overrides: Record<string, unknown> = {}) {
     isValidAddressByNetwork: true,
     isValidRecipientAddress: true,
     maxFollowsFee: false,
-    solanaPriceHint: null,
+    maxRateHint: null,
     solanaQuote: null,
     step: 1,
     syncedAmount: '',
@@ -71,7 +72,61 @@ describe('send form', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
 
+  describe('TON recipients', () => {
+    const address = Address.parseRaw(`0:${'23'.repeat(32)}`);
+    const testOnly = address.toString({ testOnly: true });
+    const valid = (syncedRecipient: string, syncedNetwork = 'ton mainnet') =>
+      component.computed.isValidRecipientAddress.call({ isTonNetwork: true, syncedRecipient, syncedNetwork });
+
+    it('requires a nonempty, parseable address even with a flat fee', () => {
+      expect(valid('')).toBe(false);
+      expect(valid('invalid')).toBe(false);
+      expect(valid(address.toRawString())).toBe(true);
+      expect(valid('-1:' + '23'.repeat(32))).toBe(true);
+      expect(valid('256:' + '23'.repeat(32))).toBe(false);
+      expect(valid(Address.parseRaw('128:' + '23'.repeat(32)).toString())).toBe(false);
+      expect(valid(address.toString())).toBe(true);
+    });
+
+    it('honors the test-only flag', () => {
+      expect(valid(testOnly)).toBe(false);
+      expect(valid(testOnly, 'ton testnet')).toBe(true);
+    });
+
+    it('checks the TON address of a universal wallet even when the primary address is Substrate', () => {
+      expect(component.computed.isSameAddress.call({
+        accountsStore: {
+          selectedWallet: { address: 'primary' },
+          accounts: [{ address: 'other', tonAddress: '0:' + 'aa'.repeat(32) }, { address: 'primary', tonAddress: address.toRawString() }],
+        },
+        isTonNetwork: true,
+        syncedRecipient: address.toString({ bounceable: false }),
+      })).toBe(true);
+    });
+
+    it('identifies a different encoding of the sender as the same account', () => {
+      expect(component.computed.isSameAddress.call({
+        accountsStore: { selectedWallet: { address: address.toString({ bounceable: false }) } },
+        isTonNetwork: true,
+        syncedRecipient: address.toString({ bounceable: true }),
+      })).toBe(true);
+    });
+  });
+
   describe('network fee', () => {
+    it('reserves the native existential deposit and its buffer when sending another asset cross-chain', () => {
+      const form = {
+        isCrossChain: true,
+        syncedFee: '0.01',
+        currencyBalance: { isUtility: false, precision: 6, existentialDeposit: '0' },
+        utilityBalance: { precision: 10, existentialDeposit: '10000000000', transferable: '1.1099999999' },
+      };
+
+      expect(component.computed.isValidTransferByUtility.call(form)).toBe(false);
+      form.utilityBalance.transferable = '1.11';
+      expect(component.computed.isValidTransferByUtility.call(form)).toBe(true);
+    });
+
     it('stops loading when there is nothing to quote', async () => {
       const form = context({ currency: undefined, isFetchingFees: true });
 

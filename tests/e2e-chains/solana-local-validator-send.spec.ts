@@ -13,12 +13,14 @@ import {
   quoteSolanaTransfer,
 } from '@extension-base/api/solana/transfer';
 import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
+import * as solanaRpc from '@extension-base/services/solana-rpc-service';
 import { SolanaRpcClient, SolanaRpcError } from '@extension-base/services/solana-rpc-service';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { randomSolanaAddress } from '../../scripts/local-chains/solana-genesis-accounts.mjs';
 import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
+import { fetchSolanaRpcHistory } from '@/history/solanaRpcHistory';
 import { WalletEcosystem } from '@/interfaces';
 
 // Modules see Vite's `process` polyfill; the runner's variables live on Node's own process.
@@ -37,17 +39,31 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
     rpc = new SolanaRpcClient({ rpcUrls: [RPC_URL!] });
     balances = createSolanaRpcBalanceClient(rpc);
   });
-  const tokenBalanceItem = async () => {
+  // Only substitute the validator's ephemeral genesis hash in this local suite.
+  // The real client must still verify the genesis before reading the history.
+  async function readLocalHistory(owner: string, mint?: string) {
+    const local = new SolanaRpcClient({ rpcUrls: [RPC_URL!], expectedGenesisHash: await rpc.getGenesisHash() });
+    const factory = vi.spyOn(solanaRpc, 'createClusterBoundSolanaRpcClient').mockReturnValue(local);
+    try {
+      return await fetchSolanaRpcHistory('devnet', owner, mint, [RPC_URL!]);
+    } finally {
+      factory.mockRestore();
+    }
+  }
+
+  const tokenBalanceItem = async (mint = MINT) => {
     const { tokens } = await balances.getBalances(walletAddress);
-    const token = tokens.find(({ mint }) => mint === MINT)!;
+    const owned = tokens.filter((item) => item.mint === mint);
+    const token = owned[0];
 
     return {
-      id: MINT,
+      id: mint,
+      solanaTokenAccountAddresses: owned.map(({ accountAddress }) => accountAddress),
       name: NETWORK_KEY,
       precision: token.decimals,
       solanaTokenAccountAddress: token.accountAddress,
       solanaTokenExtensions: [],
-      solanaTokenMint: MINT,
+      solanaTokenMint: mint,
       solanaTokenProgram: token.program,
       solanaTokenProgramId: token.programId,
       solanaTokenSourceAmount: token.amount,
@@ -136,6 +152,11 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
 
     expect(transfer.callback).toHaveBeenCalledWith({ status: true });
     expect(await lamports(recipient)).toBe(1_500_000_000n);
+    await vi.waitFor(async () => {
+      expect(await readLocalHistory(recipient)).toMatchObject([
+        { success: true, transfer: { amount: '1500000000', to: recipient } },
+      ]);
+    }, { timeout: 30_000, interval: 750 });
     expect(before - (await lamports(walletAddress))).toBe(1_500_000_000n + toLamports(quote.fee));
     expect(pendingRecords).toEqual([]);
   });
@@ -173,6 +194,13 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
     await makeSolanaTransfer({ ...params(recipient, '0.5', MINT), solanaComputeUnitPriceMicroLamports: secondQuote.computeUnitPriceMicroLamports }, rpc, options);
 
     expect(await tokenAmount(recipient)).toBe(13_000_000n);
+    await vi.waitFor(async () => {
+      const rows = await readLocalHistory(recipient, MINT);
+      expect(rows).toHaveLength(2);
+      expect(rows).toEqual(expect.arrayContaining(['12500000', '500000'].map((amount) =>
+        expect.objectContaining({ success: true, transfer: expect.objectContaining({ amount, to: recipient }) })
+      )));
+    }, { timeout: 30_000, interval: 750 });
     expect(beforeSecond - (await lamports(walletAddress))).toBe(toLamports(secondQuote.fee));
     currentTokenItem = await tokenBalanceItem();
   });
@@ -189,6 +217,50 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
     await expect(makeSolanaTransfer(params(SPL_TOKEN_PROGRAM_ADDRESS, '0.1'), rpc, options)).rejects.toThrow(
       'solana_recipient_program'
     );
+  });
+
+  it.each([
+    ['SPL', env.FEARLESS_E2E_SOLANA_SPLIT_MINT],
+    ['Token-2022', env.FEARLESS_E2E_SOLANA_SPLIT_MINT_2022],
+  ])('combines %s accounts for one payment, then pays Max to the same destination', async (_, mint) => {
+    if (!mint) throw new Error('Missing local split token mint');
+    const recipient = randomSolanaAddress();
+    const units = async (owner: string) =>
+      (await balances.getBalances(owner)).tokens.filter((item) => item.mint === mint)
+        .map(({ amount }) => BigInt(amount)).sort((a, b) => Number(b - a));
+
+    expect(await units(walletAddress)).toEqual([8_000_000n, 5_500_000n, 4_000_000n]);
+    for (const first of [true, false]) {
+      currentTokenItem = await tokenBalanceItem(mint);
+      const beforeSol = await lamports(walletAddress);
+      const quote = await quoteSolanaTransfer(params(recipient, first ? '12.5' : '0', mint), rpc);
+      expect(quote.unavailableReason).toBeUndefined();
+      expect(quote.maxSendable).toBe(first ? '17.5' : '5');
+      expect(quote.tokenPlan?.debits.map(({ amount }) => amount)).toEqual(first ? ['8', '4.5'] : ['4', '1']);
+      expect(toLamports(quote.accountCreationDeposit) > 0n).toBe(first);
+      const transfer = params(recipient, first ? '12.5' : quote.maxSendable, mint);
+      await makeSolanaTransfer({
+        ...transfer,
+        solanaTokenPlan: quote.tokenPlan,
+        approvedMaxFee: quote.fee,
+        solanaComputeUnitPriceMicroLamports: quote.computeUnitPriceMicroLamports,
+      }, rpc, options);
+      expect(transfer.callback).toHaveBeenCalledWith({ status: true });
+      expect(beforeSol - (await lamports(walletAddress))).toBe(toLamports(quote.fee));
+      expect(await units(walletAddress)).toEqual(first ? [4_000_000n, 1_000_000n] : []);
+      expect(await units(recipient)).toEqual([first ? 12_500_000n : 17_500_000n]);
+      expect(pendingRecords).toEqual([]);
+    }
+    await vi.waitFor(async () => {
+      for (const owner of [walletAddress, recipient]) {
+        const rows = await readLocalHistory(owner, mint);
+        expect(rows).toHaveLength(2);
+        expect(rows).toEqual(expect.arrayContaining(['12500000', '5000000'].map((amount) =>
+          expect.objectContaining({ success: true, transfer: expect.objectContaining({ amount, ...(owner === recipient ? { to: owner } : { from: owner }) }) })
+        )));
+      }
+    }, { timeout: 30_000, interval: 750 });
+    currentTokenItem = await tokenBalanceItem();
   });
 
   it('confirms exactly one transfer when the first broadcast response is lost', async () => {

@@ -6,6 +6,20 @@ const require = createRequire(import.meta.url);
 const makeManifest = require('../../src/extension/makeManifest.cjs') as (browser: string) => Record<string, unknown>;
 
 describe('extension manifest generation', () => {
+  beforeEach(() => vi.stubEnv('FIREFOX_LISTING', undefined));
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('builds for the original Firefox listing when selected', () => {
+    vi.stubEnv('FIREFOX_LISTING', 'fearless-wallet');
+    expect(makeManifest('firefox')).toHaveProperty('browser_specific_settings.gecko.id', '{6a9332b9-e864-4d0a-a591-140fe75a29ba}');
+  });
+
+  it('rejects an unknown Firefox listing', () => {
+    vi.stubEnv('FIREFOX_LISTING', 'unknown');
+    expect(() => makeManifest('firefox')).toThrow('Unknown FIREFOX_LISTING');
+    expect(makeManifest('chrome')).not.toHaveProperty('browser_specific_settings');
+  });
+
   const originalPublicKey = nodeProcess.env.EXTENSION_PUBLIC_KEY;
   const originalOauthClientId = nodeProcess.env.OAUTH_CLIENT_ID;
 
@@ -74,12 +88,12 @@ describe('extension manifest generation', () => {
     expect(manifest.permissions).not.toContain('sidePanel');
   });
 
-  it('ships the 4.2.11 release version to Chrome and Firefox', () => {
+  it('ships the 4.2.12 release version to Chrome and Firefox', () => {
     // Chrome only offers the update when the version is above the published
     // store item; both stores must receive the same release number.
-    expect(packageJson.version).toBe('4.2.11');
-    expect(makeManifest('chrome').version).toBe('4.2.11');
-    expect(makeManifest('firefox').version).toBe('4.2.11');
+    expect(packageJson.version).toBe('4.2.12');
+    expect(makeManifest('chrome').version).toBe('4.2.12');
+    expect(makeManifest('firefox').version).toBe('4.2.12');
   });
 
   it('omits private chromium credentials for local open-source builds', () => {

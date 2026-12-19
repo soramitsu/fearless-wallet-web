@@ -4,6 +4,7 @@ import {
   BitcoinBroadcastError,
   BitcoinEsploraClient,
   type BitcoinEsploraUtxo,
+  type BitcoinOutspend,
 } from '@extension-base/services/bitcoin-indexer-service';
 import {
   createStorageBitcoinPendingSendStore,
@@ -105,7 +106,7 @@ const transferClient = ({
   utxos = [utxo(100_000, '11'.repeat(32)), utxo(60_000, '22'.repeat(32), 1)],
 }: {
   broadcast?: (txHex: string, txid?: string) => Promise<string>;
-  outspends?: Record<string, { spent: boolean; txid?: string }>;
+  outspends?: Record<string, BitcoinOutspend>;
   statuses?: Record<string, { confirmed: boolean } | null>;
   utxos?: BitcoinEsploraUtxo[];
 } = {}) => ({
@@ -448,6 +449,29 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records).toEqual([]);
   });
 
+  it('keeps the original payment pending while a competing spend is unconfirmed', async () => {
+    const record = pendingRecord();
+    const store = memoryPendingStore([record]);
+    const [coin] = record.outpoints;
+    const competing = { spent: true, txid: 'ee'.repeat(32), status: { confirmed: false } };
+    const client = transferClient({
+      outspends: { [`${coin.txid}:${coin.vout}`]: competing },
+      utxos: [utxo(100_000, '11'.repeat(32))],
+    });
+
+    // Only unrelated coins are listed. The competitor can still disappear.
+    const quote = await quoteBitcoinTransfer(params(), client, discovery, store);
+    expect(quote.unavailableReason).toBe('bitcoin_previous_send_pending');
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_pending');
+    expect(store.records).toEqual([record]);
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+
+    competing.status.confirmed = true;
+    await makeBitcoinTransfer(params(), client, discovery, store);
+    expect(store.records).toEqual([]);
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+  });
+
   it('never pays twice when the retry follows the first transaction into the mempool', async () => {
     const store = memoryPendingStore();
     let utxos = [utxo(100_000, '11'.repeat(32)), utxo(100_000, '22'.repeat(32), 1)];
@@ -588,8 +612,10 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(txids(inMempool)).toEqual(['dd'.repeat(32)]);
     expect(txids(unresolved)).toEqual(['bb'.repeat(32), 'cc'.repeat(32)]);
 
-    // A coin spent by a different transaction: this one can never confirm.
+    // Some indexers omit the spending transaction status. Look it up before clearing the record.
     client.getOutspend.mockResolvedValue({ spent: true, txid: 'ee'.repeat(32) });
+    expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).unresolved)).toEqual(['bb'.repeat(32)]);
+    client.getOutspend.mockResolvedValue({ spent: true, txid: 'aa'.repeat(32) });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).resolved)).toEqual(['bb'.repeat(32)]);
     // A coin spent by this very transaction: it is in the mempool.
     client.getOutspend.mockResolvedValue({ spent: true, txid: 'bb'.repeat(32) });

@@ -53,27 +53,30 @@ describe('Polkaswap final execution guard', () => {
       resolve(__dirname, '../../src/extension/background/extension-base/src/background/handlers/Extension.ts'),
       'utf8'
     );
-    const start = source.indexOf('private async makeSwap(options: RequestSwap)');
+    const start = source.indexOf('private async makeSwap(');
     const end = source.indexOf('private createPolkamarktService()', start);
     const handler = source.slice(start, end);
     const disclaimer = handler.indexOf('!this.state.soraDisclaimerService.isAccepted()');
     const runtime = handler.indexOf('if (!runtimeReady)');
-    const rebuildQuote = handler.indexOf('await prepareSwapExecution(options, apiSora, this.state)');
+    const rebuildQuote = handler.indexOf('prepareSwapExecution(options, apiSora, this.state)');
     const balanceGuard = handler.indexOf('validatePolkaswapExecution({');
     const authoritativeGuard = handler.indexOf('validateAuthoritativePolkaswapExecution({');
     const accountBinding = handler.lastIndexOf('isCapturedSoraPairStillSelected(');
     const unlock = handler.indexOf('!this.state.keyringService.unlockPair(currentSelectedAddress)');
-    const execute = handler.indexOf('apiSora.swap.execute(');
+    const execute = handler.indexOf('apiSora.swap.submit(call,');
 
     expect(handler).toContain("isActionEnabled('polkaswap')");
     expect(handler).not.toContain('options.disclaimerAccepted');
-    expect(handler).toContain('networkFee: this.state.soraFees.value[Operation.Swap]');
+    const priced = handler.indexOf('await priceSwapCall(swapOptions)');
+    const feeCheck = handler.indexOf('new FPNumber(networkFee).gt(options.approvedMaxFee)');
     expect(disclaimer).toBeGreaterThan(-1);
     expect(runtime).toBeGreaterThan(disclaimer);
     expect(rebuildQuote).toBeGreaterThan(runtime);
-    expect(balanceGuard).toBeGreaterThan(rebuildQuote);
+    expect(priced).toBeGreaterThan(rebuildQuote);
+    expect(feeCheck).toBeGreaterThan(priced);
+    expect(balanceGuard).toBeGreaterThan(feeCheck);
     expect(authoritativeGuard).toBeGreaterThan(balanceGuard);
-    expect(handler).toContain('await apiSora.calcStaticNetworkFees()');
+    expect(handler).not.toContain('apiSora.calcStaticNetworkFees()');
     expect(handler).toContain('apiSora.assets.getAccountAsset(assetA.address)');
     expect(handler).toContain('request: { ...options, amountA: maximumSourceAmount }');
     expect(handler).toContain('sourceAmount: maximumSourceAmount');

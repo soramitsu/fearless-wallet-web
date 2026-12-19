@@ -4,6 +4,16 @@
   "description": "Every network host a release bundle may name. scripts/audit-bundle-hosts.mjs fails the Chrome release audit when the built extension names any other host, or contains whitelist?address or tonscanner (the 3.0.x phrase upload). Add a host only after reviewing why the bundle names it.",
   "groups": [
     {
+      "reason": "Native transfer reads for Acala, Karura, Heima and NeuroWeb send the selected public address. Users can open the Heima and Polkadex account explorers.",
+      "hosts": [
+        "api.polkawallet.io",
+        "litentry-api.statescan.io",
+        "neuroweb.ai",
+        "heima.statescan.io",
+        "explorer.polkadex.ee"
+      ]
+    },
+    {
       "reason": "Fearless Wallet, Soramitsu and SORA pages the app links to for help, about, terms, social and Polkaswap migration. The wallet opens them on request without sending wallet data.",
       "hosts": [
         "fearlesswallet.io",

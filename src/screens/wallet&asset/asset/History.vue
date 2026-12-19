@@ -4,8 +4,9 @@
       <div class="history-settings">
         <div class="history-label">{{ $t('assets.history') }}:</div>
 
+        <span v-if="nativeTransfersOnly" data-testid="nativeTransferHistory">{{ $t('assets.transfer') }}</span>
         <Dropdown
-          v-if="!isTonWallet"
+          v-else-if="!isTonWallet"
           :value="filterHistoryValue"
           :options="historyDropdownOption"
           data-testid="historyFilter"
@@ -45,9 +46,9 @@
             {{ $t('assets.viewSolanaHistoryOnExplorer') }}
           </a>
           <a
-            v-else-if="subscanAccountUrl && !showLoader"
+            v-else-if="accountExplorerUrl && !showLoader"
             class="history-explorer"
-            :href="subscanAccountUrl"
+            :href="accountExplorerUrl"
             target="_blank"
             rel="noopener noreferrer"
             data-testid="subscanExplorerHistory"
@@ -68,6 +69,7 @@ import type { FilterHistory, HistoryElement, SoraHistoryElement } from '@/interf
 import BaseApi from '@/util/BaseApi';
 import { getUtilityAsset } from '@/helpers/currencies';
 import { isSora } from '@/helpers';
+import { accountExplorer, nativeTransferSource } from '@/history/nativeTransfers';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { MENU_HEIGHT } from '@/consts/layout';
@@ -115,16 +117,25 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     isEmptyHistory() {
       return this.filteredHistory?.length === 0;
     },
+    nativeTransfersOnly() {
+      const network = this.networksStore.getNetwork(this.selectedNetwork);
+      return Boolean(network && nativeTransferSource(network));
+    },
     noHistoryProvider() {
       const network = this.networksStore.getNetwork(this.selectedNetwork);
       if (network?.ecosystem !== 'substrate' && network?.ecosystem !== 'ethereumBased') return false;
       const history = network.externalApi?.history;
+      if (this.nativeTransfersOnly) return !this.isMainNetwork || !this.history;
       if (!history) return !!network.externalApi;
       return (history.type === 'subquery' || history.type === 'giantsquid') && this.historyRequest > 0 && !this.history;
     },
-    subscanAccountUrl() {
+    accountExplorerUrl() {
+      const network = this.networksStore.getNetwork(this.selectedNetwork);
+      if (!network) return '';
+      const fallback = accountExplorer(network, this.address);
+      if (fallback) return fallback;
       if (!this.noHistoryProvider) return '';
-      const explorer = this.networksStore.getNetwork(this.selectedNetwork)?.externalApi?.explorers?.find(
+      const explorer = network.externalApi?.explorers?.find(
         (entry) => entry.type === 'subscan' && entry.types?.includes('account')
       );
       // A remote template may select an existing Subscan account page only.
@@ -175,7 +186,7 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       return this.accountsStore.selectedWallet.isTon;
     },
     filteredHistory() {
-      if (this.filterHistoryValue === 'all') return this.historyItems;
+      if (this.nativeTransfersOnly || this.filterHistoryValue === 'all') return this.historyItems;
 
           const field = this.filterHistoryValue as 'transfer' | 'reward';
 

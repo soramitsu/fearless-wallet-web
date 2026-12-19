@@ -80,6 +80,23 @@ describe('asset history lifecycle and filtering', () => {
     boundary.route.params.selectedNetwork = 'solana'; await flushPromises(); expect(wrapper.get('[data-testid="solanaExplorerHistory"]').attributes('href')).toBe('https://solscan.io/account/solana-address');
     boundary.accounts.selectedWallet.solanaAddress = ''; await flushPromises(); expect(wrapper.find('[data-testid="solanaExplorerHistory"]').exists()).toBe(false);
   });
+  it('shows only the transfer category for a native history source', async () => {
+    Object.assign(registry.polkadot, {
+      chainId: 'fc41b9bd8ef8fe53d58c7ea67c794c7ec9a73daf05e6d54b14ff6342c99ba64c',
+      addressPrefix: 10, ecosystem: 'substrate', externalApi: {},
+    });
+    boundary.networks.history.nodes = [{ id: 'sent', transfer: {} }];
+    const { wrapper, vm } = form();
+    vm.filterHistoryValueUpdate('reward');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="nativeTransferHistory"]').text()).toBe('assets.transfer');
+    expect(wrapper.find('[data-testid="historyFilter"]').exists()).toBe(false);
+    expect(vm.filteredHistory).toHaveLength(1);
+    expect(vm.noHistoryProvider).toBe(false);
+    boundary.networks.history = undefined;
+    await flushPromises();
+    expect(vm.noHistoryProvider).toBe(true);
+  });
   it('offers the configured Subscan account page without promising indexed history', async () => {
     const explorer = { type: 'subscan', types: ['account'], url: 'https://polkadot.subscan.io/{type}/{value}' };
     registry.polkadot.externalApi = { explorers: [explorer] };

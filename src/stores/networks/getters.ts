@@ -57,7 +57,7 @@ export const getters: Getters = {
     return accountsStore.selectedWallet.hasEthereum ? substrateAndEvmNetworks : substrateNetworks;
   },
 
-  // Universal wallets keep a Substrate primary account plus Bitcoin, Iroha and Solana accounts. Their
+  // Universal wallets keep a Substrate primary account plus Bitcoin, Iroha, Solana and TON accounts. Their
   // networks are selectable as well, including test networks that stay inactive until chosen.
   selectableNetworks(state): NetworkJson[] {
     const { selectedWallet } = useAccountsStore();
@@ -84,7 +84,10 @@ export const getters: Getters = {
     const selectedWallet = accountsStore.selectedWallet;
     const selectedNetwork = accountsStore.selectedNetwork.toLowerCase();
 
-    const walletNetworks = getters.selectableNetworks(state).filter(({ active }) => active);
+    // TON testnet is listed when chosen by name, never in the All or Popular groups.
+    const walletNetworks = getters.selectableNetworks(state).filter(({ active, chainId }) =>
+      active && !(chainId === 'ton:testnet' && (selectedNetwork === ALL_NETWORKS || selectedNetwork === POPULAR_NETWORKS))
+    );
 
     if (NETWORKS_GROUPS.includes(selectedNetwork)) {
       if (selectedNetwork === ALL_NETWORKS) return walletNetworks;

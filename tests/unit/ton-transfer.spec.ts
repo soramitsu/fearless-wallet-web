@@ -410,6 +410,26 @@ describe('TON asset review', () => {
   });
 });
 
+describe('TON network checks', () => {
+  it('rejects a test-only destination on mainnet before unlocking or signing', async () => {
+    const to = new Address(0, Buffer.alloc(32, 2)).toString({ testOnly: true });
+    const { broadcast, createTransfer, decodeMnemonicVerified, send } = setup(9, false, { to });
+    await expect(send('1')).rejects.toThrow('Invalid TON recipient');
+    expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(createTransfer).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+
+  it('rejects a universal sender address for a dedicated TON wallet before unlocking', async () => {
+    const { broadcast, decodeMnemonicVerified, owner, quote, request, state } = setup(9, false);
+    const { tonTransferPlan } = quote('1');
+    await expect(makeTonTransfer({ ...request, amount: '1', tonTransferPlan, tonSender: owner.toString() }, state as never))
+      .rejects.toThrow('ton_transfer_review_required');
+    expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(broadcast).not.toHaveBeenCalled();
+  });
+});
+
 describe('universal TON payments', () => {
   it.each(['ton mainnet', 'ton testnet'])('binds %s to the derived V4R2 sender and checks it again before signing', async (networkKey) => {
     const { deriveTonAccount } = await import('@/util/tonKeyring');
@@ -440,7 +460,11 @@ describe('universal TON payments', () => {
     const { tonTransferPlan } = quoteTonTransfer(request, state as never);
     expect(tonTransferPlan?.tonSender).toBe(Address.parse(ton.address).toRawString());
     expect(exportMnemonic).not.toHaveBeenCalled();
-    const send = () => makeTonTransfer({ ...request, tonTransferPlan }, state as never);
+    const send = (tonSender = ton.address) => makeTonTransfer({ ...request, tonTransferPlan, tonSender }, state as never);
+    // The form also names the universal TON address it showed. Another address, or none, needs a new review.
+    await expect(send(to)).rejects.toThrow('ton_transfer_review_required');
+    await expect(makeTonTransfer({ ...request, tonTransferPlan }, state as never)).rejects.toThrow('ton_transfer_review_required');
+    expect(exportMnemonic).not.toHaveBeenCalled();
     await send();
     expect(decodeMnemonicVerified).not.toHaveBeenCalled();
     expect(broadcast).toHaveBeenCalledOnce();

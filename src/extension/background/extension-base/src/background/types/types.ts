@@ -413,6 +413,8 @@ export interface TonTransferPlan {
 export interface RequestCheckTransfer extends BaseRequestSign {
   approvedEvmAsset?: import('@extension-base/api/evm/assetReview').EvmAssetReview;
   tonTransferPlan?: TonTransferPlan;
+  /** The TON address reviewed for a universal wallet whose primary address is on a different chain. */
+  tonSender?: string;
   approvedMaxFee?: string;
   sendMax?: boolean;
   networkKey: NetworkName;

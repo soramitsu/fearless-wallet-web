@@ -9,42 +9,42 @@
   },
   "warningFiles": {
     "chunks/background-vendor/assert-CYQ49uO2.js": 8,
-    "chunks/background-vendor/bcryptjs-R9iWXEb1.js": 9,
+    "chunks/background-vendor/bcryptjs-BiL0iBRf.js": 9,
     "chunks/background-vendor/core-js-pure-CPQEBsNf.js": 1,
-    "chunks/background-vendor/subwallet-keyring-BzfqDvBo.js": 1,
+    "chunks/background-vendor/subwallet-keyring-BvmdTgti.js": 1,
     "chunks/dist.js": 15,
     "chunks/mountApp.js": 1,
     "chunks/nfts.js": 1
   },
-  "warningSetSha256": "ea6e13c4787aeef4172fea2f77077e62976a89753dff61adab5714f04cc7e47a",
+  "warningSetSha256": "8e995972aa778cccc86d4529ffc25520045d25b4ecc025ba2c63facbfb544693",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
       "sha256": "6c5c9d718695c3be4a87116a63f8e7eac5a84b0f63063c023a3b539e5b836d52"
     },
     {
-      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
-      "sha256": "b1b7ae900c6beacb02b971d22bfa4bf041a21924f2755b22dce78fbefa298e0c"
+      "file": "chunks/background-vendor/bcryptjs-BiL0iBRf.js",
+      "sha256": "4dec7e2d9af5bc388380cbbf83d6c5a61186adde640b3e1e5c995d1e1715d301"
     },
     {
       "file": "chunks/background-vendor/core-js-pure-CPQEBsNf.js",
       "sha256": "9a03815812d43f280c6678a7c27a6f65dc90e598b389e04ffc0d520eb16934bf"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-BzfqDvBo.js",
-      "sha256": "bc2c55a09807f1b42fd7259ed7a45a6a40eddcabcdc7ea37d4d41e1f3deb6912"
+      "file": "chunks/background-vendor/subwallet-keyring-BvmdTgti.js",
+      "sha256": "22b19124077929f4c694b5026333c2ceeea30f2f92191d203d929ed8a84c6388"
     },
     {
       "file": "chunks/dist.js",
-      "sha256": "2e901bf5544da4d280982bd40cfd496d22a8c70b50aab7bdf468f3e00a034b36"
+      "sha256": "8e7e20c4c1bcc473287928a7b9c25b86d62e4fb69c233070844f5c7388498e6c"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "06975571c62b535b62bbe07025c89b1c84bdceb3d066711e7537cd178b45c773"
+      "sha256": "49abf93d7ac5f811c597ba9ac361a8d387c6ac51c96ffac7f3a90e81348fb52b"
     },
     {
       "file": "chunks/nfts.js",
-      "sha256": "3afc3bebd30044ce0e6228c5875cbb7121396945fc000454e9a9349df0be5d62"
+      "sha256": "688bcf865be6c522182015c3a315e6c5bd5060cff6501c67b7eb5f29e382c859"
     }
   ]
 }

@@ -6,6 +6,7 @@ import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import type { BasicTxResponse, RequestCheckTransfer, ResponseCheckTransfer, TonTransferPlan } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
+import { tonRecipient } from '@/helpers/tonAddress';
 import { deriveUniversalTonPair, TonKeyringError } from '@/util/tonKeyring';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
@@ -16,6 +17,8 @@ interface TransferParams {
   tonTransferPlan?: TonTransferPlan;
   networkKey: string;
   from: string;
+  /** The universal wallet's TON address shown in review. A dedicated TON wallet sends none. */
+  tonSender?: string;
   to: string;
   amount: string;
   assetId: string;
@@ -76,6 +79,8 @@ function prepareTonTransfer(request: TonRequest, state: State): TonTransferPlan 
   const units = jettonUnits(amount, asset.precision);
   if (units <= 0n || units >= 1n << 120n) throw new Error('Invalid TON transfer amount');
 
+  // The form applies the same recipient check before it asks for a quote.
+  if (!tonRecipient(to, networkKey)) throw new Error('Invalid TON recipient');
   const destination = Address.parse(to);
   if (Address.isFriendly(to) ? Address.parseFriendly(to).isTestOnly && networkKey.toLowerCase() === TON_MAINNET
     : destination.toRawString() !== to.toLowerCase()) throw new Error('Invalid TON recipient');
@@ -140,9 +145,12 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
   const { networkKey, from, to, wallet } = plan;
   const units = BigInt(plan.units);
   const tokenAmount = plan.kind === 'jetton' ? units : undefined;
-  const destinationAddress = Address.parse(to);
+  const destinationAddress = tonRecipient(to, networkKey);
+  if (!destinationAddress) throw new Error('Invalid TON recipient');
   const jettonWallet = wallet === null ? undefined : Address.parseRaw(wallet);
   const currentRequest = { ...plan, tonTransferPlan: plan };
+  // The form names the universal TON address the user reviewed. A dedicated TON wallet names none.
+  const { tonSender } = params;
   const provider = state.getTonApiMap[networkKey.toLowerCase()]?.api;
 
   if (!provider) throw new TonProviderError('ton_broadcast_unavailable', `no TON provider for ${networkKey}`);
@@ -154,6 +162,7 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
   assertCurrent();
   const { tonKeyring } = state.keyringService;
   const account = tonAccount(state, from);
+  if (account?.universal?.tonAddress !== tonSender) reviewRequired();
   const sender = Address.parse(plan.tonSender ?? from);
   if (!account || account.publicKey.length !== 32 || !account.walletContract.address.equals(sender)) {
     throw new Error('TON account address mismatch');
@@ -167,6 +176,7 @@ export async function makeTonTransfer(params: TransferParams, state: State): Pro
     assertCurrent();
     requireTonTransferPlan(currentRequest, state);
     const current = tonAccount(state, from);
+    if (current?.universal?.tonAddress !== tonSender) reviewRequired();
     if (state.keyringService.tonKeyring !== tonKeyring || !current || !current.walletContract.address.equals(sender) ||
       !walletContract.address.equals(sender) || current.publicKey.length !== publicKey.length ||
       !publicKey.every((b, i) => current.publicKey[i] === b)) throw new Error('TON account changed');

@@ -134,6 +134,34 @@
       "transactionHash": "d42e45eaa278bb22a4c0231058b29f17d167cc87a31661c7792aaa54db28b569",
       "commit": "7bfac6f2b99c4fb8465f0dcff99a16cb57bb0588",
       "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21771,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1NﾆﾅQｸﾔfﾋヱCfﾐﾉJMXRsSDCeipｷDoｼﾇｼYｼ1VZヰﾒﾂfTBUURU",
+      "recordedAt": "2026-12-13T07:23:30.360Z",
+      "source": "testuﾛ1P2ﾘPooﾑZdM6uﾉVvﾌVｷvz3Cｵｳc9jﾇmjｺﾋ1Pottks1VSA4K",
+      "transactionHash": "5ce2de36411f6e6a149972bd00fb23dce373fffd9b23a2de93997eb748eca7e1",
+      "commit": "a69b85d0fc7e23d7e4cc469bdc9c986c9382748a",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 22013,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1Po2i59GﾙヱpﾈtPdﾒZVw2yLﾊjﾌXｱﾂｦCkｷｾｿTﾂﾁﾐﾐeFLBSHH",
+      "recordedAt": "2026-12-15T06:00:52.881Z",
+      "source": "testuﾛ1Nvﾄｳﾋﾗﾘkjo469ﾍ5jtqzwｺﾇ3GﾊJｸｶnVfAｸﾙtm7BN3T9GQJ",
+      "transactionHash": "380bd8d3e6002d69e4e09bf9bd024b567e7b3b61240b60bfc577485946374095",
+      "commit": "aaf2725b9abf713b087bc17b690ad780da19b235",
+      "operator": "Codex (disposable Taira faucet accounts, extension smoke, Torii MCP and REST confirmation)"
     }
   ]
 }

@@ -1059,6 +1059,10 @@ export default defineComponent({
               isUtility: !!this.currencyBalance.isUtility,
             },
           } : {}),
+          // A universal wallet sends from its TON account. The background checks the address shown here.
+          ...(this.isTonTransfer && !this.accountsStore.selectedWallet.isTon ? {
+            tonSender: this.accountsStore.selectedWallet.tonAddress,
+          } : {}),
           // The send pays the fee rate and priority fee the user reviewed.
           bitcoinFeeRateSatPerVbyte: this.bitcoinQuote?.feeRateSatPerVbyte,
           bitcoinIncludeWrapped: this.bitcoinQuote?.includesWrapped,

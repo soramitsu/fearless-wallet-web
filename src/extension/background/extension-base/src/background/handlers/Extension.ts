@@ -2215,7 +2215,7 @@ export default class Extension extends FWExtensionBase {
         );
       }
     } else if (isTonNetwork(networkKey)) {
-      transferProm = makeTonTransfer(params, this.state);
+      transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender }, this.state);
     } else transferProm = makeTransfer({ ...params, approvedMaxFee: request.approvedMaxFee });
 
     await transferProm;

@@ -30,15 +30,15 @@ describe('remote chain lists and the bundled cross-chain routes', () => {
     }
   );
 
-  it('keeps the remote config trust root owned by the security team alone', () => {
+  it('restricts production chains and app configuration to Security or DevOps review', () => {
     const owners = repository('.github/CODEOWNERS')
       .split('\n')
       .map((line) => line.trim().split(/\s+/))
       .filter(([pattern]) => pattern?.startsWith('/remote-config/'));
 
     expect(owners).toEqual([
-      ['/remote-config/production/chains/', '@soramitsu/security'],
-      ['/remote-config/production/appConfigs/', '@soramitsu/security'],
+      ['/remote-config/production/chains/', '@soramitsu/security', '@soramitsu/devops-team'],
+      ['/remote-config/production/appConfigs/', '@soramitsu/security', '@soramitsu/devops-team'],
     ]);
   });
 });

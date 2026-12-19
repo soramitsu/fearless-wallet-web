@@ -1,3 +1,4 @@
+import { parseStrictJson } from './strict-json.js';
 import { timingSafeEqual } from 'node:crypto';
 import { base64UrlDecode, base64UrlDecodeToUtf8 } from './base64url.js';
 import { serviceError } from './errors.js';
@@ -423,7 +424,7 @@ export function validateCredentialResponse(value, ceremonyType, { allowNullUserH
 export function validateClientDataJSON(clientDataJSON, expectedType, expectedChallenge, allowedOrigins) {
   let parsed;
   try {
-    parsed = JSON.parse(base64UrlDecodeToUtf8(clientDataJSON, 'clientDataJSON'));
+    parsed = parseStrictJson(base64UrlDecodeToUtf8(clientDataJSON, 'clientDataJSON'));
   } catch (error) {
     throw serviceError(400, 'invalid_client_data_json', 'clientDataJSON must be canonical base64url JSON');
   }

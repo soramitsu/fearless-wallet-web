@@ -1,3 +1,4 @@
+import { parseStrictJson } from './strict-json.js';
 import { createServer as createHttpServer } from 'node:http';
 import { isUtf8 } from 'node:buffer';
 import { BlockList, isIP, SocketAddress } from 'node:net';
@@ -80,7 +81,7 @@ async function readJsonBody(request) {
     if (!isUtf8(rawBody)) {
       throw serviceError(400, 'invalid_json', 'Request body must be UTF-8 JSON');
     }
-    return { body: JSON.parse(rawBody.toString('utf8')), rawBody };
+    return { body: parseStrictJson(rawBody.toString('utf8')), rawBody };
   } catch (error) {
     throw serviceError(400, 'invalid_json', 'Request body must be valid JSON');
   }

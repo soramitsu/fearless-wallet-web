@@ -1,4 +1,4 @@
-import { computed, defineComponent, h, type PropType } from 'vue';
+import { computed, defineComponent, h, reactive, type PropType } from 'vue';
 import { flushPromises, mount } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { APIItemState } from '@extension-base/api/types/networks';
@@ -34,6 +34,7 @@ const translate = (key: string, params: Record<string, unknown> = {}): string =>
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  getHashiTransfers: vi.fn(),
   back: vi.fn(),
   accountsStore: {
     accounts: [] as unknown[],
@@ -62,6 +63,7 @@ vi.mock('@/router/routes', () => ({
     Wallet: 'Wallet',
   },
 }));
+vi.mock('@/extension/messaging', () => ({ getHashiTransfers: mocks.getHashiTransfers }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => mocks.accountsStore }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => mocks.extensionStore }));
 vi.mock('@/stores/networks', () => ({ useNetworksStore: () => mocks.networksStore }));
@@ -191,6 +193,8 @@ describe('cross-chain entry without dead ends', () => {
     setActivePinia(createPinia());
     mocks.push.mockReset();
     mocks.back.mockReset();
+    mocks.getHashiTransfers.mockReset().mockResolvedValue({ records: [] });
+    mocks.accountsStore.selectedWallet = reactive({ address: 'first', name: 'Wallet' });
     mocks.accountsStore.balances = [dotGroup()];
     mocks.accountsStore.accounts = [];
     mocks.networksStore.allNetworks = [polkadot, assetHub];
@@ -204,6 +208,32 @@ describe('cross-chain entry without dead ends', () => {
 
       await wrapper.get('[data-testid="crossChainOpenHashi"]').trigger('click');
       expect(mocks.push).toHaveBeenCalledWith({ name: 'HashiBridge', query: {} });
+    });
+
+    it('offers the wallet its saved history while transfers are paused without requesting chain data', async () => {
+      mocks.getHashiTransfers.mockResolvedValueOnce({ records: [{ id: 'saved' }] });
+      const wrapper = mountRoot();
+      await flushPromises();
+      expect(mocks.getHashiTransfers.mock.calls).toEqual([[false]]);
+      expect(wrapper.find('[data-testid="crossChainOpenHashi"]').exists()).toBe(false);
+      await wrapper.get('[data-testid="crossChainHashiHistory"]').trigger('click');
+      expect(mocks.push).toHaveBeenCalledWith({ name: 'HashiBridge', query: {} });
+      mocks.accountsStore.selectedWallet.address = 'second';
+      await flushPromises();
+      expect(wrapper.find('[data-testid="crossChainHashiHistory"]').exists()).toBe(false);
+      wrapper.unmount();
+    });
+
+    it('ignores a history lookup completed after switching wallets', async () => {
+      let resolve!: (data: unknown) => void;
+      mocks.getHashiTransfers.mockReturnValueOnce(new Promise(done => { resolve = done; }));
+      const wrapper = mountRoot();
+      mocks.accountsStore.selectedWallet.address = 'second';
+      resolve({ records: [{ id: 'stale' }] });
+      await flushPromises();
+      expect(mocks.getHashiTransfers.mock.calls).toEqual([[false], [false]]);
+      expect(wrapper.find('[data-testid="crossChainHashiHistory"]').exists()).toBe(false);
+      wrapper.unmount();
     });
 
     it('hides the HASHI entry under the release policy', () => {

@@ -15,6 +15,8 @@
           @focus="setFocusValue(true)"
           @blur="setFocusValue(false)"
           @keypress="IsNumber"
+          @paste="checkAmountInsertion"
+          @drop="checkAmountInsertion"
         />
 
         <div v-if="priceUnavailable" class="price" data-testid="fiatAmount">{{ $t('portfolioPage.priceUnavailable') }}</div>
@@ -70,7 +72,7 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-import { formatAmountInput, readAmountInput } from '@/helpers/amountInput';
+import { formatAmountInput, isAmountInsertionText, readAmountInput } from '@/helpers/amountInput';
 import { useAccountsStore } from '@/stores/accounts';
 
 export default defineComponent({ name: 'SelectInput' ,
@@ -188,6 +190,11 @@ export default defineComponent({ name: 'SelectInput' ,
     },
   },
   methods: {
+    checkAmountInsertion(event: ClipboardEvent | DragEvent) {
+      const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
+
+      if (!isAmountInsertionText(data?.getData('text/plain') ?? '')) event.preventDefault();
+    },
     IsNumber(event: KeyboardEvent) {
       if (!/\d/.test(event.key) && event.key !== '.') return event.preventDefault();
     },

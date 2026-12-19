@@ -1,3 +1,5 @@
+import { u8aToHex } from '@polkadot/util';
+import { decodeAddress } from '@polkadot/util-crypto';
 import { Transaction, Wallet, getAddress } from 'ethers';
 import type {
   HashiAssetOption,
@@ -14,6 +16,7 @@ import type {
   ResponseHashiContinueQuote,
   ResponseHashiQuote,
   ResponseHashiTransfer,
+  RequestHashiTransfers,
   ResponseHashiTransfers,
 } from '@/hashi/types';
 import {
@@ -48,7 +51,6 @@ import {
   isOpenTransfer,
   isUnresolvedSend,
   parseApprovedTransfer,
-  parseIncomingRequest,
   parseRegisteredAssets,
   parseRequestStatus,
   parseTransferRecords,
@@ -56,6 +58,7 @@ import {
   readSoraExtrinsicOutcome,
   unsupportedAssetReason,
 } from '@/hashi/protocol';
+import { withTimeout } from '@/util/endpointFailover';
 import { sendAndTrackExtrinsic, type TrackableExtrinsic, type TrackableResult } from '@/cross-chain/trackedSend';
 
 /* eslint-disable @typescript-eslint/no-explicit-any */
@@ -130,6 +133,9 @@ const TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 const COMPLETE_RETENTION_MS = 90 * 24 * 60 * 60 * 1000;
 const RECORDS_PER_WALLET = 50;
 const RECEIPT_POLL_MS = 4_000;
+const DEPOSIT_RECEIPT_TIMEOUT_MS = 10_000;
+const REFRESH_TIMEOUT_MS = 35_000;
+const SORA_SCAN_MS = 20_000;
 
 const lower = (value: string): string => value.toLowerCase();
 const hex = (value: unknown): string => {
@@ -163,6 +169,7 @@ export class HashiBridgeService {
   private registry: { at: number; assets: HashiAssetView[] } | null = null;
   private readonly tokens = new Map<string, { at: number; address: string }>();
   private queue: Promise<unknown> = Promise.resolve();
+  private readonly submitting = new Set<string>();
 
   constructor(private readonly env: HashiEnvironment) {}
 
@@ -183,15 +190,48 @@ export class HashiBridgeService {
     return parseTransferRecords(await this.env.load());
   }
 
-  private async put(record: HashiTransferRecord): Promise<HashiTransferRecord> {
-    const records = await this.loadRecords();
+  private async put(record: HashiTransferRecord, snapshot?: HashiTransferRecords): Promise<HashiTransferRecord> {
+    const records = snapshot ? { ...snapshot } : await this.loadRecords();
     const stored = { ...record, updatedAt: this.env.now() };
 
-    records[stored.id] = stored;
+    records[stored.id] = { ...stored, approveTxHashes: stored.approveTxHashes?.slice() };
     this.prune(records);
     await this.env.save({ ...records });
 
     return stored;
+  }
+
+  /** Called under exclusive(). Only a failed final guard proves that submission never started. */
+  private async broadcastReserved<T>(
+    pending: HashiTransferRecord,
+    assertCurrent: () => void,
+    submit: (stored: HashiTransferRecord) => Promise<T>
+  ): Promise<T> {
+    const previous = await this.loadRecords();
+    let stored: HashiTransferRecord;
+    try {
+      stored = await this.put(pending, previous);
+      const saved = (await this.loadRecords())[stored.id];
+      // A resumable transfer needs the same amounts, nonces, fee and complete
+      // approval history as the transaction that is about to be submitted.
+      if (!saved || !sameReservation(stored, saved)) {
+        return fail('hashi_storage_unavailable');
+      }
+    } catch {
+      return fail('hashi_storage_unavailable');
+    }
+
+    try {
+      assertCurrent();
+      this.assertAvailable();
+    } catch (error) {
+      // Restore the prior claim/deposit (or remove a new reservation) without losing other transfers.
+      await this.env.save(previous);
+      throw error;
+    }
+
+    // No await between the final guard and submission. Never roll back an uncertain network outcome.
+    return submit(stored);
   }
 
   /** Keeps every open transfer and the most recent finished ones, per wallet. */
@@ -569,7 +609,7 @@ export class HashiBridgeService {
     };
   }
 
-  private async depositPlan(provider: HashiEthereumProvider, wallet: HashiWallet, token: string, ethereumAmount: bigint) {
+  private async approvalAmounts(provider: HashiEthereumProvider, wallet: HashiWallet, token: string, ethereumAmount: bigint) {
     const allowance = isNativeEth(token)
       ? 0n
       : BigInt(
@@ -578,7 +618,13 @@ export class HashiBridgeService {
             await this.readOne(provider, token, erc20Interface.encodeFunctionData('allowance', [wallet.ethereumAddress, HASHI_BRIDGE_CONTRACT]))
           )[0]
         );
-    const approvals = approvalsNeeded(token, allowance, ethereumAmount).map((amount) => buildApproveCall(token, amount));
+
+    return approvalsNeeded(token, allowance, ethereumAmount);
+  }
+
+  private async depositPlan(provider: HashiEthereumProvider, wallet: HashiWallet, token: string, ethereumAmount: bigint) {
+    const amounts = await this.approvalAmounts(provider, wallet, token, ethereumAmount);
+    const approvals = amounts.map((amount) => buildApproveCall(token, amount));
     const deposit = buildDepositCall(token, wallet.soraAccountId, ethereumAmount);
     const { maxFeePerGas, maxPriorityFeePerGas } = await this.maxFeePerGas(provider);
     const approvalLimits = await Promise.all(
@@ -633,10 +679,19 @@ export class HashiBridgeService {
    * Sending
    * -------------------------------------------------------------------------------------------------------------- */
 
-  send(wallet: HashiWallet, request: RequestHashiTransfer): Promise<ResponseHashiTransfer> {
+  async send(wallet: HashiWallet, request: RequestHashiTransfer): Promise<ResponseHashiTransfer> {
+    if (request.soraAddress !== wallet.soraAddress || !request.ethereumAddress ||
+        lower(request.ethereumAddress) !== lower(wallet.ethereumAddress)) {
+      return { ok: false, errors: ['hashi_wallet_changed'] };
+    }
+    // Reject concurrent reviews before they reach the queue. The first transfer may
+    // already have advanced past its pending state when a queued duplicate runs.
+    const key = wallet.soraAccountId;
+    if (this.submitting.has(key)) return { ok: false, errors: ['hashi_previous_transfer_unresolved'] };
     const assertCurrent = this.env.captureSigningGuard(wallet);
+    this.submitting.add(key);
 
-    return this.exclusive(async () => {
+    return this.exclusive<ResponseHashiTransfer>(async () => {
       try {
         this.assertAvailable();
         assertCurrent();
@@ -653,7 +708,7 @@ export class HashiBridgeService {
       } catch (error) {
         return this.failure(error);
       }
-    });
+    }).finally(() => this.submitting.delete(key));
   }
 
   private failure(error: unknown, record?: HashiTransferRecord): ResponseHashiTransfer {
@@ -663,7 +718,7 @@ export class HashiBridgeService {
       return { ok: false, errors: ['hashi_account_not_signable'], accountAccess: message, ...(record ? { record } : {}) };
     }
 
-    return { ok: false, errors: [errorCode(error, 'hashi_broadcast_refused')], ...(record ? { record } : {}) };
+    return { ok: false, errors: [errorCode(error, 'hashi_broadcast_dropped')], ...(record ? { record } : {}) };
   }
 
   private async sendOutgoing(wallet: HashiWallet, request: RequestHashiTransfer, assertCurrent: () => void): Promise<ResponseHashiTransfer> {
@@ -708,18 +763,17 @@ export class HashiBridgeService {
       soraExpiresByBlock: expiresBy,
     };
 
-    // Written before the extrinsic leaves the wallet: a restart in between still finds it on chain.
-    record = await this.put(record);
-
-    assertCurrent();
-    this.assertAvailable();
     let included: TrackableResult | undefined;
-    const outcome = await sendAndTrackExtrinsic(extrinsic as TrackableExtrinsic, {
-      timeoutMs: HASHI_SORA_INCLUSION_TIMEOUT_MS,
-      finalizedOnly: true,
-      onIncluded: (result) => {
-        included = result;
-      },
+    const outcome = await this.broadcastReserved(record, assertCurrent, (stored) => {
+      record = stored;
+
+      return sendAndTrackExtrinsic(extrinsic as TrackableExtrinsic, {
+        timeoutMs: HASHI_SORA_INCLUSION_TIMEOUT_MS,
+        finalizedOnly: true,
+        onIncluded: (result) => {
+          included = result;
+        },
+      });
     });
 
     if (outcome.kind === 'failed' && !outcome.included) {
@@ -757,6 +811,11 @@ export class HashiBridgeService {
     const token = await this.tokenAddress(provider, asset);
     const ethereumAmount = BigInt(quote.ethereumAmount!);
     const plan = await this.depositPlan(provider, wallet, token, ethereumAmount);
+    let remainingFee = BigInt(request.approvedEthereumFee);
+
+    // The allowance and gas price may have changed since the quote above.
+    if (plan.fee > remainingFee) fail('hashi_fee_changed');
+
     const now = this.env.now();
     let record: HashiTransferRecord = {
       id: this.env.newId(),
@@ -771,7 +830,7 @@ export class HashiBridgeService {
       soraAddress: wallet.soraAddress,
       ethereumAddress: wallet.ethereumAddress,
       tokenAddress: token,
-      approvedEthereumFee: request.approvedEthereumFee,
+      approvedEthereumFee: String(remainingFee),
       createdAt: now,
       updatedAt: now,
     };
@@ -780,12 +839,17 @@ export class HashiBridgeService {
       const hashes: string[] = [];
 
       for (const [index, call] of plan.approvals.entries()) {
-        const sent = await this.signAndSend(provider, wallet, call, plan.approvalLimits[index], plan, assertCurrent, async (hash, ethNonce) => {
+        // All approvals use the exact limits and price checked above, including any reset to zero.
+        const limit = plan.approvalLimits[index];
+        remainingFee -= limit * plan.maxFeePerGas;
+        const result = await this.signAndSend(provider, wallet, call, limit, plan, assertCurrent, (hash, ethNonce) => {
           hashes.push(hash);
-          record = await this.put({ ...record, status: 'approve-pending', approveTxHashes: [...hashes], ethNonce });
-        });
 
-        if (!sent) {
+          return { ...record, status: 'approve-pending', approveTxHashes: [...hashes], ethNonce };
+        });
+        record = result.record;
+
+        if (!result.sent) {
           // The node refused it: its nonce stays free, so it can never be mined, and no deposit follows.
           record = await this.put({ ...record, status: 'failed', error: 'hashi_broadcast_refused' });
 
@@ -806,10 +870,10 @@ export class HashiBridgeService {
       record = await this.put({ ...record, status: 'ready-to-deposit' });
     }
 
-    return this.deposit(provider, wallet, record, BigInt(request.approvedEthereumFee), assertCurrent);
+    return this.deposit(provider, wallet, record, remainingFee, assertCurrent);
   }
 
-  /** Signs a transaction with the wallet's Ethereum key and sends it, recording it first through `beforeBroadcast`. */
+  /** Signs a transaction with the wallet's Ethereum key and sends it, recording it before broadcast. */
   private async signAndSend(
     provider: HashiEthereumProvider,
     wallet: HashiWallet,
@@ -817,8 +881,8 @@ export class HashiBridgeService {
     gasLimit: bigint,
     fee: { maxFeePerGas: bigint; maxPriorityFeePerGas: bigint | null },
     assertCurrent: () => void,
-    beforeBroadcast: (hash: string, nonce: number) => Promise<void>
-  ): Promise<boolean> {
+    pending: (hash: string, nonce: number) => HashiTransferRecord
+  ): Promise<{ sent: boolean; record: HashiTransferRecord }> {
     let nonce: number;
 
     try {
@@ -847,17 +911,15 @@ export class HashiBridgeService {
 
     const hash = lower(transaction.hash!);
 
-    await beforeBroadcast(hash, nonce);
-    assertCurrent();
-    this.assertAvailable();
+    return this.broadcastReserved(pending(hash, nonce), assertCurrent, async (record) => {
+      try {
+        await this.env.broadcastEthereum(transaction.serialized, hash);
+      } catch {
+        return { sent: false, record };
+      }
 
-    try {
-      await this.env.broadcastEthereum(transaction.serialized, hash);
-    } catch {
-      return false;
-    }
-
-    return true;
+      return { sent: true, record };
+    });
   }
 
   private async receipt(provider: HashiEthereumProvider, hash: string): Promise<'success' | 'reverted' | null> {
@@ -870,8 +932,12 @@ export class HashiBridgeService {
       (receipt.status !== '0x0' && receipt.status !== '0x1')) return null;
     const finalized = await provider.send('eth_getBlockByNumber', ['finalized', false]) as { number?: string } | null;
     if (!finalized?.number || BigInt(finalized.number) < BigInt(receipt.blockNumber)) return null;
-    const block = await provider.send('eth_getBlockByNumber', [receipt.blockNumber, false]) as { hash?: string } | null;
-    if (block?.hash?.toLowerCase() !== receipt.blockHash.toLowerCase()) return null;
+    const block = await provider.send('eth_getBlockByNumber', [receipt.blockNumber, false]) as {
+      hash?: string; number?: string; transactions?: unknown[];
+    } | null;
+    if (block?.hash?.toLowerCase() !== receipt.blockHash.toLowerCase() || block.number !== receipt.blockNumber ||
+      !Array.isArray(block.transactions) ||
+      !block.transactions.some(tx => typeof tx === 'string' && lower(tx) === lower(hash))) return null;
 
     return receipt.status === '0x1' ? 'success' : 'reverted';
   }
@@ -881,7 +947,8 @@ export class HashiBridgeService {
 
     for (;;) {
       try {
-        const result = await this.receipt(provider, hash);
+        const result = await withTimeout(this.receipt(provider, hash), Math.max(1, deadline - this.env.now()),
+          () => new HashiError('hashi_ethereum_unavailable'));
         if (result) return result;
       } catch {
         // A failed read is not an outcome; try again until the deadline.
@@ -913,12 +980,18 @@ export class HashiBridgeService {
 
     if (balance < gasLimit * fee.maxFeePerGas + call.value) return { ok: false, errors: ['hashi_insufficient_eth_fee'], record };
 
-    let current = record;
-    const sent = await this.signAndSend(provider, wallet, call, gasLimit, fee, assertCurrent, async (hash, ethNonce) => {
-      current = await this.put({ ...current, status: 'deposit-pending', ethTxHash: hash, requestHash: hash, ethNonce, error: undefined });
-    });
+    const result = await this.signAndSend(provider, wallet, call, gasLimit, fee, assertCurrent, (hash, ethNonce) => ({
+      ...record,
+      status: 'deposit-pending',
+      ethTxHash: hash,
+      requestHash: hash,
+      ethNonce,
+      approvedEthereumFee: String(approvedFee),
+      error: undefined,
+    }));
+    let current = result.record;
 
-    if (!sent) {
+    if (!result.sent) {
       current = await this.put({ ...current, status: 'ready-to-deposit', ethTxHash: undefined, requestHash: undefined, error: 'hashi_broadcast_refused' });
 
       return { ok: false, errors: ['hashi_broadcast_refused'], record: current };
@@ -941,7 +1014,67 @@ export class HashiBridgeService {
     return record;
   }
 
-  /** What the next Ethereum transaction of a transfer costs at most: the claim, or the deposit. */
+  /** After a restart the only mined approval may have reset the allowance to zero.
+   * Re-read it before both review and submission. Never convert a deposit confirmation into an approval.
+   */
+  private async resumedApproval(provider: HashiEthereumProvider, wallet: HashiWallet, record: HashiTransferRecord) {
+    const token = record.tokenAddress;
+    if (!token) return fail('hashi_asset_not_supported');
+    const amount = BigInt(record.ethereumAmount);
+    const amounts = await this.approvalAmounts(provider, wallet, token, amount);
+    if (!amounts.length) return undefined;
+
+    // Resume just the missing second step. Do not loop through another reset or repeat a completed pair.
+    if (amounts.length !== 1 || record.approveTxHashes?.length !== 1) return fail('hashi_deposit_would_fail');
+
+    const sora = await this.soraConnection();
+    await this.assertContracts(sora);
+    const asset = await this.findAsset(sora, record.assetId);
+    const registered = await this.tokenAddress(provider, asset);
+
+    if (lower(registered) !== lower(token) || asset.ethereumPrecision !== record.ethereumPrecision ||
+      asset.symbol !== record.symbol) return fail('hashi_contract_mismatch');
+    if (await this.tokenBalance(provider, token, wallet.ethereumAddress) < amount) return fail('hashi_insufficient_balance');
+
+    return buildApproveCall(token, amount);
+  }
+
+  private async resumeIncoming(
+    provider: HashiEthereumProvider, wallet: HashiWallet, record: HashiTransferRecord,
+    request: RequestHashiContinue, assertCurrent: () => void
+  ): Promise<ResponseHashiTransfer> {
+    const approval = await this.resumedApproval(provider, wallet, record);
+    const cap = BigInt(request.approvedEthereumFee);
+
+    if (request.approvalAmount !== (approval ? record.ethereumAmount : undefined)) fail('hashi_approval_changed');
+    if (!approval) return this.deposit(provider, wallet, record, cap, assertCurrent);
+
+    const estimate = await this.estimate(provider, wallet.ethereumAddress, approval);
+    if (estimate === null) return fail('hashi_deposit_would_fail');
+    const limit = gasLimitFor(estimate, approval.fallbackGasLimit);
+    const fee = await this.maxFeePerGas(provider);
+    const cost = limit * fee.maxFeePerGas;
+    if (cost > cap) fail('hashi_fee_changed');
+    if (await this.ethBalance(provider, wallet.ethereumAddress) < cost) fail('hashi_insufficient_eth_fee');
+
+    const result = await this.signAndSend(provider, wallet, approval, limit, fee, assertCurrent, (hash, ethNonce) => ({
+      ...record,
+      status: 'approve-pending',
+      approveTxHashes: [...record.approveTxHashes!, hash],
+      ethNonce,
+      approvedEthereumFee: String(cap),
+      error: undefined,
+    }));
+    if (!result.sent) {
+      const restored = await this.put({ ...record, error: 'hashi_broadcast_refused' });
+      return { ok: false, errors: ['hashi_broadcast_refused'], record: restored };
+    }
+
+    // The deposit always needs its own review once the approval is final.
+    return { ok: true, errors: [], record: result.record };
+  }
+
+  /** What the next Ethereum transaction of a transfer costs at most. */
   async continueQuote(wallet: HashiWallet, id: string): Promise<ResponseHashiContinueQuote> {
     try {
       this.assertAvailable();
@@ -950,6 +1083,7 @@ export class HashiBridgeService {
       const { maxFeePerGas } = await this.maxFeePerGas(provider);
       const ethBalance = await this.ethBalance(provider, wallet.ethereumAddress);
       let gasLimit: bigint;
+      let approvalAmount: string | undefined;
 
       if (record.status === 'ready-to-claim') {
         const sora = await this.soraConnection();
@@ -958,9 +1092,13 @@ export class HashiBridgeService {
 
         gasLimit = gasLimitFor(await this.estimate(provider, wallet.ethereumAddress, call), call.fallbackGasLimit);
       } else if (record.status === 'ready-to-deposit') {
-        const call = buildDepositCall(record.tokenAddress!, wallet.soraAccountId, BigInt(record.ethereumAmount));
+        const approval = await this.resumedApproval(provider, wallet, record);
+        const call = approval ?? buildDepositCall(record.tokenAddress!, wallet.soraAccountId, BigInt(record.ethereumAmount));
+        const estimate = await this.estimate(provider, wallet.ethereumAddress, call);
 
-        gasLimit = gasLimitFor(await this.estimate(provider, wallet.ethereumAddress, call), call.fallbackGasLimit);
+        if (estimate === null) return fail('hashi_deposit_would_fail');
+        if (approval) approvalAmount = record.ethereumAmount;
+        gasLimit = gasLimitFor(estimate, call.fallbackGasLimit);
       } else {
         return fail('hashi_transfer_not_actionable');
       }
@@ -968,7 +1106,7 @@ export class HashiBridgeService {
       const ethereumFee = gasLimit * maxFeePerGas;
       const errors: HashiErrorCode[] = ethBalance < ethereumFee ? ['hashi_insufficient_eth_fee'] : [];
 
-      return { ok: !errors.length, errors, ethereumFee: String(ethereumFee), ethBalance: String(ethBalance) };
+      return { ok: !errors.length, errors, approvalAmount, ethereumFee: String(ethereumFee), ethBalance: String(ethBalance) };
     } catch (error) {
       return { ok: false, errors: [errorCode(error, 'hashi_ethereum_unavailable')] };
     }
@@ -989,8 +1127,9 @@ export class HashiBridgeService {
         const provider = await this.ethereumProvider();
 
         if (record.status === 'ready-to-deposit') {
-          return await this.deposit(provider, wallet, record, BigInt(request.approvedEthereumFee), assertCurrent);
+          return await this.resumeIncoming(provider, wallet, record, request, assertCurrent);
         }
+        if (request.approvalAmount !== undefined) fail('hashi_approval_changed');
         if (record.status !== 'ready-to-claim') fail('hashi_transfer_not_actionable');
 
         return await this.claim(provider, wallet, record, BigInt(request.approvedEthereumFee), assertCurrent);
@@ -1057,12 +1196,17 @@ export class HashiBridgeService {
       return { ok: false, errors: ['hashi_insufficient_eth_fee'], record };
     }
 
-    let current = record;
-    const sent = await this.signAndSend(provider, wallet, call, gasLimit, fee, assertCurrent, async (hash, ethNonce) => {
-      current = await this.put({ ...current, status: 'claim-pending', ethTxHash: hash, ethNonce, approvedEthereumFee: String(approvedFee), error: undefined });
-    });
+    const result = await this.signAndSend(provider, wallet, call, gasLimit, fee, assertCurrent, (hash, ethNonce) => ({
+      ...record,
+      status: 'claim-pending',
+      ethTxHash: hash,
+      ethNonce,
+      approvedEthereumFee: String(approvedFee),
+      error: undefined,
+    }));
+    let current = result.record;
 
-    if (!sent) {
+    if (!result.sent) {
       current = await this.put({ ...current, status: 'ready-to-claim', ethTxHash: undefined, error: 'hashi_broadcast_refused' });
 
       return { ok: false, errors: ['hashi_broadcast_refused'], record: current };
@@ -1076,26 +1220,45 @@ export class HashiBridgeService {
    * -------------------------------------------------------------------------------------------------------------- */
 
   /** The wallet's transfers, newest first, after asking the chains about the open ones. */
-  list(wallet: HashiWallet, refresh = true): Promise<ResponseHashiTransfers> {
+  list(wallet: HashiWallet, refresh: RequestHashiTransfers['refresh'] = true): Promise<ResponseHashiTransfers> {
     return this.exclusive(async () => {
       if (this.env.isResetting()) return { records: [] };
       const records = await this.loadRecords();
       const own = Object.values(records).filter((record) => sameWallet(record, wallet));
 
-      if (refresh && this.env.isEnabled() && this.env.isMainnet()) {
-        for (const record of own.filter(isOpenTransfer)) {
-          try {
-            const next = await this.refresh(record);
-            if (next !== record) await this.put(next);
-          } catch (error) {
-            console.warn('HASHI transfer could not be refreshed', record.id, error);
+      let refreshIncomplete = false;
+      // A paused bridge stays offline until the owner requests a status check.
+      // This path only reads chain data. Signing and delivery still require assertAvailable.
+      if (refresh && this.env.isMainnet() && (refresh === 'manual' || this.env.isEnabled())) {
+        // Only reads race the deadline. A slow node cannot hold the signing queue
+        // indefinitely, and a late answer cannot overwrite a later receipt.
+        const open = own.filter(isOpenTransfer)
+          .sort((a, b) => Number(isUnresolvedSend(b)) - Number(isUnresolvedSend(a)));
+        const deadline = this.env.now() + REFRESH_TIMEOUT_MS;
+        const updates: HashiTransferRecord[] = [];
+        const worker = async () => {
+          while (open.length) {
+            const remaining = deadline - this.env.now();
+            if (remaining <= 0) {
+              refreshIncomplete = true;
+              return;
+            }
+            const record = open.shift()!;
+            try {
+              const next = await withTimeout(this.refresh(record), remaining, () => new Error('HASHI refresh timed out'));
+              if (next !== record) updates.push(next);
+            } catch {
+              refreshIncomplete = true;
+            }
           }
-        }
+        };
+        await Promise.all(Array.from({ length: Math.min(4, open.length) }, worker));
+        for (const next of updates) await this.put(next);
       }
 
       const current = Object.values(await this.loadRecords()).filter((record) => sameWallet(record, wallet));
 
-      return { records: current.sort((a, b) => b.createdAt - a.createdAt) };
+      return { records: current.sort((a, b) => b.createdAt - a.createdAt), ...(refreshIncomplete ? { refreshIncomplete } : {}) };
     });
   }
 
@@ -1123,10 +1286,7 @@ export class HashiBridgeService {
       case 'deposit-pending':
         // Some historical records lost their hash. Keep the reservation until it can be independently reconciled.
         if (!record.ethTxHash) return record;
-        return this.refreshEthereum(record, {
-          success: { status: 'awaiting-sora' },
-          reverted: { status: 'failed', error: 'hashi_deposit_reverted' },
-        });
+        return this.refreshDeposit(record);
       case 'awaiting-sora':
         return this.refreshIncoming(record);
       default:
@@ -1135,8 +1295,8 @@ export class HashiBridgeService {
   }
 
   private async refreshApprovals(record: HashiTransferRecord): Promise<HashiTransferRecord> {
-    const sora = await this.soraConnection();
-    const status = parseRequestStatus((await sora.api.query.ethBridge.requestStatuses(HASHI_NETWORK_ID, record.requestHash)).toJSON());
+    const bridge = await this.finalizedBridge();
+    const status = parseRequestStatus((await bridge.requestStatuses(HASHI_NETWORK_ID, record.requestHash)).toJSON());
 
     if (status === 'failed') return { ...record, status: 'failed', error: 'hashi_sora_rejected' };
     if (status !== 'ready') return record;
@@ -1170,31 +1330,82 @@ export class HashiBridgeService {
     return record;
   }
 
+  private async finalizedBridge(): Promise<SoraApi> {
+    const { api } = await this.soraConnection();
+    const head = await api.rpc.chain.getFinalizedHead();
+    return (await api.at(head)).query.ethBridge;
+  }
+
+  private async refreshDeposit(record: HashiTransferRecord): Promise<HashiTransferRecord> {
+    let unavailable = false;
+    try {
+      const next = await withTimeout(this.refreshEthereum(record, {
+        success: { status: 'awaiting-sora' },
+        reverted: { status: 'failed', error: 'hashi_deposit_reverted' },
+      }), DEPOSIT_RECEIPT_TIMEOUT_MS, () => new HashiError('hashi_ethereum_unavailable'));
+      if (next !== record) return next;
+    } catch {
+      unavailable = true;
+    }
+
+    // A pruned Ethereum receipt cannot prove a failed or dropped payment. Only an
+    // independently verified, finalized credit on SORA resolves this reservation.
+    const imported = await this.refreshIncoming(record);
+    if (imported.status === 'complete') return imported;
+    if (unavailable) fail('hashi_ethereum_unavailable');
+    return record;
+  }
+
   private async refreshIncoming(record: HashiTransferRecord): Promise<HashiTransferRecord> {
-    const sora = await this.soraConnection();
-    const request = parseIncomingRequest(
-      await sora.rpc('ethBridge_getRequests', [[record.ethTxHash], HASHI_NETWORK_ID, true]),
-      record.ethTxHash!
-    );
+    const tx = record.ethTxHash;
+    if (!tx || (record.requestHash && lower(record.requestHash) !== lower(tx))) return record;
+    const bridge = await this.finalizedBridge();
+    const id = HASHI_NETWORK_ID;
+    const link = (await bridge.loadToIncomingRequestHash(id, tx)).toJSON();
+    if (!link || /^0x0{64}$/i.test(link)) return record;
+    if (typeof link !== 'string' || !/^0x[0-9a-f]{64}$/i.test(link)) return fail('hashi_request_mismatch');
+    const [load, status, request] = await Promise.all([
+      bridge.requestStatuses(id, tx), bridge.requestStatuses(id, link), bridge.requests(id, link),
+    ]);
+    if (parseRequestStatus(load.toJSON()) !== 'done') return record;
+    const outcome = parseRequestStatus(status.toJSON());
+    if (outcome !== 'done' && outcome !== 'failed') return record;
 
-    if (!request) return record;
-    if (request.status === 'failed') return { ...record, status: 'failed', error: 'hashi_sora_rejected' };
-
-    return request.status === 'done' ? { ...record, status: 'complete', error: undefined } : record;
+    // Check the typed request at the very same finalized head. An RPC status, an
+    // unrelated transfer or a different hash must never settle this wallet's deposit.
+    const incoming = request.isSome && request.unwrap();
+    if (!incoming?.isIncoming) return fail('hashi_request_mismatch');
+    const [kind, hash] = incoming.asIncoming;
+    if (!kind.isTransfer || hex(hash) !== lower(link)) return fail('hashi_request_mismatch');
+    const transfer = kind.asTransfer;
+    if (hex(transfer.txHash) !== lower(tx) || big(transfer.networkId) !== BigInt(id) ||
+        hex(transfer.from) !== lower(record.ethereumAddress) ||
+        hex(transfer.to) !== u8aToHex(decodeAddress(record.soraAddress)) ||
+        hex(transfer.assetId) !== record.assetId || big(transfer.amount) !== BigInt(record.soraAmount)) {
+      return fail('hashi_request_mismatch');
+    }
+    if (outcome === 'failed') return { ...record, status: 'failed', error: 'hashi_sora_rejected' };
+    return { ...record, status: 'complete', error: undefined };
   }
 
   /** Finds a SORA extrinsic whose confirmation was lost, from the block it was signed at through its era. */
   private async refreshSoraPending(record: HashiTransferRecord): Promise<HashiTransferRecord> {
+    const deadline = this.env.now() + SORA_SCAN_MS;
     const { api } = await this.soraConnection();
     const finalizedHash = await api.rpc.chain.getFinalizedHead();
     const finalized = Number((await api.rpc.chain.getHeader(finalizedHash)).number.toString());
     if (record.soraSignedAtBlock === undefined) return record;
     const from = record.soraScannedThrough === undefined ? record.soraSignedAtBlock : record.soraScannedThrough + 1;
-    const last = Math.min(finalized, from + HASHI_SORA_SEARCH_BLOCKS - 1);
+    const last = Math.min(finalized, record.soraExpiresByBlock ?? finalized, from + HASHI_SORA_SEARCH_BLOCKS - 1);
 
     for (let number = from; number <= last; number++) {
+      // Save progress on slow nodes instead of restarting at the same height after every timeout.
+      if (number > from && this.env.now() >= deadline) return { ...record, soraScannedThrough: number - 1 };
       const blockHash = await api.rpc.chain.getBlockHash(number);
       const block = await api.rpc.chain.getBlock(blockHash);
+      if (hex(block.block.header.hash) !== hex(blockHash) || block.block.header.number.toNumber() !== number) {
+        return fail('hashi_sora_unavailable');
+      }
       const index = block.block.extrinsics.findIndex((extrinsic: SoraApi) => hex(extrinsic.hash) === record.soraTxHash);
 
       if (index < 0) continue;
@@ -1221,3 +1432,38 @@ export class HashiBridgeService {
 
 const sortOptions = (options: HashiAssetOption[]): HashiAssetOption[] =>
   options.sort((a, b) => a.symbol.localeCompare(b.symbol, 'en', { sensitivity: 'base' }));
+
+/** Compare the full typed reservation after storage has parsed the saved row. */
+function sameReservation(stored: HashiTransferRecord, saved: HashiTransferRecord): boolean {
+  const approvals = stored.approveTxHashes;
+  const hashes = saved.approveTxHashes;
+
+  return stored.id === saved.id &&
+    stored.direction === saved.direction &&
+    stored.status === saved.status &&
+    stored.assetId === saved.assetId &&
+    stored.symbol === saved.symbol &&
+    stored.soraAmount === saved.soraAmount &&
+    stored.ethereumAmount === saved.ethereumAmount &&
+    stored.soraPrecision === saved.soraPrecision &&
+    stored.ethereumPrecision === saved.ethereumPrecision &&
+    stored.soraAddress === saved.soraAddress &&
+    stored.ethereumAddress === saved.ethereumAddress &&
+    stored.tokenAddress === saved.tokenAddress &&
+    stored.createdAt === saved.createdAt &&
+    stored.updatedAt === saved.updatedAt &&
+    stored.soraTxHash === saved.soraTxHash &&
+    stored.soraBlockHash === saved.soraBlockHash &&
+    stored.soraSignedAtBlock === saved.soraSignedAtBlock &&
+    stored.soraScannedThrough === saved.soraScannedThrough &&
+    stored.soraExpiresByBlock === saved.soraExpiresByBlock &&
+    stored.soraNonce === saved.soraNonce &&
+    stored.requestHash === saved.requestHash &&
+    stored.ethTxHash === saved.ethTxHash &&
+    stored.ethNonce === saved.ethNonce &&
+    stored.approvedEthereumFee === saved.approvedEthereumFee &&
+    stored.error === saved.error &&
+    (approvals === undefined
+      ? hashes === undefined
+      : hashes !== undefined && approvals.length === hashes.length && approvals.every((hash, i) => hash === hashes[i]));
+}

@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
 import { makeTransfer } from '@extension-base/api/substrate/transfer';
+import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import type State from '@extension-base/background/handlers/State';
 
 const mocks = vi.hoisted(() => ({ sendExtrinsic: vi.fn() }));
@@ -22,7 +23,7 @@ const RECIPIENT = 'HNZata7iMYWmk5RvZRTiAsSDhV8366zq2YGb3tLH5Upf74F';
 /** Kusama, whose saved node answers with `nodeGenesis`; a null chain id leaves it out of the registry. */
 function kusama(nodeGenesis: string, registryChainId: string | null = KUSAMA) {
   const registry = {};
-  const extrinsic = { registry, signAsync: vi.fn(async () => undefined) };
+  const extrinsic = { registry, paymentInfo: async () => ({ partialFee: '1000000' }), signAsync: vi.fn(async () => undefined) };
   const transferAllowDeath = vi.fn(() => extrinsic);
   const accountNextIndex = vi.fn(async () => 3);
   const api = {
@@ -46,6 +47,7 @@ function kusama(nodeGenesis: string, registryChainId: string | null = KUSAMA) {
     },
     networkService: {
       assetsMap: [{ id: KSM, symbol: 'KSM', type: 'normal' }],
+      networksGithub: [{ name: 'Kusama', assets: [{ precision: 12 }] }],
       getNetworkJson: (name: string) =>
         name.toLowerCase() === 'kusama' && registryChainId !== null ? { name: 'Kusama', chainId: registryChainId } : undefined,
     },
@@ -56,10 +58,32 @@ function kusama(nodeGenesis: string, registryChainId: string | null = KUSAMA) {
 }
 
 const sendFiveKsm = (state: State, callback = vi.fn()) =>
-  makeTransfer({ amount: '5', assetId: KSM, callback, from: SENDER, isMobile: false, networkKey: 'Kusama', state, to: RECIPIENT });
+  makeTransfer({
+    amount: '5', approvedMaxFee: '0.000001', assetId: KSM, callback, from: SENDER,
+    isMobile: false, networkKey: 'Kusama', state, to: RECIPIENT,
+  });
 
 describe('Substrate signing checks the network genesis', () => {
   beforeEach(() => mocks.sendExtrinsic.mockReset());
+
+  it('stops at a timed-out nonce lookup and never signs when the answer arrives late', async () => {
+    vi.useFakeTimers();
+    try {
+      const { accountNextIndex, extrinsic, state } = kusama(KUSAMA);
+      let finish: () => void;
+      accountNextIndex.mockReturnValueOnce(new Promise((resolve) => { finish = () => resolve(3); }));
+      const result = sendFiveKsm(state).then(() => 'sent', (error: Error) => error.message);
+      await vi.advanceTimersByTimeAsync(DOTSAMA_API_TIMEOUT + 1);
+      expect(accountNextIndex).toHaveBeenCalledOnce();
+      finish();
+      await vi.advanceTimersByTimeAsync(0);
+      expect(await result).toBe('substrate_nonce_unavailable');
+      expect(extrinsic.signAsync).not.toHaveBeenCalled();
+      expect(mocks.sendExtrinsic).not.toHaveBeenCalled();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('refuses a Kusama send through a node that is a Polkadot node before the key or nonce is used', async () => {
     const { accountNextIndex, extrinsic, getPair, state, transferAllowDeath } = kusama(POLKADOT);

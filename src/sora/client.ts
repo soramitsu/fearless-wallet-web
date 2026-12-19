@@ -6,12 +6,55 @@ export { amount, codec, observe, slippageFactor, text, unwrap, XOR, VAL, type Ru
 import { Operation, type Asset, type AccountAsset, type NetworkFeesObject } from './types';
 import { SoraPools } from './pools';
 import { SoraStaking } from './staking';
-import { SoraSubmissionUnknownError, type SoraSubmissionProgress } from './submission';
+import { SoraDispatchError, SoraSubmissionUnknownError, soraTransactionHash, type SoraSubmissionProgress } from './submission';
 import schema from './schema/types.json';
 import type { ApiInterfaceEvents } from '@polkadot/api/types';
 import type { KeyringPair } from '@polkadot/keyring/types';
 import type { HexString } from '@polkadot/util/types';
 import { isDefiniteSubstratePoolRejection } from '@/util/substratePoolRejection';
+
+import { withTimeout } from '@/util/endpointFailover';
+
+type SwapCheckpoint = {
+  remember(api: Runtime, tx: Runtime): Promise<void>;
+  assertCurrent(): void;
+};
+
+function signedHash(extrinsic: Runtime): string | undefined {
+  try {
+    if (extrinsic.isSigned !== true) return undefined;
+    const hash = extrinsic.hash;
+    return soraTransactionHash(hash?.toHex?.() ?? hash?.toString?.());
+  } catch {
+    return undefined;
+  }
+}
+
+// A finalized block can contain many transactions. The SDK normally returns only this
+// transaction's events. Inconsistent evidence must leave the saved hash available for review.
+function finalizedDispatch(result: Runtime): 'succeeded' | 'failed' | 'unknown' {
+  try {
+    const { dispatchError, events, txIndex } = result;
+    if (!Array.isArray(events)) return dispatchError ? 'failed' : 'unknown';
+    let terminal: 'succeeded' | 'failed' | undefined;
+    let batchFailed = false;
+    for (const record of events) {
+      const { event, phase } = record;
+      if (!Number.isSafeInteger(txIndex) || txIndex < 0 || phase?.isApplyExtrinsic !== true ||
+          phase.asApplyExtrinsic.toNumber() !== txIndex) return 'unknown';
+      if (event.section === 'system' && (event.method === 'ExtrinsicSuccess' || event.method === 'ExtrinsicFailed')) {
+        if (terminal) return 'unknown';
+        terminal = event.method === 'ExtrinsicSuccess' ? 'succeeded' : 'failed';
+      }
+      if (event.section === 'utility' && ['BatchInterrupted', 'ItemFailed'].includes(event.method)) batchFailed = true;
+    }
+    if (dispatchError && terminal === 'succeeded') return 'unknown';
+    // A successful outer utility call may still contain a failed item.
+    return dispatchError || batchFailed ? 'failed' : terminal ?? 'unknown';
+  } catch {
+    return 'unknown';
+  }
+}
 
 export class SoraClient {
   api: Runtime = null;
@@ -55,14 +98,15 @@ export class SoraClient {
     } catch { /* The node has not reported it yet. */ }
     return /^[0-9a-f]{64}$/i.test(this.chainId ?? '') && genesisHash === `0x${this.chainId!.toLowerCase()}`;
   }
-  async fee(extrinsic: Runtime): Promise<string> {
+  async fee(extrinsic: Runtime, options?: { nonce: number }): Promise<string> {
     const address = this.account?.pair?.address ?? encodeAddress(new Uint8Array(32), 69);
-    return codec((await extrinsic.paymentInfo(address)).partialFee);
+    return codec((await extrinsic.paymentInfo(address, options)).partialFee);
   }
   async submit(
     extrinsic: Runtime,
     expectedPair = this.account?.pair,
-    onProgress?: (progress: SoraSubmissionProgress) => void
+    onProgress?: (progress: SoraSubmissionProgress) => void,
+    checkpoint?: SwapCheckpoint
   ): Promise<void> {
     if (!expectedPair || expectedPair !== this.account?.pair || expectedPair.isLocked) throw new Error('SORA signer changed or is locked');
     if (!this.connected) throw new Error('SORA is disconnected');
@@ -70,6 +114,27 @@ export class SoraClient {
     // registry node) would have it move that chain's funds.
     if (!this.servesNetwork()) throw new Error('substrate_network_genesis_mismatch');
     if (extrinsic.registry !== this.api.registry) throw new Error('SORA runtime changed; review the transaction again');
+    if (checkpoint) {
+      const api = this.api;
+      const version = api.runtimeVersion?.specVersion?.toString();
+      const check = () => {
+        checkpoint.assertCurrent();
+        if (this.api !== api || !this.connected || !this.servesNetwork() || extrinsic.registry !== api.registry ||
+            api.runtimeVersion?.specVersion?.toString() !== version || expectedPair !== this.account?.pair || expectedPair.isLocked) {
+          throw new Error('SORA signing context changed');
+        }
+      };
+      check();
+      // Use the same local signer and pool-aware nonce. A late signature cannot start a send after timeout.
+      const signed = await withTimeout<Runtime>(extrinsic.signAsync(expectedPair, { nonce: -1 }), 120_000,
+        () => new Error('SORA signing timeout'));
+      const hash = signedHash(signed);
+      if (signed !== extrinsic || !hash) throw new Error('Missing signed SORA transaction');
+      check();
+      await checkpoint.remember(api, signed);
+      check();
+      if (signedHash(extrinsic) !== hash) throw new Error('SORA transaction changed');
+    }
     // No mnemonic export, account enumeration, or HTTP request is involved in signing.
     await new Promise<void>((resolve, reject) => {
       let unsubscribe: (() => void) | undefined;
@@ -91,18 +156,8 @@ export class SoraClient {
         try { onProgress(next); } catch { /* A missing progress view cannot change the outcome. */ }
       };
       let transactionHash: string | undefined;
-      const captureHash = (value: Runtime) => {
-        try {
-          const hash = value?.toHex?.() ?? value?.toString?.();
-          if (typeof hash === 'string' && /^0x[a-f\d]{64}$/i.test(hash)) transactionHash = hash;
-        } catch { /* Missing diagnostics must not change the send's outcome. */ }
-      };
-      const unknown = () => {
-        // Polkadot signs this extrinsic in place. An unsigned hash is not the
-        // hash submitted to the chain, so never use it as a fallback.
-        if (!transactionHash && extrinsic.isSigned === true) captureHash(extrinsic.hash);
-        return new SoraSubmissionUnknownError(transactionHash);
-      };
+      // The signed bytes are local. Never replace their hash with a different status callback's hash.
+      const unknown = () => new SoraSubmissionUnknownError(signedHash(extrinsic) ?? transactionHash);
       const stop = (handle?: () => void) => {
         try { handle?.(); } catch { /* Confirmation is already settled. */ }
       };
@@ -115,10 +170,16 @@ export class SoraClient {
       };
       const timer = setTimeout(() => finish(unknown()), 120_000);
       try {
-        Promise.resolve(extrinsic.signAndSend(expectedPair, { nonce: -1 }, (result: Runtime) => {
+        const receive = (result: Runtime) => {
           if (settled) return;
           receivedStatus = true;
-          captureHash(result.txHash);
+          let reported: string | undefined;
+          try {
+            reported = soraTransactionHash(result.txHash?.toHex?.() ?? result.txHash?.toString?.());
+          } catch { /* An unavailable hash cannot establish an outcome. */ }
+          const expected = signedHash(extrinsic) ?? transactionHash;
+          if (expected && reported && expected !== reported) return finish(unknown());
+          transactionHash = expected ?? reported;
           wasInBlock ||= Boolean(result.status.isInBlock);
           if (result.status.isInvalid && !wasInBlock) return finish(new Error('SORA transaction was rejected'));
           if (result.status.isInvalid || result.status.isDropped || result.status.isUsurped || result.status.isFinalityTimeout) {
@@ -128,12 +189,15 @@ export class SoraClient {
           // establishes success or an on-chain failure.
           if (!result.status.isFinalized) return reportProgress(result.status);
           if (result.internalError) return finish(unknown());
-          if (result.dispatchError) return finish(new Error('SORA transaction failed on chain'));
-          if (result.events?.some(({ event }: Runtime) => (event.section === 'system' && event.method === 'ExtrinsicFailed') || (event.section === 'utility' && ['BatchInterrupted', 'ItemFailed'].includes(event.method)))) {
-            return finish(new Error('SORA operation failed on chain'));
+          const outcome = finalizedDispatch(result);
+          if (outcome === 'failed') {
+            const message = result.dispatchError ? 'SORA transaction failed on chain' : 'SORA operation failed on chain';
+            return finish(new SoraDispatchError(message, transactionHash));
           }
-          finish();
-        })).then((handle) => { unsubscribe = handle; if (settled) stop(handle); }, (error: unknown) => {
+          finish(outcome === 'succeeded' ? undefined : unknown());
+        };
+        const sent = checkpoint ? extrinsic.send(receive) : extrinsic.signAndSend(expectedPair, { nonce: -1 }, receive);
+        Promise.resolve(sent).then((handle) => { unsubscribe = handle; if (settled) stop(handle); }, (error: unknown) => {
           // Local signing precedes the RPC, so a signed hash alone does not
           // imply acceptance. Once a status arrived, preserve uncertainty.
           finish(!receivedStatus && isDefiniteSubstratePoolRejection(error)
@@ -183,15 +247,26 @@ export class SoraClient {
       if (!quote || !Array.isArray(quote.route)) throw new Error('Invalid SORA quote');
       return { amount: codec(quote.amount), route: quote.route.map((id: Runtime) => text(id)) as string[] };
     },
-    execute: async (
+    build: (
       a: Asset, b: Asset, amountA: string, amountB: string, tolerance: string | number,
-      output = false, source = '', dexId = 0, onProgress?: (progress: SoraSubmissionProgress) => void
+      output = false, source = '', dexId = 0
     ) => {
       const limit = this.swap.getMinMaxValue(a, b, amountA, amountB, output, tolerance);
       const variant = output ? { WithDesiredOutput: { desiredAmountOut: amount(amountB, b.decimals), maxAmountIn: limit } } : { WithDesiredInput: { desiredAmountIn: amount(amountA, a.decimals), minAmountOut: limit } };
       if (BigInt(limit) <= 0n) throw new Error('Swap limit must be positive');
-      const extrinsic = this.api.tx.liquidityProxy.swap(dexId, a.address, b.address, variant, source ? [source] : [], source ? 'AllowSelected' : 'Disabled');
-      await this.submit(extrinsic, this.account?.pair, onProgress);
+      return this.api.tx.liquidityProxy.swap(dexId, a.address, b.address, variant, source ? [source] : [], source ? 'AllowSelected' : 'Disabled');
+    },
+    submit: async (extrinsic: Runtime, onProgress?: (progress: SoraSubmissionProgress) => void, checkpoint?: SwapCheckpoint) => {
+      await this.submit(extrinsic, this.account?.pair, onProgress, checkpoint);
+      return signedHash(extrinsic);
+    },
+    execute: async (
+      a: Asset, b: Asset, amountA: string, amountB: string, tolerance: string | number,
+      output = false, source = '', dexId = 0, onProgress?: (progress: SoraSubmissionProgress) => void,
+      checkpoint?: SwapCheckpoint
+    ) => {
+      const extrinsic = this.swap.build(a, b, amountA, amountB, tolerance, output, source, dexId);
+      return this.swap.submit(extrinsic, onProgress, checkpoint);
     },
   };
   async calcStaticNetworkFees(): Promise<void> {

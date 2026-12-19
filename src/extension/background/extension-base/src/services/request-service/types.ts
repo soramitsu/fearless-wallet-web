@@ -1,3 +1,4 @@
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { MobileSigningContext } from '@extension-base/services/wallet-connect-service/mobileSigningContext';
 import type { WalletConnectTransactionRequest } from '@extension-base/services/wallet-connect-service/types';
 import type { Resolver, ResponseSigning } from '@extension-base/background/types/types';
@@ -121,6 +122,7 @@ export type TonSignDataPreview =
 
 /** A TON Connect request waiting in the popup. Only these fields reach the popup. */
 export type TonRequestPayload = {
+  network?: TonConnectNetwork;
   account: {
     address: string;
     name?: string;

@@ -121,6 +121,45 @@ afterEach(async () => {
 const NEW_PASSWORD = 'Public replacement master password';
 const change = () => track(service.changeMasterPassword({ oldPassword: PASSWORD, newPassword: NEW_PASSWORD }));
 
+describe('session revocation on lock errors', () => {
+  it.each(['keyring', 'scan', 'notification', 'all'] as const)('revokes the session when cleanup fails (%s)', (stage) => {
+    const fail = (step: string) => {
+      if (stage === step || stage === 'all') throw new Error('sensitive fixture detail');
+    };
+    const error = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const lock = vi.spyOn(keyring, 'lockAll');
+    const cache = new Map([['account', 'public fixture passphrase']]);
+    const cancelScan = vi.fn(() => fail('scan'));
+    const next = vi.fn(() => fail('notification'));
+    Object.assign(service, { universalPassphraseCache: cache, accountAccess: { cancelScan }, lockSubject: { next } });
+    const revision = service.walletAuthenticationRevision;
+    if (stage === 'keyring' || stage === 'all') lock.mockImplementationOnce(() => fail('keyring'));
+
+    expect(service.lockKeyring()).toBe(false);
+    expect(service.getPassword()).toBe('');
+    expect(cache.size).toBe(0);
+    expect(service.walletAuthenticationRevision).toBe(revision + 1);
+    expect(service.keyringIsLocked).toBe(true);
+    expect(() => service.assertExportPassword(PASSWORD)).toThrow();
+    expect(lock).toHaveBeenCalledOnce();
+    expect(cancelScan).toHaveBeenCalledOnce();
+    expect(next).toHaveBeenCalledOnce();
+    expect(error.mock.calls.flat().map(String).join(' ')).not.toContain('sensitive fixture detail');
+  });
+
+  it('keeps a failed lock closed until a verified unlock and can lock again', () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(keyring, 'lockAll').mockImplementationOnce(() => { throw new Error('fixture failure'); });
+    expect(service.lockKeyring()).toBe(false);
+    expect(service.unlockKeyring({ password: 'public incorrect password' })).toBe(false);
+    expect(service.keyringIsLocked).toBe(true);
+    expect(service.unlockKeyring({ password: PASSWORD })).toBe(true);
+    expect(service.keyringIsLocked).toBe(false);
+    expect(service.lockKeyring()).toBe(true);
+    expect(service.keyringIsLocked).toBe(true);
+  });
+});
+
 describe('acknowledged master-password change', { timeout: 60_000 }, () => {
   it('upgrades the legacy verifier on unlock without rewriting keys and remains readable by the installed legacy keyring', async () => {
     const address = await native();

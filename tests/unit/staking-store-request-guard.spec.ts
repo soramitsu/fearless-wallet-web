@@ -63,6 +63,29 @@ describe('staking store account-bound requests', () => {
     expect(store.allStakingNetworks[0]).toMatchObject({ totalStake: '7', loading: false });
   });
 
+  it('keeps a newer Earn snapshot when a previous staking page finally replies', async () => {
+    const store = setup();
+    const oldResponse = deferred<Array<{ network: string; totalStake: string }>>();
+    mocks.getStakingParams.mockReturnValueOnce(oldResponse.promise);
+    const pending = store.getStakingParams();
+    await vi.advanceTimersByTimeAsync(0);
+    // Pinia replaces allStakingNetworks during the Earn page reset.
+    store.allStakingNetworks = setup().allStakingNetworks;
+    store.updateStakingParams([{ network: 'sora', totalStake: '12' }] as Parameters<typeof store.updateStakingParams>[0]);
+    oldResponse.resolve([{ network: 'sora', totalStake: '999' }]);
+    await pending;
+    expect(store.allStakingNetworks[0].totalStake).toBe('12');
+  });
+
+  it('discards a delayed staking info read after Earn resets an unavailable wallet', async () => {
+    const store = setup();
+    const pending = store.getMyStakingInfo({ network: 'sora' });
+    store.allStakingNetworks = setup().allStakingNetworks;
+    await vi.advanceTimersByTimeAsync(10_000);
+    await pending;
+    expect(mocks.getMyStakingInfo).not.toHaveBeenCalled();
+  });
+
   it('keeps the newest same-wallet full refresh when responses arrive out of order', async () => {
     const store = setup();
     const oldResponse = deferred<Array<{ network: string; totalStake: string }>>();

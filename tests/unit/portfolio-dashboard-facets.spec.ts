@@ -73,6 +73,21 @@ describe('tokenKeyOf', () => {
 });
 
 describe('buildAggregateTokenRows', () => {
+  it('combines the prior values of every holding when daily changes differ', () => {
+    const refs = holdingRefs([wallet('Main', [
+      { ...DOT_RELAY, fiat: '200', changePercent: '100' },
+      { ...DOT_HUB, fiat: '50', changePercent: '-50' },
+    ])]);
+
+    expect(buildAggregateTokenRows(refs, groupOf)[0].changePercent).toBe('25');
+  });
+
+  it.each([null, '-100'])('omits a combined change when one holding reports %s', (changePercent) => {
+    const refs = holdingRefs([wallet('Main', [DOT_RELAY, { ...DOT_HUB, changePercent }])]);
+
+    expect(buildAggregateTokenRows(refs, groupOf)[0].changePercent).toBeNull();
+  });
+
   it('sums a group over its networks and wallets, and lists where it lives, largest first', () => {
     const [dot] = buildAggregateTokenRows(holdingRefs(WALLETS), groupOf).filter(({ id }) => id === 'group:dot');
 

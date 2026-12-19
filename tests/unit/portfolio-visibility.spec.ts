@@ -115,7 +115,9 @@ describe('portfolio value definition', () => {
     const withTestnets = buildPortfolioSections({ ...base(groups), showTestnets: true });
     const canary = withTestnets.find(({ name }) => name === 'Canary Matrixchain')!;
     expect(canary).toMatchObject({ isTestnet: true, subtotal: '0', hasPricedAssets: false });
-    expect(canary.assets[0]).toMatchObject({ symbol: 'CENJ', balanceText: '1000', isTestnet: true });
+    expect(canary.assets[0]).toMatchObject({
+      symbol: 'CENJ', balanceText: '1000', isTestnet: true, unitPrice: null, priceChangePercent: null, fiatValue: null,
+    });
     expect(withTestnets.find(({ name }) => name === 'CAGA Ankara Testnet')?.isTestnet).toBe(true);
   });
 
@@ -227,6 +229,30 @@ describe('portfolio list helpers', () => {
     expect(zeroOnly.map(({ name }) => name)).toEqual(expect.arrayContaining(['Kusama', 'SORA Mainnet']));
     expect(zeroOnly.every(({ assets }) => assets.every(({ hasBalance }) => !hasBalance))).toBe(true);
     expect(funded.length + zeroOnly.length).toBe(sections.length);
+  });
+
+  it('matches a WalletConnect genesis prefix only at the start of its full hash', () => {
+    const dot = network('Polkadot');
+    const genesis = dot.chainId.replace(/^0x/, '');
+    const prefix = genesis.slice(0, 32);
+    const mobile = scopeNetworksToWallet({ chains: ['1', prefix] }, {
+      ethereumAddress: '0x9858EfFD232B4033E47d90003D41EC34EcaEda94', isMobile: true,
+    });
+    expect(mobile(dot)).toBe(true);
+    expect(mobile({ ...dot, chainId: '0x' + genesis.toUpperCase() })).toBe(true);
+    expect(mobile({ ...dot, chainId: 'a'.repeat(32) + prefix })).toBe(false);
+    expect(mobile({ ...dot, chainId: '1'.repeat(64) })).toBe(false);
+    expect(mobile(network('Ethereum'))).toBe(true);
+    expect(mobile({ ...network('Ethereum'), chainId: '137' })).toBe(false);
+  });
+
+  it('keeps an empty approved list empty and tolerates malformed account inventories', () => {
+    const mobile = scopeNetworksToWallet({ chains: [] }, { isMobile: true });
+    expect(mobile(network('Polkadot'))).toBe(false);
+    for (const publicAccounts of [[null], {}]) {
+      const invalid = { universalWallet: { publicAccounts } } as unknown as AccountJson;
+      expect(scopeNetworksToWallet(invalid, {})(network('Polkadot'))).toBe(false);
+    }
   });
 
   it('scopes a mobile wallet to its chains and an EVM-less wallet away from EVM networks', () => {

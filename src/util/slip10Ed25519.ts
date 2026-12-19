@@ -16,17 +16,57 @@ function deriveSlip10Ed25519Seed(
   path: string,
   createError: Slip10Ed25519ErrorFactory = (code) => new Error(code)
 ): Uint8Array {
+  const indices = parseHardenedPath(path, createError);
+  const data = new Uint8Array(37);
   let state = hmac(sha512, ED25519_CURVE, seed);
-  let key = state.slice(0, 32);
-  let chainCode = state.slice(32);
 
-  for (const index of parseHardenedPath(path, createError)) {
-    state = hmac(sha512, chainCode, concatBytes(new Uint8Array([0]), key, uint32Be(index + HARDENED_OFFSET)));
-    key = state.slice(0, 32);
-    chainCode = state.slice(32);
+  try {
+    for (const index of indices) {
+      // 0x00 || parent key || hardened index, big endian. The chain code is a view.
+      data.set(state.subarray(0, 32), 1);
+      new DataView(data.buffer).setUint32(33, index + HARDENED_OFFSET);
+      const child = hmac(sha512, state.subarray(32), data);
+      state.fill(0);
+      state = child;
+    }
+
+    return Uint8Array.from(state.subarray(0, 32));
+  } finally {
+    data.fill(0);
+    state.fill(0);
+  }
+}
+
+type Ed25519Pair = { publicKey: Uint8Array; secretKey: Uint8Array };
+
+// This helper takes ownership of the BIP39 seed. Only the synchronous SDK call borrows the child.
+function deriveSlip10Ed25519KeyPair(
+  seed: Uint8Array,
+  path: string,
+  createError: Slip10Ed25519ErrorFactory,
+  derive: (child: Uint8Array) => Ed25519Pair
+): Ed25519Pair {
+  let child: Uint8Array;
+  try {
+    child = deriveSlip10Ed25519Seed(seed, path, createError);
+  } finally {
+    seed.fill(0);
   }
 
-  return key;
+  try {
+    return derive(child);
+  } finally {
+    child.fill(0);
+  }
+}
+
+// Consume a fresh pair before returning public data or starting another asynchronous operation.
+function takePublicKey(pair: Ed25519Pair): Uint8Array {
+  try {
+    return Uint8Array.from(pair.publicKey);
+  } finally {
+    pair.secretKey.fill(0);
+  }
 }
 
 function parseHardenedPath(path: string, createError: Slip10Ed25519ErrorFactory): number[] {
@@ -47,29 +87,6 @@ function parseHardenedPath(path: string, createError: Slip10Ed25519ErrorFactory)
   });
 }
 
-function uint32Be(value: number): Uint8Array {
-  const result = new Uint8Array(4);
-
-  result[0] = (value >>> 24) & 0xff;
-  result[1] = (value >>> 16) & 0xff;
-  result[2] = (value >>> 8) & 0xff;
-  result[3] = value & 0xff;
-
-  return result;
-}
-
-function concatBytes(...chunks: Uint8Array[]): Uint8Array {
-  const result = new Uint8Array(chunks.reduce((total, chunk) => total + chunk.length, 0));
-  let offset = 0;
-
-  for (const chunk of chunks) {
-    result.set(chunk, offset);
-    offset += chunk.length;
-  }
-
-  return result;
-}
-
 function bytesToHex(bytes: Uint8Array): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 }
@@ -84,5 +101,5 @@ function hexToBytes(hex: string): Uint8Array {
   return bytes;
 }
 
-export { bytesToHex, deriveSlip10Ed25519Seed, hexToBytes };
+export { bytesToHex, deriveSlip10Ed25519Seed, deriveSlip10Ed25519KeyPair, hexToBytes, takePublicKey };
 export type { Slip10Ed25519DerivationErrorCode, Slip10Ed25519ErrorFactory };

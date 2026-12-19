@@ -76,16 +76,24 @@ const deriveKey = (
   path: string,
   passphrase = ''
 ): { privateKey: Uint8Array; publicKey: Uint8Array } => {
-  const root = HDKey.fromMasterSeed(mnemonicToSeedSync(mnemonicOrSeed.trim(), passphrase));
-  const child = root.derive(path);
+  const seed = mnemonicToSeedSync(mnemonicOrSeed.trim(), passphrase);
+  let root: HDKey | undefined;
+  let child: HDKey | undefined;
+  try {
+    root = HDKey.fromMasterSeed(seed);
+    child = root.derive(path);
+    const publicKey = child.publicKey;
+    if (!publicKey) throw new Error(`Unable to derive Bitcoin public key for path ${path}`);
+    const privateKey = child.privateKey;
+    if (!privateKey) throw new Error(`Unable to derive Bitcoin private key for path ${path}`);
 
-  if (!child.publicKey) throw new Error(`Unable to derive Bitcoin public key for path ${path}`);
-  if (!child.privateKey) throw new Error(`Unable to derive Bitcoin private key for path ${path}`);
-
-  return {
-    privateKey: child.privateKey,
-    publicKey: child.publicKey,
-  };
+    // The child owns its bytes. Hand out an independent, writable copy.
+    return { privateKey: Uint8Array.from(privateKey), publicKey };
+  } finally {
+    seed.fill(0);
+    child?.wipePrivateData();
+    if (root !== child) root?.wipePrivateData();
+  }
 };
 
 const encodeP2wpkhAddress = (publicKey: Uint8Array, network: BitcoinDerivationNetwork): string =>
@@ -97,6 +105,7 @@ const encodeWrappedAddress = (publicKey: Uint8Array, network: BitcoinDerivationN
   return base58.encode(Uint8Array.of(...payload, ...sha256(sha256(payload)).slice(0, 4)));
 };
 
+/** The caller owns the returned private key and must clear it after use. */
 export const deriveBitcoinKey = ({
   mnemonicOrSeed,
   network = 'mainnet',
@@ -113,11 +122,16 @@ export const deriveBitcoinKey = ({
   if (/^m\/49(?:'|\/|$)/u.test(receivePath) && !wrapped) throw new Error('Invalid Bitcoin BIP49 path');
   const key = deriveKey(mnemonicOrSeed, receivePath, passphrase);
 
-  return {
-    ...key,
-    address: (wrapped ? encodeWrappedAddress : encodeP2wpkhAddress)(key.publicKey, network),
-    path: receivePath,
-  };
+  try {
+    return {
+      ...key,
+      address: (wrapped ? encodeWrappedAddress : encodeP2wpkhAddress)(key.publicKey, network),
+      path: receivePath,
+    };
+  } catch (error) {
+    key.privateKey.fill(0);
+    throw error;
+  }
 };
 
 export const deriveBitcoinReceiveAddress = ({

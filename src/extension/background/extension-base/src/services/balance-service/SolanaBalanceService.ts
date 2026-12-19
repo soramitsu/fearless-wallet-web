@@ -6,7 +6,7 @@ import {
   type SolanaTokenBalance,
   type SolanaTokenMetadata,
 } from '@extension-base/services/solana-indexer-service';
-import { createClusterBoundSolanaRpcClient } from '@extension-base/services/solana-rpc-service';
+import { createSolanaPortfolioRpc } from '@extension-base/services/solana-rpc-service';
 import { getSolanaNetworkKind, getSolanaRpcUrls } from '@extension-base/api/solana/transfer';
 import { reconcileSuccessfulDynamicScan } from './reconcileSuccessfulScan';
 import { createSolanaRpcBalanceClient } from './solanaRpcBalances';
@@ -17,7 +17,7 @@ import type { FetchBalancePayload } from '@extension-base/background/types/types
 import type { NetworkJson } from '@extension-base/types';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { isSameString } from '@/helpers';
-import { withTimeout } from '@/util/endpointFailover';
+import { withRequestTimeout } from '@/util/endpointFailover';
 
 type SolanaBalanceClient = Pick<SolanaIndexerClient, 'getBalances'> &
   Partial<Pick<SolanaIndexerClient, 'getTokenMetadataBatch' | 'verifyServiceInfo'>>;
@@ -26,7 +26,9 @@ type SolanaTokenMetadataByMint = Record<string, SolanaTokenMetadata | undefined>
 const SOLANA_FALLBACK_NETWORK = 'Solana';
 const SOLANA_FALLBACK_ASSET_ID = 'SOL';
 const SOLANA_FALLBACK_ICON = 'solana';
-const SOLANA_FUNDS_PROBE_TIMEOUT_MS = 6_000;
+// The cold mainnet path can take over six seconds to verify both token programs.
+// A positive native balance still returns immediately, and expiry never means empty.
+const SOLANA_FUNDS_PROBE_TIMEOUT_MS = 12_000;
 
 export default class SolanaBalanceService {
   private serviceInfoVerified = false;
@@ -45,7 +47,7 @@ export default class SolanaBalanceService {
     return (
       this.injectedClient ??
       createSolanaRpcBalanceClient(
-        createClusterBoundSolanaRpcClient({ network: getSolanaNetworkKind(network), rpcUrls: getSolanaRpcUrls(network) })
+        createSolanaPortfolioRpc({ network: getSolanaNetworkKind(network), rpcUrls: getSolanaRpcUrls(network) })
       )
     );
   }
@@ -67,22 +69,33 @@ export default class SolanaBalanceService {
     if (!network) return 'unknown';
 
     try {
-      const client = this.clientFor(network);
-
-      return await withTimeout(
-        (async (): Promise<UniversalWalletFunds> => {
-          await this.ensureServiceInfoVerified(client);
-          const { native, tokens, tokensUnavailable } = await client.getBalances(address);
-
+      return await withRequestTimeout(
+        async (signal): Promise<UniversalWalletFunds> => {
+          let balances;
+          if (this.injectedClient) {
+            await this.ensureServiceInfoVerified(this.injectedClient);
+            balances = await this.injectedClient.getBalances(address);
+          } else {
+            const rpc = createSolanaPortfolioRpc({
+              network: 'mainnet', rpcUrls: getSolanaRpcUrls(network),
+              fetchFn: (url, init) => {
+                signal.throwIfAborted();
+                return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+              },
+            });
+            const lamports = await rpc.getBalance(address);
+            if (lamports > 0) return 'funded';
+            balances = await createSolanaRpcBalanceClient(rpc).getBalances(address, lamports);
+          }
+          const { native, tokens, tokensUnavailable } = balances;
           if (BigInt(native.lamports) > 0n || tokens.some(({ amount }) => amount !== '0')) return 'funded';
-
           return tokensUnavailable ? 'unknown' : 'empty';
-        })(),
+        },
         SOLANA_FUNDS_PROBE_TIMEOUT_MS,
         () => new Error('solana_funds_probe_timeout')
       );
-    } catch (error) {
-      console.warn('Solana funds probe failed', error);
+    } catch {
+      console.warn('Solana funds probe failed');
 
       return 'unknown';
     }
@@ -140,18 +153,18 @@ export default class SolanaBalanceService {
           assetId: mint,
         })),
       ];
-    } catch (error) {
+    } catch {
       const cachedBalances = this.markCachedBalancesErrored(address, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Solana balance, keeping cached balances', error);
+        console.warn('Failed to fetch Solana balance, keeping cached balances');
 
         return cachedBalances;
       }
 
       this.setNativeBalance(address, network, undefined, APIItemState.ERROR);
 
-      console.warn('Failed to fetch Solana balance', error);
+      console.warn('Failed to fetch Solana balance');
 
       return [];
     }
@@ -289,8 +302,8 @@ export default class SolanaBalanceService {
         result[item.mint] = item;
         return result;
       }, {});
-    } catch (error) {
-      console.warn('Failed to fetch Solana token metadata', error);
+    } catch {
+      console.warn('Failed to fetch Solana token metadata');
 
       return {};
     }
@@ -310,11 +323,14 @@ export default class SolanaBalanceService {
         token: SolanaTokenBalance;
         amount: bigint;
         sourceAmount: bigint;
-        accountAddresses: string[];
+        accounts: { address: string; amount: bigint }[];
       }
     >();
 
+    const seen = new Set<string>();
     tokens.forEach((token) => {
+      if (seen.has(token.accountAddress)) throw new Error('duplicate_solana_token_account');
+      seen.add(token.accountAddress);
       if (!/^\d+$/.test(token.amount)) throw new Error(`invalid_solana_token_amount:${token.mint}`);
 
       const amount = BigInt(token.amount);
@@ -325,7 +341,7 @@ export default class SolanaBalanceService {
           token: { ...token },
           amount,
           sourceAmount: amount,
-          accountAddresses: [token.accountAddress],
+          accounts: [{ address: token.accountAddress, amount }],
         });
         return;
       }
@@ -339,21 +355,23 @@ export default class SolanaBalanceService {
       }
 
       existing.amount += amount;
-      existing.accountAddresses.push(token.accountAddress);
+      existing.accounts.push({ address: token.accountAddress, amount });
 
-      // Preserve the largest source account for the existing single-source
-      // transfer path. The full source set is stored alongside it.
+      // Keep the primary account for older consumers of the balance record.
       if (amount > existing.sourceAmount) {
         existing.token = { ...token };
         existing.sourceAmount = amount;
       }
     });
 
-    return [...aggregates.values()].map(({ token, amount, sourceAmount, accountAddresses }) => ({
+    return [...aggregates.values()].map(({ token, amount, sourceAmount, accounts }) => ({
       ...token,
       amount: amount.toString(),
       uiAmountString: this.formatRawTokenAmount(amount, token.decimals),
-      accountAddresses,
+      // Read the largest candidates first if there are more than one RPC batch can hold.
+      accountAddresses: accounts
+        .sort((a, b) => a.amount === b.amount ? 0 : a.amount > b.amount ? -1 : 1)
+        .map(({ address }) => address),
       sourceAmount: sourceAmount.toString(),
     })) as Array<SolanaTokenBalance & { accountAddresses: string[]; sourceAmount: string }>;
   }

@@ -208,15 +208,17 @@ export class TonSeedVault {
   /** TON accounts whose phrase does not open with the current master password. */
   readonly needsPreviousPassword = new Set<string>();
 
-  private work: Promise<unknown> = Promise.resolve();
+  private work: Promise<void> = Promise.resolve();
 
   constructor(private readonly owner: TonSeedOwner) {}
 
   // One vault operation at a time: a promotion or cleanup never interleaves with a password change.
   exclusive<T>(operation: () => Promise<T>): Promise<T> {
-    const result = this.work.catch(() => {}).then(operation);
+    const result = this.work.then(() => operation());
 
-    this.work = result.catch(() => {});
+    // Only the caller receives the result. The queue must retain neither a
+    // decrypted phrase nor an error and must advance after either outcome.
+    this.work = result.then(() => undefined, () => undefined);
 
     return result;
   }

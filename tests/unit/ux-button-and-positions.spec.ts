@@ -7,6 +7,8 @@ const mocks = vi.hoisted(() => ({
   pools: vi.fn(),
   farming: vi.fn(),
   markets: vi.fn(),
+  resetStake: vi.fn(),
+  clearPools: vi.fn(),
   updateStake: vi.fn(),
   updatePools: vi.fn(),
   push: vi.fn(),
@@ -20,8 +22,12 @@ vi.mock('@/router/routes', () => ({ Components: {} }));
 vi.mock('@/locales/useI18n', () => ({ useI18n: () => ({ t: (key: string) => key, tc: (key: string) => key }) }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => extension }));
-vi.mock('@/stores/staking', () => ({ useStakingStore: () => ({ updateStakingParams: mocks.updateStake }) }));
-vi.mock('@/stores/pools', () => ({ usePoolsStore: () => ({ updatePoolsParams: mocks.updatePools }) }));
+vi.mock('@/stores/staking', () => ({
+  useStakingStore: () => ({ $reset: mocks.resetStake, updateStakingParams: mocks.updateStake }),
+}));
+vi.mock('@/stores/pools', () => ({
+  usePoolsStore: () => ({ clearPoolsParams: mocks.clearPools, updatePoolsParams: mocks.updatePools }),
+}));
 vi.mock('@/extension/messaging/staking', () => ({ getStakingParams: mocks.staking }));
 vi.mock('@/extension/messaging/pools', () => ({ getPoolsParams: mocks.pools, getDemeterPools: mocks.farming }));
 vi.mock('@/extension/messaging/polkamarkt', () => ({ getPolkamarktSnapshot: mocks.markets }));
@@ -65,6 +71,7 @@ describe('wallet UX interactions', () => {
     expect(wrapper.text()).toContain('ux.incompletePositions');
     expect(wrapper.text()).not.toContain('ux.positionsEmpty');
     await wrapper.get('.refresh-positions').trigger('click');
+    await flushPromises();
     expect(mocks.staking).toHaveBeenCalledTimes(2);
     wrapper.unmount();
   });
@@ -87,6 +94,117 @@ describe('wallet UX interactions', () => {
     expect(mocks.updateStake).toHaveBeenCalledTimes(1);
     expect(mocks.updateStake).toHaveBeenCalledWith([]);
     wrapper.unmount();
+  });
+  it('ignores timed-out staking and pool replies and allows a fresh retry', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    const late = Promise.withResolvers<unknown[]>();
+    mocks.staking.mockResolvedValueOnce([{ network: 'sora mainnet', totalStake: '999' }]);
+    const wrapper = mount(DeFiHub, { global: { stubs } });
+    try {
+      await flushPromises();
+      expect(wrapper.text()).toContain('999');
+      vi.clearAllMocks();
+      mocks.staking.mockReturnValueOnce(late.promise);
+      mocks.pools.mockReturnValueOnce(late.promise);
+      await wrapper.get('.refresh-positions').trigger('click');
+      expect(wrapper.find('.position-row').exists()).toBe(false);
+      await vi.advanceTimersByTimeAsync(20_001);
+      expect(wrapper.text()).toContain('ux.incompletePositions');
+      late.resolve([]);
+      await flushPromises();
+      expect(mocks.updateStake).not.toHaveBeenCalled();
+      expect(mocks.updatePools).not.toHaveBeenCalled();
+
+      await wrapper.get('.refresh-positions').trigger('click');
+      await flushPromises();
+      expect(wrapper.text()).toContain('ux.positionsEmpty');
+      expect(mocks.updateStake).toHaveBeenCalledOnce();
+      expect(mocks.updatePools).toHaveBeenCalledOnce();
+    } finally {
+      wrapper.unmount();
+      vi.useRealTimers();
+    }
+  });
+  it('invalidates replies even if the wallet switches away and back in one tick', async () => {
+    const late = Promise.withResolvers<unknown[]>();
+    mocks.staking.mockReturnValueOnce(late.promise);
+    mocks.pools.mockReturnValueOnce(late.promise);
+    const wrapper = mount(DeFiHub, { global: { stubs } });
+    try {
+      await flushPromises();
+      accounts.selectedWallet.address = 'wallet-b';
+      accounts.selectedWallet.address = 'wallet-a';
+      await flushPromises();
+      late.resolve([{ network: 'sora mainnet', totalStake: '999' }]);
+      await flushPromises();
+      expect(wrapper.text()).toContain('ux.positionsEmpty');
+      expect(wrapper.text()).not.toContain('999');
+      expect(mocks.updateStake).toHaveBeenCalledExactlyOnceWith([]);
+      expect(mocks.updatePools).toHaveBeenCalledExactlyOnceWith([]);
+    } finally {
+      wrapper.unmount();
+    }
+  });
+  it('does not load without a wallet or retain old positions when a replacement load fails', async () => {
+    accounts.selectedWallet.address = '';
+    mocks.staking.mockResolvedValueOnce([{ network: 'sora mainnet', totalStake: '999' }]);
+    const wrapper = mount(DeFiHub, { global: { stubs } });
+    try {
+      await flushPromises();
+      expect(mocks.staking).not.toHaveBeenCalled();
+      expect(mocks.pools).not.toHaveBeenCalled();
+      expect(wrapper.text()).toContain('ux.positionsUnavailable');
+      accounts.selectedWallet.address = 'wallet-a';
+      await flushPromises();
+      expect(wrapper.text()).toContain('999');
+      const request = { networks: ['sora mainnet'], requirePositions: true };
+      expect(mocks.staking).toHaveBeenCalledExactlyOnceWith(request);
+      expect(mocks.pools).toHaveBeenCalledExactlyOnceWith(request);
+      vi.clearAllMocks();
+      mocks.staking.mockRejectedValueOnce(new Error('offline'));
+      mocks.pools.mockRejectedValueOnce(new Error('offline'));
+      accounts.selectedWallet.address = 'wallet-b';
+      await flushPromises();
+      expect(wrapper.text()).not.toContain('999');
+      expect(wrapper.text()).toContain('ux.incompletePositions');
+      expect(mocks.resetStake).toHaveBeenCalled();
+      expect(mocks.clearPools).toHaveBeenCalled();
+    } finally {
+      wrapper.unmount();
+    }
+  });
+  it('pauses while cached and reloads only the current wallet on activation', async () => {
+    const late = Promise.withResolvers<unknown[]>();
+    mocks.staking.mockReturnValueOnce(late.promise);
+    mocks.pools.mockReturnValueOnce(late.promise);
+    const wrapper = mount(
+      defineComponent({
+        components: { DeFiHub },
+        props: { visible: Boolean },
+        template: '<KeepAlive><DeFiHub v-if="visible" /></KeepAlive>',
+      }),
+      { props: { visible: true }, global: { stubs } }
+    );
+    try {
+      await flushPromises();
+      await wrapper.setProps({ visible: false });
+      late.resolve([]);
+      await flushPromises();
+      accounts.selectedWallet.address = 'wallet-b';
+      await flushPromises();
+      expect(mocks.staking).toHaveBeenCalledOnce();
+      expect(mocks.updateStake).not.toHaveBeenCalled();
+      expect(mocks.updatePools).not.toHaveBeenCalled();
+
+      await wrapper.setProps({ visible: true });
+      await flushPromises();
+      expect(mocks.staking).toHaveBeenCalledTimes(2);
+      expect(mocks.updateStake).toHaveBeenCalledOnce();
+      expect(mocks.updatePools).toHaveBeenCalledOnce();
+      expect(wrapper.text()).toContain('ux.positionsEmpty');
+    } finally {
+      wrapper.unmount();
+    }
   });
   it('labels DeFi entries the release policy keeps browse-only, without hiding them', async () => {
     const wrapper = mount(DeFiHub, { global: { stubs } });

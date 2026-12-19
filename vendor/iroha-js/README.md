@@ -26,6 +26,23 @@ This SDK encodes data model 4 with signed-transaction schema hash
 
 ## Reproduce
 
+After an immutable wallet install, run these commands from the wallet root.
+Supply the local Iroha repository containing the two pinned commits.
+
+```sh
+bash scripts/verify-vendored-iroha-source.sh /path/to/iroha
+node scripts/test-vendored-iroha-js-sdk-audit.mjs
+```
+
+The first command checks the installed files and rebuilds both archives from
+Git objects in a temporary directory with npm offline. It compares every byte.
+The second links the nine runtime imports in browser mode without executing
+the bundle. These checks cover the vendored wallet and its development peer.
+The cross-platform release also needs its own published archive and approved
+digest. The published-package validator checks a separate distribution layout.
+
+### Manual wallet rebuild
+
 With Node 24.19.0 and npm 11.21.3:
 
 ```sh

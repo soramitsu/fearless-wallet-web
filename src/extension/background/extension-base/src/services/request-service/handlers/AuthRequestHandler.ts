@@ -252,6 +252,17 @@ export class AuthRequestHandler {
     return structuredClone(this.authorizeCached);
   }
 
+  // Check the effective grant, including pending revocations, in the same turn as the post.
+  public mayPublishAccount(
+    url: string,
+    field: 'evmAuthorizedAccount' | 'solanaAuthorizedAccount' | 'irohaAuthorizedAccount',
+    address: string
+  ): boolean {
+    const grant = this.authorizeCached[stripUrl(url)];
+    return this.authorizeLoaded && !this.keyringService.isResetting && grant?.isAllowed === true &&
+      typeof address === 'string' && address.length > 0 && grant[field] === address;
+  }
+
   public async mutateAuthorizations(update: (entries: AuthUrls) => void): Promise<AuthUrls> {
     const resetRevision = this.keyringService.walletResetRevision;
     this.assertWalletAvailable(resetRevision);

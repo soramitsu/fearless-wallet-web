@@ -6,6 +6,7 @@ import {
   universalWalletNetworkKeys,
   type UniversalWalletNetworkFields,
 } from '@/util/universalWalletKeyringFields';
+import { irohaKeyAlgorithm } from '@/util/iroha';
 import { buildUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
 import {
   UNIVERSAL_WALLET_PASSWORD_NETWORKS,
@@ -94,7 +95,8 @@ export function matchUniversalWalletPassphrase(
 
   for (const passphrase of new Set([...candidates.filter(Boolean), ''])) {
     try {
-      const derived = deriveUniversalWalletNetworkFields(network, mnemonic, passphrase)[
+      const algorithm = network === 'iroha' ? irohaKeyAlgorithm(stored) : undefined;
+      const derived = deriveUniversalWalletNetworkFields(network, mnemonic, passphrase, algorithm)[
         identityKey[network] as keyof UniversalWalletNetworkFields
       ];
 
@@ -206,7 +208,8 @@ function withUniversalWalletAccounts(
 ): FWKeyringMeta {
   const fields = Object.assign(
     {},
-    ...networks.map((network) => deriveUniversalWalletNetworkFields(network, mnemonic, passphrase))
+    ...networks.map((network) => deriveUniversalWalletNetworkFields(network, mnemonic, passphrase,
+      network === 'iroha' && meta.irohaPublicKeyHex ? irohaKeyAlgorithm(meta.irohaPublicKeyHex) : undefined))
   ) as UniversalWalletNetworkFields;
   const replacedIds = networks.flatMap((network) => publicAccountIds[network]);
   const next: FWKeyringMeta = { ...meta, ...fields };

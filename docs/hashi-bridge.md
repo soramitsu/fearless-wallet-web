@@ -2,7 +2,7 @@
 
 HASHI is SORA's bridge to Ethereum: the `ethBridge` pallet on SORA mainnet and the bridge contracts on Ethereum
 mainnet. The wallet runs it itself, ported from Polkaswap (`polkaswap-exchange-web` `src/utils/bridge/eth`,
-`src/store/bridge`), with the wallet's own keys. Open it from Cross-chain → "Open the HASHI bridge".
+`src/store/bridge`), with the wallet's own keys. When enabled, open it from Cross-chain → "Open the HASHI bridge".
 
 ## What happens
 
@@ -46,7 +46,7 @@ The recipient is always the same wallet's other account; the user cannot type an
 
 ## Records and recovery
 
-The wallet saves each transaction hash in `fw:hashiTransfers` before broadcast. It checks open transfers every 20 seconds while the bridge screen is open and the release policy permits it. A wallet reset clears the ledger with the account records.
+The wallet saves each transaction hash in `fw:hashiTransfers` before broadcast. It checks open transfers every 20 seconds while the enabled bridge screen is open on mainnet. When transfers are paused, Cross-chain offers “View HASHI transfer history” only for the selected wallet with saved records. Opening history reads local records. Select “Refresh” to check their status without enabling approvals, deposits or claims. A wallet reset clears the ledger with the account records.
 
 | Status | Next step |
 |---|---|
@@ -56,8 +56,8 @@ The wallet saves each transaction hash in `fw:hashiTransfers` before broadcast. 
 | `claim-pending` | Finalized success or confirmed contract use completes the claim. A finalized revert allows another claim. |
 | `approve-pending` | Finalized approval enables the deposit. A finalized revert or explicit refusal ends the attempt. |
 | `ready-to-deposit` | User sends the deposit → `deposit-pending` |
-| `deposit-pending` | Finalized success advances to `awaiting-sora`. A finalized revert ends the deposit. A missing receipt keeps the deposit pending. |
-| `awaiting-sora` | `Done` on SORA → `complete` |
+| `deposit-pending` | Finalized success advances to `awaiting-sora`. A finalized revert ends the deposit. If Ethereum cannot supply a receipt, only a matching finalized credit on SORA can complete it. |
+| `awaiting-sora` | A finalized credit with matching deposit and request hashes, network, sender, recipient, asset and amount completes the transfer. |
 
 A pending transaction reserves the wallet against another send. The wallet checks the active account, authentication and release policy before signing and again before broadcast. An older deposit whose original hash was lost requires independent reconciliation.
 

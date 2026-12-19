@@ -675,3 +675,47 @@ describe('generated TON provenance', PBKDF2_SUITE, () => {
     await expect(exportTon(restarted, address, P2)).resolves.toEqual({ seed: phrase });
   });
 });
+
+describe('TON secret lifetime', PBKDF2_SUITE, () => {
+  it('returns a verified phrase without retaining it in the settled vault queue', async () => {
+    const { tonKeyring } = await wallet(P1, [record(UNIVERSAL, P1)]);
+    const { vault } = tonKeyring;
+    const verified = await vault.decryptVerified(UNIVERSAL.address, () => P1);
+    expect(verified === UNIVERSAL.phrase).toBe(true);
+    expect((await Reflect.get(vault, 'work')) === undefined).toBe(true);
+  });
+
+  it('does not keep a second copy of an exported phrase on the keyring', async () => {
+    const { tonKeyring } = await wallet(P1, [record(UNIVERSAL, P1)]);
+    const verified = await tonKeyring.decodeAccountMnemonic(UNIVERSAL.address, P1);
+    expect(verified === UNIVERSAL.phrase).toBe(true);
+    expect((await Reflect.get(tonKeyring, 'storeOperation')) === undefined).toBe(true);
+  });
+
+  it('calls the next operation with no arguments even after a sensitive result', async () => {
+    const { tonKeyring } = await wallet(P1, []);
+    const first = tonKeyring.withStoreLock(async () => UNIVERSAL.phrase);
+    const second = tonKeyring.vault.exclusive(async (...args: unknown[]) => args.length);
+    expect((await first) === UNIVERSAL.phrase).toBe(true);
+    expect(await second).toBe(0);
+  });
+
+  it('orders concurrent callers and confines a rejection to its own caller', async () => {
+    const { tonKeyring } = await wallet(P1, []);
+    const starts: number[] = [];
+    const error = new Error('fixture');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = tonKeyring.vault.exclusive(async () => {
+      starts.push(1);
+      await gate;
+      starts.push(2);
+      throw error;
+    });
+    const next = tonKeyring.withStoreLock(async () => { starts.push(3); return 'ready'; });
+    release();
+    await expect(first).rejects.toBe(error);
+    await expect(next).resolves.toBe('ready');
+    expect(starts).toEqual([1, 2, 3]);
+  });
+});

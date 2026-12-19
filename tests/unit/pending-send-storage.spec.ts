@@ -2,6 +2,7 @@ import { createStorageBitcoinPendingSendStore, type BitcoinPendingSend } from '@
 import { createStorageSolanaPendingSendStore, type SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
+import * as keyring from '@/util/bitcoinKeyring';
 import { buildBitcoinP2wpkhTransaction } from '@/util/bitcoinTransaction';
 
 const publicTransaction = (vout = 0) => buildBitcoinP2wpkhTransaction({
@@ -15,7 +16,21 @@ const publicTransaction = (vout = 0) => buildBitcoinP2wpkhTransaction({
 // derivation is covered separately and should not consume this test's timeout.
 let bitcoinTransactions: ReturnType<typeof publicTransaction>[];
 beforeAll(() => {
-  bitcoinTransactions = Array.from({ length: 55 }, (_, index) => publicTransaction(index));
+  // All 55 inputs use the same public vector and path. Derive its key once,
+  // then let the production builder sign each distinct outpoint as usual.
+  const key = keyring.deriveBitcoinKey({ mnemonicOrSeed: vectors.vectors[0].mnemonic });
+  // The builder wipes each signing buffer. Give it a fresh copy on every call.
+  const derive = vi.spyOn(keyring, 'deriveBitcoinKey').mockImplementation(() => ({
+    ...key,
+    privateKey: key.privateKey.slice(),
+  }));
+  try {
+    bitcoinTransactions = Array.from({ length: 55 }, (_, index) => publicTransaction(index));
+    expect(new Set(bitcoinTransactions.map(tx => tx.txid)).size).toBe(55);
+  } finally {
+    key.privateKey.fill(0);
+    derive.mockRestore();
+  }
 }, 60_000);
 
 // These stores are the durable duplicate-payment barrier after a worker restart.

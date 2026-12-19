@@ -58,6 +58,22 @@ describe('Universal Wallet registry network mapping', () => {
     });
   });
 
+  it('keeps TON Testnet selectable and isolated even after a stale v13 response', () => {
+    const networks = createUniversalWalletRegistryNetworks();
+    const main = networks.find((item) => item.chainId === 'ton:mainnet')!;
+    const map = { 'TON Testnet': { ...main, name: 'TON Testnet', chainId: '-3', favorite: ['wallet'] } } as Record<string, NetworkJson>;
+    mergeUniversalWalletRegistryNetworks(map, undefined);
+    mergeUniversalWalletRegistryNetworks(map, undefined);
+    expect(map['TON Testnet']).toBeUndefined();
+    expect(map['ton testnet']).toMatchObject({
+      active: false, disabled: false, favorite: ['wallet'], options: ['testnet'], chainId: 'ton:testnet',
+      assets: [expect.objectContaining({ precision: 9, priceId: '', id: main.assets[0].id })],
+      nodes: [{ name: 'ton-testnet-rpc', url: 'https://testnet.tonapi.io' }],
+      externalApi: { history: { url: 'https://testnet.tonapi.io' },
+        explorers: [expect.objectContaining({ url: 'https://testnet.tonviewer.com/{type}/{value}' })] },
+    });
+  });
+
   it('upgrades the offline Nexus row in place and preserves favorites', () => {
     const current = createUniversalWalletRegistryNetworks().find(({ chainId }) => chainId === 'sora:nexus:global')!;
     const map: Record<string, NetworkJson> = {

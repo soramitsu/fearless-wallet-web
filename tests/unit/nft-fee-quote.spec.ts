@@ -12,7 +12,7 @@ function fixture() {
   const quote = scope.run(() => useNftFeeQuote(tx, check))!;
   return { tx, pending, check, quote };
 }
-afterEach(() => scope.stop());
+afterEach(() => { scope.stop(); vi.useRealTimers(); });
 describe('NFT fee quote lifecycle', () => {
   it('invalidates a quote synchronously when the recipient changes', async () => {
     const { tx, pending, check, quote } = fixture();
@@ -43,10 +43,26 @@ describe('NFT fee quote lifecycle', () => {
     latest.resolve({ fee: '0.1', data: '0x' }); await latest.promise;
     expect(quote.error).toBeUndefined();
   });
-  it.each(['', 'NaN', 'Infinity', '-0.1'])('blocks malformed fee %s', async (fee) => {
+  it.each(['', 'NaN', 'Infinity', '-0.1', ' ', '0x10', '1e2'])('blocks malformed fee %s', async (fee) => {
     const { pending, quote } = fixture();
     pending.resolve({ fee, data: '0x' }); await pending.promise;
     expect(quote.error).toBe('estimationFailed');
+  });
+  it('expires an unanswered estimate and ignores a late reply after retrying the same transfer', async () => {
+    vi.useFakeTimers();
+    const { pending, check, quote } = fixture();
+    await vi.advanceTimersByTimeAsync(45_000);
+    expect(quote).toMatchObject({ error: 'estimationFailed', fee: '', pending: false });
+    const retry = deferred();
+    check.mockReturnValueOnce(retry.promise);
+    quote.retry();
+    expect(quote).toMatchObject({ error: undefined, fee: '', pending: true });
+    retry.resolve({ fee: '0.02', data: '0x' });
+    await retry.promise;
+    pending.resolve({ fee: '1', data: '0x' });
+    await pending.promise;
+    expect(quote).toMatchObject({ fee: '0.02', pending: false });
+    expect(vi.getTimerCount()).toBe(0);
   });
   it('handles provider rejection without publishing a zero-fee success', async () => {
     const { pending, quote } = fixture();

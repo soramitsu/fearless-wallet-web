@@ -233,6 +233,7 @@ import { Components } from '@/router/routes';
 import { useExtensionStore } from '@/stores/extension';
 import { useNetworksStore } from '@/stores/networks';
 import { useDappSigningKillSwitchStore } from '@/stores/dappSigningKillSwitch';
+import { unconfirmedMobileHash } from '@/util/evmTransaction';
 import {
   DAPP_SIGNING_FAMILY_NAMES,
   dappSigningFamilyOfQueue,
@@ -411,6 +412,15 @@ const act = async (action: 'approve' | 'reject') => {
       else notify({ title: t('addWallet.google.somethingWrong'), message: '', type: 'error' });
     }
   } catch (error) {
+    const reportedHash = unconfirmedMobileHash(error);
+    if (reportedHash) {
+      notify({
+        title: t('assets.transactionStatusUnknown'),
+        message: `${t('assets.transactionStatusUnknownDetails')} ${reportedHash}`,
+        type: 'info',
+      });
+      return;
+    }
     // The background refused a transfer to a destination that cannot deliver it, and the request is gone: say why.
     if (error instanceof Error && error.message.startsWith(CROSS_CHAIN_DESTINATION_RETIRED))
       notify({ title: t('signingReview.crossChainRefused'), message: '', type: 'error' });

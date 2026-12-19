@@ -1,19 +1,24 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { flushPromises, mount } from '@vue/test-utils';
-import { beforeEach, describe, expect, it, vi } from 'vitest';
-import akkadian from '@/locales/akk/translation.json';
-import egyptian from '@/locales/egy/translation.json';
-import english from '@/locales/en/translation.json';
-import russian from '@/locales/ru/translation.json';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { encodeIrohaI105Address } from '@/util/iroha';
+import { i18n, languageOptions } from '@/locales';
+import { bitcoinRecoveryMessages } from '@/locales/bitcoinRecoveryMessages';
+
 const mocks = vi.hoisted(() => ({
+  irohaAddress: '',
   copy: vi.fn(),
+  save: vi.fn(),
+  encode: vi.fn(),
   wallet: { address: 'public-wallet', name: 'Test wallet' },
   balances: [] as unknown[],
   accounts: [] as unknown[],
-  networks: [] as { name: string; assets: { symbol: string; id?: string; precision?: number }[]; ecosystem?: string; chainId?: string }[],
+  networks: [] as { name: string; assets: { symbol: string; id?: string; precision?: number }[]; ecosystem?: string; chainId?: string; disabled?: boolean }[],
 }));
 vi.mock('@/helpers', async (importOriginal) => ({ ...(await importOriginal<object>()), setClipboard: mocks.copy }));
+vi.mock('file-saver', () => ({ saveAs: mocks.save }));
+vi.mock('qrcode', () => ({ default: { toDataURL: mocks.encode } }));
 vi.mock('@/helpers/numbers', async (importOriginal) => ({ ...(await importOriginal<object>()), addNumbers: () => '1.1' }));
 vi.mock('@/helpers/currencies', async (importOriginal) => ({ ...(await importOriginal<object>()), getUtilityAsset: () => ({ symbol: 'DOT' }) }));
 vi.mock('@/util/BaseApi', () => ({
@@ -26,7 +31,7 @@ vi.mock('@/util/BaseApi', () => ({
 }));
 vi.mock('@/helpers/receiveAddress', () => ({
   receiveAddressForNetwork: (_wallet: unknown, _account: unknown, network: { name: string }) =>
-    `${network.name}-complete-public-address-0123456789abcdef`,
+    network.name === 'SORA Nexus' ? mocks.irohaAddress : `${network.name}-complete-public-address-0123456789abcdef`,
 }));
 vi.mock('@/stores/accounts', () => ({
   useAccountsStore: () => ({
@@ -54,6 +59,7 @@ vi.mock('@/consts/global', async (importOriginal) => ({ ...(await importOriginal
 vi.mock('@/screens/wallet&asset/TransferForm.vue', () => ({ default: { template: '<section><slot name="step2" /></section>' } }));
 import ReceiveForm from '@/screens/wallet&asset/ReceiveForm.vue';
 import SendForm from '@/screens/wallet&asset/SendForm.vue';
+import QR from '@/components/QR.vue';
 
 const translate = (key: string, params?: Record<string, unknown>) => (params ? `${key} ${JSON.stringify(params)}` : key);
 const globalFor = (params: Record<string, string>) => ({
@@ -119,8 +125,129 @@ describe('public transfer review data', () => {
   });
 });
 
+describe('Receive exports', () => {
+  const png = (address: string) => `data:image/png;base64,${btoa(address)}`;
+  const write = vi.fn();
+  const button = { props: ['disabled'], template: '<button :disabled="disabled" />' };
+  const open = () => mount(ReceiveForm, {
+    global: { ...global, components: { QR }, stubs: { ...global.stubs, QR: false, BorderButton: button, FButton: button } },
+  });
+  const dataUrl = (blob: Blob) => new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+
+  beforeEach(() => {
+    mocks.networks = ['Polkadot', 'Kusama'].map((name) => ({ name, assets: [] }));
+    mocks.balances = [];
+    mocks.save.mockReset();
+    mocks.encode.mockReset().mockImplementation(async (address: string) => png(address));
+    write.mockReset().mockResolvedValue(undefined);
+    vi.stubGlobal('navigator', { userAgent: 'Chrome', clipboard: { write } });
+    vi.stubGlobal('ClipboardItem', class {
+      constructor(public data: Record<string, Blob>) {}
+    });
+  });
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+  });
+
+  it('disables both exports until the current image is ready, including during a switch', async () => {
+    const wrapper = open();
+    await flushPromises();
+    const save = wrapper.get('[data-testid="saveQR"]');
+    const copy = wrapper.get('[data-testid="copyQR"]');
+    expect(save.attributes('disabled')).toBeUndefined();
+    let finish!: (value: string) => void;
+    mocks.encode.mockImplementationOnce(() => new Promise<string>((resolve) => { finish = resolve; }));
+    await wrapper.setData({ selectedNetwork: 'Kusama' });
+    expect(save.attributes('disabled')).toBeDefined();
+    expect(copy.attributes('disabled')).toBeDefined();
+    finish(png(wrapper.get('.full-address').text()));
+    await flushPromises();
+    expect(save.attributes('disabled')).toBeUndefined();
+    expect(copy.attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('saves the exact displayed PNG under the address at the click even across a network switch', async () => {
+    const wrapper = open();
+    await flushPromises();
+    const address = wrapper.get('.full-address').text();
+    const image = wrapper.get('img').attributes('src');
+    let finish: BlobCallback | undefined;
+    vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({ drawImage: vi.fn() } as never);
+    vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((callback) => { finish = callback; });
+    await wrapper.get('[data-testid="saveQR"]').trigger('click');
+    await wrapper.setData({ selectedNetwork: 'Kusama' });
+    finish?.(new Blob([address], { type: 'image/png' }));
+    await flushPromises();
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(expect.any(Blob), `${address}.png`);
+    expect(await dataUrl(mocks.save.mock.calls[0][0])).toBe(image);
+    wrapper.unmount();
+  });
+
+  it('copies the displayed PNG and only confirms a successful write on the same address', async () => {
+    const wrapper = open();
+    await flushPromises();
+    const copy = wrapper.get('[data-testid="copyQR"]');
+    write.mockRejectedValueOnce(new Error('clipboard denied'));
+    await copy.trigger('click');
+    await flushPromises();
+    expect(wrapper.get('[role="status"]').text()).toContain('ux.retry');
+    expect(wrapper.text()).not.toContain('common.copied');
+    await copy.trigger('click');
+    await flushPromises();
+    const item = write.mock.calls[1][0][0];
+    expect(await dataUrl(item.data['image/png'])).toBe(wrapper.get('img').attributes('src'));
+    expect(wrapper.get('[role="status"]').text()).toContain('common.copiedValue');
+    let finish!: (success: boolean) => void;
+    mocks.copy.mockReturnValueOnce(new Promise<boolean>((resolve) => { finish = resolve; }));
+    await wrapper.get('[data-testid="copyAddress"]').trigger('click');
+    await wrapper.setData({ selectedNetwork: 'Kusama' });
+    finish(true);
+    await flushPromises();
+    expect(wrapper.text()).not.toContain('common.copied');
+    wrapper.unmount();
+  });
+
+  it('hides unsupported PNG copy and offers a retry if QR generation fails', async () => {
+    vi.stubGlobal('ClipboardItem', undefined);
+    mocks.encode.mockRejectedValueOnce(new Error('cannot encode'));
+    const wrapper = open();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="copyQR"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="saveQR"]').attributes('disabled')).toBeDefined();
+    await wrapper.get('[data-testid="retryQR"]').trigger('click');
+    await flushPromises();
+    expect(wrapper.get('img').attributes('src')).toBe(png(wrapper.get('.full-address').text()));
+    expect(wrapper.get('[data-testid="saveQR"]').attributes('disabled')).toBeUndefined();
+    wrapper.unmount();
+  });
+
+  it('does not report a copied address if the browser refuses or lacks text clipboard access', async () => {
+    const { setClipboard } = await vi.importActual<typeof import('@/helpers')>('@/helpers');
+    const wrapper = open();
+    const copy = wrapper.get('[data-testid="copyAddress"]');
+    const writeText = vi.fn().mockRejectedValueOnce(new Error('permission denied')).mockResolvedValue(undefined);
+    for (const clipboard of [undefined, { writeText }, { writeText }]) {
+      vi.stubGlobal('navigator', { clipboard });
+      mocks.copy.mockImplementationOnce(setClipboard);
+      await copy.trigger('click');
+      await flushPromises();
+      expect(wrapper.get('[role="status"]').text()).toBe(writeText.mock.calls.length === 2 ? 'common.copied' : 'ux.retry');
+    }
+    expect(writeText).toHaveBeenLastCalledWith(wrapper.get('.full-address').text());
+    wrapper.unmount();
+  });
+});
+
 describe('network-explicit Receive', () => {
   beforeEach(() => {
+    mocks.irohaAddress = encodeIrohaI105Address('11'.repeat(32), 'nexus');
     mocks.networks = [
       { name: 'Ethereum', assets: [{ symbol: 'eth' }] },
       { name: 'Polkadot', assets: [{ symbol: 'dot' }] },
@@ -190,6 +317,17 @@ describe('network-explicit Receive', () => {
     wrapper.unmount();
   });
 
+  it('withholds disabled networks on asset entry and in the picker', () => {
+    mocks.networks.find(({ name }) => name === 'Kusama')!.disabled = true;
+    const wrapper = mount(ReceiveForm, { global: globalFor({ assetId: KSM, network: 'Kusama' }) });
+    expect(wrapper.find('[data-qr]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="copyAddress"]').exists()).toBe(false);
+    expect(wrapper.text()).toContain('walletHome.picker.addressUnavailable');
+    const vm = wrapper.vm as unknown as { assetNetworks: { name: string }[] };
+    expect(vm.assetNetworks.map(({ name }) => name)).toEqual(['Kusama AssetHub', 'Encointer on Kusama']);
+    wrapper.unmount();
+  });
+
   it('resolves the canonical id from the portfolio without offering unrelated networks', async () => {
     const wrapper = mount(ReceiveForm, { global: globalFor({ assetId: '1984', network: 'Polkadot AssetHub' }) });
     await flushPromises();
@@ -207,6 +345,18 @@ describe('network-explicit Receive', () => {
 
     expect(wrapper.get('[data-testid="receiveOnlyOnNetwork"]').text()).toContain('"symbol":"KSM"');
     expect(wrapper.get('[data-testid="receiveOnlyOnNetwork"]').text()).toContain('"network":"Kusama"');
+    wrapper.unmount();
+  });
+
+  it.each([32, 1952, 2592])('withholds copy and QR for an unverified Nexus account of size %i', async (size) => {
+    mocks.irohaAddress = size === 32 ? 'malformed-address' : encodeIrohaI105Address('01'.repeat(size), 'nexus');
+    // Without a recognized network id the wallet cannot verify a new suite.
+    const wrapper = mount(ReceiveForm, { global: globalFor({ assetId: 'xor-nexus', network: 'SORA Nexus' }) });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="nexusReceiveUnavailable"]').text()).toContain('nexusKey.unavailable');
+    expect(wrapper.find('[data-testid="copyAddress"]').exists()).toBe(false);
+    expect(wrapper.find('[data-qr]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="saveQR"]').exists()).toBe(false);
     wrapper.unmount();
   });
 
@@ -324,7 +474,11 @@ describe('Receive starting from a network', () => {
     mocks.networks = [{ name: 'Bitcoin', ecosystem: 'bitcoin', assets: [{ id: 'btc', symbol: 'btc' }] }];
     mocks.accounts = [{ address: mocks.wallet.address, universalWallet: { publicAccounts: [{ ecosystem: 'bitcoin', address: 'bc1-base-address' }] } }];
     const bitcoin = group('btc', 'Bitcoin', 'btc');
-    Object.assign(bitcoin.balances[0], { bitcoinNextReceiveAddress: 'bc1-next-address' });
+    Object.assign(bitcoin.balances[0], {
+      address: mocks.wallet.address,
+      bitcoinAddresses: [{ change: 0, index: 0, address: 'Bitcoin-complete-public-address-0123456789abcdef' }],
+      bitcoinNextReceiveAddress: 'bc1-next-address',
+    });
     mocks.balances = [bitcoin];
     const wrapper = mountNetwork('Bitcoin');
 
@@ -332,6 +486,23 @@ describe('Receive starting from a network', () => {
     await wrapper.get('[data-testid="receiveToken"]').trigger('click');
     await wrapper.get('[data-value="btc"]').trigger('click');
     expect(wrapper.get('[data-qr]').attributes('data-payload')).toBe('bc1-next-address');
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['another-wallet', 'Bitcoin-complete-public-address-0123456789abcdef'],
+    [mocks.wallet.address, 'another-bitcoin-account'],
+  ])('ignores Bitcoin discovery for a different owner or receiving branch (%s, %s)', (owner, base) => {
+    mocks.networks = [{ name: 'Bitcoin', ecosystem: 'bitcoin', assets: [{ id: 'btc', symbol: 'btc' }] }];
+    const bitcoin = group('btc', 'Bitcoin', 'btc');
+    Object.assign(bitcoin.balances[0], {
+      address: owner,
+      bitcoinAddresses: [{ change: 0, index: 0, address: base }],
+      bitcoinNextReceiveAddress: 'bc1-next-address',
+    });
+    mocks.balances = [bitcoin];
+    const wrapper = mount(ReceiveForm, { global: globalFor({ network: 'Bitcoin', assetId: 'btc' }) });
+    expect(wrapper.get('[data-qr]').attributes('data-payload')).toBe('Bitcoin-complete-public-address-0123456789abcdef');
     wrapper.unmount();
   });
 
@@ -434,6 +605,8 @@ describe('Send flow strings in every shipped locale', () => {
   // key cannot silently fall back to English (common.network once did in Russian).
   const sources = [
     'src/screens/wallet&asset/SendForm.vue',
+    'src/screens/wallet&asset/asset/BitcoinRecovery.vue',
+    'src/screens/wallet&asset/EditAddressBook.vue',
     'src/screens/wallet&asset/TransferForm.vue',
     'src/screens/wallet&asset/ConfirmationPasswordPopup.vue',
     'src/helpers/transferErrors.ts',
@@ -456,15 +629,25 @@ describe('Send flow strings in every shipped locale', () => {
     key.split('.').reduce<unknown>((node, part) => (node as Record<string, unknown> | undefined)?.[part], messages);
 
   it('finds the keys it checks', () => {
-    expect(keys).toEqual(expect.arrayContaining(['common.network', 'assets.transactionUnconfirmed', 'assets.bitcoinPreviousSendOnNetwork']));
+    expect(keys).toEqual(
+      expect.arrayContaining([
+        'common.network',
+        'assets.transactionUnconfirmed',
+        'assets.bitcoinPreviousSendOnNetwork',
+        ...Object.keys(bitcoinRecoveryMessages['en-EN'].assets).map((key) => `assets.${key}`),
+      ])
+    );
   });
 
-  it.each([
-    ['en', english],
-    ['ru', russian],
-    ['egy', egyptian],
-    ['akk', akkadian],
-  ])('translates every Send flow key in %s', (_, messages) => {
+  // Inspect the registered locale directly. Calling t() here could hide
+  // missing messages by silently falling back to a different language.
+  it.each(languageOptions.map(({ value }) => value))('registers every Send flow key in %s', (lang) => {
+    const messages = i18n.global.getLocaleMessage(lang);
     expect(keys.filter((key) => typeof lookup(messages, key) !== 'string')).toEqual([]);
+    const recovery = bitcoinRecoveryMessages[lang === 'ru-RU' ? lang : 'en-EN'].assets;
+    for (const [key, warning] of Object.entries(recovery)) {
+      expect(lookup(messages, `assets.${key}`)).toBe(warning);
+      expect(warning.trim()).not.toBe('');
+    }
   });
 });

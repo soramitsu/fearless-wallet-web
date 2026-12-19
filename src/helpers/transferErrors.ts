@@ -1,6 +1,17 @@
-// Bitcoin and Solana send outcomes the background reports by code, shared by
+import type { BasicTxResponse } from '@extension-base/background/types/types';
+
+// A missing result cannot tell us whether a transaction reached the network.
+export const TRANSFER_CONFIRMATION_LOST = 'transfer_confirmation_lost';
+
+export function lostTransferConfirmation(): BasicTxResponse {
+  return { status: false, outcome: 'unknown', errors: [{ message: TRANSFER_CONFIRMATION_LOST }] };
+}
+
+// Send outcomes the background reports by code, shared by
 // the Send screen (quote errors) and the result screen (send failures).
 export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  iroha_signing_algorithm_unavailable: 'nexusKey.signingUnavailable',
+  iroha_recipient_algorithm_unavailable: 'nexusKey.recipientUnavailable',
   bitcoin_amount_below_dust: 'assets.bitcoinAmountBelowDust',
   bitcoin_broadcast_ambiguous: 'assets.bitcoinBroadcastUnconfirmed',
   bitcoin_broadcast_rejected: 'assets.bitcoinBroadcastRejected',
@@ -16,6 +27,8 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   solana_insufficient_funds: 'assets.insufficientBalanceGeneric',
   solana_insufficient_sol_for_fee: 'assets.solanaInsufficientSolForFee',
   solana_insufficient_token_balance: 'assets.insufficientBalanceGeneric',
+  solana_token_plan_changed: 'assets.solanaPlanChanged',
+  solana_token_source_limit: 'assets.solanaSourceLimit',
   solana_previous_send_pending: 'assets.solanaPreviousSendPending',
   solana_previous_send_unverified: 'assets.solanaPreviousSendUnverified',
   solana_recipient_off_curve: 'assets.solanaRecipientOffCurve',
@@ -27,6 +40,7 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   solana_transaction_expired: 'assets.solanaTransactionExpired',
   solana_transaction_failed: 'assets.solanaTransactionFailed',
   solana_transfer_disabled: 'common.featureOff',
+  ton_transfer_review_required: 'assets.solanaPlanChanged',
 });
 
 // The account is in the wallet but its key waits for a password or phrase (Account access). Every screen
@@ -37,11 +51,40 @@ export const ACCOUNT_ACCESS_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> 
   ton_seed_needs_previous_password: 'accountAccess.previousPasswordRequired',
 });
 
+// Only these literal codes may cross the local EVM signing boundary. A
+// provider or key library can include sensitive inputs in a thrown value.
+// Read a data property once, without invoking accessors or coercion hooks.
+export function publicEvmTransferError(error: unknown): string {
+  let message: unknown = error;
+  if (error !== null && typeof error === 'object') {
+    try {
+      const descriptor = Object.getOwnPropertyDescriptor(error, 'message');
+      message = descriptor && Object.hasOwn(descriptor, 'value') ? descriptor.value : undefined;
+    } catch {
+      return 'transfer_failed';
+    }
+  }
+
+  switch (message) {
+    case 'legacy_password_required':
+    case 'previous_password_required':
+    case 'ton_seed_needs_previous_password':
+    case 'transfer_fee_approval_required':
+    case 'transfer_fee_changed':
+    case 'transfer_fee_unavailable':
+    case 'Wallet changed during transfer. Start again after unlocking.':
+      return message;
+    default:
+      return 'transfer_failed';
+  }
+}
+
 /** The message key for an Account access error, or undefined for any other error. */
 export function getAccountAccessErrorLocaleKey(error: unknown): string | undefined {
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : undefined;
 
-  return message ? ACCOUNT_ACCESS_ERROR_LOCALE_KEYS[message] : undefined;
+  return typeof message === 'string' && Object.hasOwn(ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, message)
+    ? ACCOUNT_ACCESS_ERROR_LOCALE_KEYS[message] : undefined;
 }
 
 const TRANSFER_ERROR_LOCALE_KEYS: Record<string, string> = {
@@ -89,7 +132,7 @@ const TRANSFER_ERROR_LOCALE_KEYS: Record<string, string> = {
 const ESTIMATE_FEE_ERROR = 'common.estimateFeeError';
 
 function getTransferErrorLocaleKey(message: string | undefined): string {
-  if (!message) return ESTIMATE_FEE_ERROR;
+  if (!message || !Object.hasOwn(TRANSFER_ERROR_LOCALE_KEYS, message)) return ESTIMATE_FEE_ERROR;
 
   return TRANSFER_ERROR_LOCALE_KEYS[message] ?? ESTIMATE_FEE_ERROR;
 }

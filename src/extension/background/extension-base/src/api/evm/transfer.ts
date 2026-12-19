@@ -1,10 +1,11 @@
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
-import { type TransactionRequest, Transaction, Wallet, getAddress, isError, parseEther, parseUnits } from 'ethers';
+import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
 import { type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
 import { state } from '@extension-base/background/handlers';
 import { type BalanceItem } from '@extension-base/api/evm/types';
 import type State from '@extension-base/background/handlers/State';
 import { withTimeout } from '@/util/endpointFailover';
+import { publicEvmTransferError } from '@/helpers/transferErrors';
 
 export type HandleBasicTx = (data: BasicTxResponse) => void;
 
@@ -22,22 +23,18 @@ interface TransactionObject {
 }
 
 interface MakeTransferParams extends TransferParams {
-  privateKey: string;
+  acquireKey: () => string;
   /**
    * The network fee the Send screen showed, in the native coin. It is a ceiling, as for Bitcoin, Solana and Iroha:
    * fee data the node returns at send time cannot raise what the transfer may cost.
    */
-  approvedMaxFee?: string;
+  approvedMaxFee: string;
   finalGuard?: () => void;
   callback?: (data: BasicTxResponse) => void;
 }
 
 export interface HandleTransferProps extends MakeTransferParams {
   tx: TransactionRequest;
-}
-
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
 }
 
 /** The most this transaction can pay in network fees: its gas limit at the highest gas price it allows. */
@@ -55,13 +52,18 @@ const EVM_SEND_TIMEOUT_MS = 30_000;
 const EVM_SEND_LOOKUPS = 4;
 const EVM_SEND_LOOKUP_INTERVAL_MS = 2_500;
 
+// Race only the reads before signing. Timing out the entire send would let a late reply resume and broadcast it.
+const prepareWithin = <T>(read: Promise<T>) =>
+  withTimeout(read, EVM_SEND_TIMEOUT_MS, () => new Error('evm_prepare_timeout'));
+
 // The node has the transaction already, or its nonce is used, maybe by this very transaction. Geth and Erigon say
 // "already known" and "nonce too low", Besu "Known transaction", Nethermind "AlreadyKnown" and "OldNonce".
 const KNOWN_TRANSACTION_ANSWER =
   /already ?known|(?<!un)known ?transaction|already ?imported|already ?exists|nonce ?(?:is ?)?too ?low|old ?nonce|nonce ?(?:has ?)?already ?(?:been ?)?used/iu;
-// The node, or a gateway in front of it, was too busy to say whether it took the transaction.
+// A gateway can wrap its own HTTP or connection failure in a JSON-RPC error after the node took the transaction.
 const BUSY_ANSWER = /rate ?limit|rate exceeded|too many requests?|request limit|capacity|timeout|timed out|internal error/iu;
-const BUSY_ANSWER_CODES: ReadonlySet<unknown> = new Set([429, -32005, -32603]);
+const TRANSPORT_ANSWER = /bad gateway|service unavailable|connection (?:reset|closed|lost)|disconnect|unexpected EOF|ECONNRESET/iu;
+const BUSY_ANSWER_CODES: ReadonlySet<unknown> = new Set([408, 429, 500, 502, 503, 504, -32005, -32603]);
 // ethers raises these for a node's JSON-RPC error answer, and keeps the answer's error object on them.
 const NODE_ANSWER_ERROR_CODES: ReadonlySet<unknown> = new Set([
   'INSUFFICIENT_FUNDS',
@@ -85,11 +87,16 @@ function nodeErrorAnswer(error: unknown): { code?: unknown; message: string } | 
 
 /** Whether the node answered that it does not take the transaction. Any other failure may come after it did. */
 function isNodeRefusal(error: unknown): boolean {
-  const answer = nodeErrorAnswer(error);
+  try {
+    const answer = nodeErrorAnswer(error);
 
-  if (!answer || isError(error, 'NONCE_EXPIRED') || BUSY_ANSWER_CODES.has(answer.code)) return false;
+    if (!answer || isError(error, 'NONCE_EXPIRED') || BUSY_ANSWER_CODES.has(answer.code)) return false;
 
-  return !KNOWN_TRANSACTION_ANSWER.test(answer.message) && !BUSY_ANSWER.test(answer.message);
+    return !KNOWN_TRANSACTION_ANSWER.test(answer.message) && !BUSY_ANSWER.test(answer.message) && !TRANSPORT_ANSWER.test(answer.message);
+  } catch {
+    // An unreadable response is not evidence that the node refused the transaction.
+    return false;
+  }
 }
 
 /** Whether the network has the transaction. Asked of its current provider: the one that sent may be destroyed. */
@@ -111,8 +118,8 @@ async function findSentTransaction(networkKey: string, hash: string): Promise<bo
       if (found && typeof found === 'object' && String((found as { hash?: unknown }).hash).toLowerCase() === hash) {
         return true;
       }
-    } catch (error) {
-      console.warn(error);
+    } catch {
+      // Continue the bounded lookup without logging the provider response.
     }
 
     if (!next) return false;
@@ -136,12 +143,8 @@ async function submitEvmTransaction(api: EvmProvider, serialized: string, hash: 
     );
 
     if (typeof answer === 'string' && answer.toLowerCase() === hash) return true;
-
-    console.warn('Unexpected eth_sendRawTransaction answer', answer);
   } catch (error) {
     if (isNodeRefusal(error)) throw error;
-
-    console.warn(error);
   }
 
   return false;
@@ -164,36 +167,92 @@ export async function sendDappEvmTransaction(api: EvmProvider, signed: string): 
   return hash;
 }
 
+interface ReviewedCall {
+  owner: string;
+  chainId: bigint;
+  to: string;
+  value: bigint;
+  data: string;
+  gasLimit?: bigint;
+}
+
+// These local sends never request blob fees, delegation or an access list.
+// The NFT sender leaves the gas limit unset and supplies a reviewed fee cap.
+function matchesEvmCall(expected: ReviewedCall, signer: string, transaction: Transaction): boolean {
+  return expected.chainId > 0n && signer === expected.owner &&
+    transaction.chainId === expected.chainId && transaction.to === expected.to &&
+    transaction.value === expected.value && transaction.data === expected.data &&
+    transaction.gasLimit > 0n && (expected.gasLimit === undefined || transaction.gasLimit === expected.gasLimit) &&
+    (transaction.type === 0 || transaction.type === 1 || transaction.type === 2) &&
+    (transaction.accessList?.length ?? 0) === 0 && transaction.authorizationList == null && transaction.signature == null;
+}
+
+// Native, token and NFT sends all check the transaction that will actually be signed.
+// No await or provider access while a private signing object is in scope.
+function signCheckedCall(owner: string, digest: string, acquireKey: () => string, finalGuard?: () => void) {
+  const wallet = new Wallet(acquireKey());
+  if (wallet.address !== owner) throw new Error('Transaction from address mismatch');
+  finalGuard?.();
+  return wallet.signingKey.sign(digest);
+}
+
+export async function signAndSendEvmTransaction({
+  api: web3Api,
+  networkKey,
+  acquireKey,
+  tx,
+  finalGuard,
+  approvedMaxFee,
+}: Pick<HandleTransferProps, 'networkKey' | 'acquireKey' | 'tx' | 'finalGuard' | 'approvedMaxFee'> & { api?: EvmProvider }) {
+  finalGuard?.();
+  if (!web3Api) throw new Error(`Unknown network ${networkKey}`);
+  if (typeof approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
+  const cap = parseEther(approvedMaxFee);
+  if (cap < 0n) throw new Error('transfer_fee_approval_required');
+  if (typeof tx.from !== 'string' || typeof tx.to !== 'string' || typeof tx.chainId !== 'bigint')
+    throw new Error('transfer_failed');
+  // Take only primitive values before handing the draft to asynchronous SDK code.
+  const expected: ReviewedCall = {
+    owner: getAddress(tx.from),
+    chainId: tx.chainId,
+    to: getAddress(tx.to),
+    value: BigInt(tx.value ?? 0n),
+    data: (tx.data ?? '0x').toLowerCase(),
+    gasLimit: tx.gasLimit == null ? undefined : BigInt(tx.gasLimit),
+  };
+  // Population only requires the public address. Even a late provider
+  // response after a timeout has no handle to unlock or export a key.
+  const signer = new VoidSigner(expected.owner, web3Api);
+  const populated = await prepareWithin(signer.populateTransaction(tx));
+  const { from, ...unsigned } = populated;
+  if (from != null && getAddress(from) !== signer.address) throw new Error('Transaction from address mismatch');
+  const transaction = Transaction.from(unsigned);
+  if (maximumEvmNetworkFee(transaction) > cap) throw new Error('transfer_fee_changed');
+  if (!matchesEvmCall(expected, signer.address, transaction)) throw new Error('transfer_failed');
+  const digest = transaction.unsignedHash;
+  finalGuard?.();
+  transaction.signature = signCheckedCall(expected.owner, digest, acquireKey, finalGuard);
+  finalGuard?.();
+  const transactionHash = transaction.hash!;
+
+  const accepted = await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash);
+  return { accepted, transactionHash };
+}
+
 export async function handleTransfer({
   callback,
   networkKey,
-  privateKey,
+  acquireKey,
   tx,
   finalGuard,
   approvedMaxFee,
 }: HandleTransferProps): Promise<void> {
   const web3Api = state.getEvmApi(networkKey)?.api;
-  const signer = new Wallet(privateKey, web3Api);
-
   try {
-    finalGuard?.();
-    const populated = await signer.populateTransaction(tx);
-    // populateTransaction resolves names, nonce, fees and chain ID. Signing
-    // those resolved fields synchronously keeps reset from entering an extra
-    // promise gap inside Wallet.signTransaction before the crypto operation.
-    const { from, ...unsigned } = populated;
-    if (from != null && getAddress(from) !== signer.address) throw new Error('Transaction from address mismatch');
-    const transaction = Transaction.from(unsigned);
-    if (approvedMaxFee !== undefined && maximumEvmNetworkFee(transaction) > parseEther(approvedMaxFee))
-      throw new Error('transfer_fee_changed');
-    const digest = transaction.unsignedHash;
-    finalGuard?.();
-    transaction.signature = signer.signingKey.sign(digest);
-    finalGuard?.();
-    if (!web3Api) throw new Error(`Unknown network ${networkKey}`);
-    const transactionHash = transaction.hash!;
-
-    if (!(await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash))) {
+    const { accepted, transactionHash } = await signAndSendEvmTransaction({
+      api: web3Api, networkKey, acquireKey, tx, finalGuard, approvedMaxFee,
+    });
+    if (!accepted) {
       // The network may still take it: the Send screen shows the hash to check before sending again.
       callback?.({
         status: false,
@@ -207,15 +266,14 @@ export async function handleTransfer({
 
     callback?.({ status: true });
   } catch (error: unknown) {
-    if (error instanceof WalletResetContextChanged) throw error;
-    console.warn(error);
+    if (WalletResetContextChanged.is(error)) throw new WalletResetContextChanged();
 
     callback?.({
       status: false,
       errors: [
         {
           code: TransferErrorCode.TRANSFER_ERROR,
-          message: getErrorMessage(error),
+          message: publicEvmTransferError(error),
         },
       ],
     });
@@ -223,11 +281,9 @@ export async function handleTransfer({
 }
 
 export function calcEvmFees(maxFee: bigint | null, baseFee: bigint | null | undefined, gasLimit: bigint): bigint {
-  const baseFeePerGas = baseFee ?? BigInt(0);
-  const maxFeePerGasPrep = maxFee ?? BigInt(0);
-  const prepGasPrice = maxFeePerGasPrep + baseFeePerGas;
+  if (maxFee == null || gasLimit <= 0n) throw new Error('transfer_fee_unavailable');
 
-  return prepGasPrice * gasLimit;
+  return (maxFee + (baseFee ?? 0n)) * gasLimit;
 }
 
 async function getUtilityTransactionObject(params: TransferParams, forQuote = false): Promise<TransactionObject> {
@@ -252,8 +308,6 @@ async function getUtilityTransactionObject(params: TransferParams, forQuote = fa
     // The Send screen also prices 1 coin before an amount is entered, and amounts above the balance: such a quote
     // prices a zero-value transfer. A send only signs a gas limit estimated for its own value.
     if (!forQuote) throw error;
-
-    console.info(error);
 
     return web3Api.provider.estimateGas({ from, to });
   });
@@ -299,18 +353,6 @@ async function getERC20TransactionObject(params: TransferParams, state: State): 
   return { tx: transactionObject, fee: estimateFee };
 }
 
-async function makeUtilityTransfer(params: MakeTransferParams): Promise<void> {
-  const { tx } = await getUtilityTransactionObject(params);
-
-  return handleTransfer({ ...params, tx });
-}
-
-async function makeERC20Transfer(params: MakeTransferParams, state: State) {
-  const { tx } = await getERC20TransactionObject(params, state);
-
-  return handleTransfer({ ...params, tx });
-}
-
 export function getEVMTransactionObject(params: TransferParams, state: State): Promise<TransactionObject> {
   if (params.balance.isUtility) return getUtilityTransactionObject(params, true);
 
@@ -345,20 +387,45 @@ export async function quoteEVMTransfer(params: TransferParams, state: State): Pr
   }
 }
 
-export async function makeEVMTransfer(params: MakeTransferParams, state: State): Promise<void> {
+export async function makeEVMTransfer(params: MakeTransferParams & { approvedChainId: bigint }, state: State): Promise<void> {
   const resetGuard = captureWalletResetGuard(state);
-  const callerGuard = params.finalGuard;
-  params = { ...params, finalGuard: () => { resetGuard(); callerGuard?.(); } };
-  const transfer = params.balance.isUtility ? makeUtilityTransfer(params) : makeERC20Transfer(params, state);
+  const { balance, networkKey, from, to, amount, approvedChainId } = params;
+  const native = !!balance.isUtility;
+  const target = getAddress(native ? to : balance.id);
+  const units = native ? parseEther(amount) : parseUnits(amount, balance.precision);
+  if (units <= 0n || units >= 1n << 256n || getAddress(from) === ZeroAddress ||
+    getAddress(to) === ZeroAddress || target === ZeroAddress) throw new Error('transfer_failed');
+  const value = native ? units : 0n;
+  const data = native ? '0x' : new Interface(['function transfer(address,uint256)'])
+    .encodeFunctionData('transfer', [to, units]);
+  const request = { balance, networkKey, from, to, amount };
+  const { tx } = await prepareWithin(
+    balance.isUtility ? getUtilityTransactionObject(request) : getERC20TransactionObject(request, state)
+  );
 
-  return transfer.finally(() => {
-    setTimeout(() => {
-      state.balanceService.evmBalanceService.fetchBalance({
-        ethereumAddress: params.from,
-        assetId: params.balance.id,
-        force: true,
-        networks: [params.networkKey],
-      });
-    }, 8000);
+  // The simulated call must match the reviewed amount and recipient, even if
+  // the token interface or an estimator supplied a different call.
+  if (approvedChainId <= 0n || typeof tx.to !== 'string' || getAddress(tx.to) !== target ||
+    (tx.data ?? '0x').toLowerCase() !== data || (tx.value ?? 0n) !== value || tx.gasLimit == null)
+    throw new Error('transfer_failed');
+
+  await handleTransfer({
+    ...params,
+    tx: { ...tx, from, chainId: approvedChainId },
+    finalGuard: () => { resetGuard(); params.finalGuard?.(); },
   });
+
+  setTimeout(async () => {
+    try {
+      resetGuard();
+      await state.balanceService.evmBalanceService.fetchBalance({
+        ethereumAddress: from,
+        assetId: balance.id,
+        force: true,
+        networks: [networkKey],
+      });
+    } catch {
+      // A failed background refresh cannot change the submitted result.
+    }
+  }, 8000);
 }

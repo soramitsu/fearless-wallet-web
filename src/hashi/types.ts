@@ -36,7 +36,7 @@ export type HashiTransferStatus =
   | 'claim-pending'
   /** Ethereum → SORA: an ERC-20 approval left the wallet; waiting for Ethereum to mine it. */
   | 'approve-pending'
-  /** Ethereum → SORA: the approval is mined. The user sends the deposit. */
+  /** Ethereum → SORA: a confirmed reset may still require an exact approval before the deposit. */
   | 'ready-to-deposit'
   /** Ethereum → SORA: the deposit left the wallet; waiting for Ethereum to mine it. */
   | 'deposit-pending'
@@ -106,7 +106,10 @@ export type HashiErrorCode =
   | 'hashi_insufficient_xor_fee'
   | 'hashi_insufficient_eth_fee'
   | 'hashi_insufficient_bridge_liquidity'
+  | 'hashi_storage_unavailable'
+  | 'hashi_wallet_changed'
   | 'hashi_fee_changed'
+  | 'hashi_approval_changed'
   | 'hashi_fee_unavailable'
   | 'hashi_previous_transfer_unresolved'
   | 'hashi_transfer_not_found'
@@ -173,6 +176,9 @@ export interface ResponseHashiQuote {
 }
 
 export interface RequestHashiTransfer {
+  /** Both accounts of the reviewed quote. Never substitute the wallet selected after review. */
+  soraAddress: string;
+  ethereumAddress: string;
   direction: HashiDirection;
   assetId: string;
   amount: string;
@@ -184,7 +190,9 @@ export interface RequestHashiTransfer {
 
 export interface RequestHashiContinue {
   id: string;
-  /** The Ethereum fee the user approved for the claim or the deposit, in wei. */
+  /** Set only when the user explicitly reviewed an ERC-20 approval, in token base units. */
+  approvalAmount?: string;
+  /** The Ethereum fee the user approved for this step, in wei. */
   approvedEthereumFee: string;
 }
 
@@ -193,6 +201,8 @@ export interface RequestHashiContinueQuote {
 }
 
 export interface ResponseHashiContinueQuote {
+  /** Present only when the next transaction is an approval instead of a deposit. */
+  approvalAmount?: string;
   ok: boolean;
   errors: HashiErrorCode[];
   ethereumFee?: string;
@@ -207,6 +217,13 @@ export interface ResponseHashiTransfer {
   accountAccess?: string;
 }
 
+export interface RequestHashiTransfers {
+  /** false reads storage, true polls enabled routes, manual is a user-requested status check. */
+  refresh?: boolean | 'manual';
+}
+
 export interface ResponseHashiTransfers {
+  /** At least one open record could not be checked. The saved records remain visible. */
+  refreshIncomplete?: boolean;
   records: HashiTransferRecord[];
 }

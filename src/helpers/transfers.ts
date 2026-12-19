@@ -1,7 +1,12 @@
 import type { Wallet } from '@/stores';
+import type { AccountJson } from '@extension-base/background/types/types';
+import type { NetworkName } from '@/interfaces';
+import { useNetworksStore } from '@/stores/networks';
+import { usesEthereumAddress } from '@/helpers/addressNetwork';
+import { receiveAddressForNetwork } from '@/helpers/receiveAddress';
+import { addressKey } from '@/helpers/recipientAddress';
 import { FPNumber } from '@/sora/number';
-import { type NetworkName, WalletEcosystem } from '@/interfaces';
-import { isTonNetwork } from '@/helpers';
+import { mobileChainMatches } from '@/helpers/mobileChain';
 import BaseApi from '@/util/BaseApi';
 
 export function getCostOfAssets(
@@ -20,11 +25,30 @@ export function getCostOfAssets(
 export function getTransactionAddress(wallet: Wallet, network: NetworkName): string {
   const { address, ethereumAddress } = wallet;
 
-  return BaseApi.isEthereumNetwork(network) ? ethereumAddress : address;
+  return usesEthereumAddress(network) ? ethereumAddress : address;
 }
 
-export function getTransferWalletRecipient(wallet: Wallet, network: NetworkName): string {
-  return BaseApi.formatAddress(wallet, network);
+type RecipientWallet = Wallet & Pick<AccountJson, 'universalWallet' | 'tonAddress' | 'chains'>;
+
+export function getTransferWalletRecipient(wallet: RecipientWallet, network: NetworkName): string {
+  if (!network) return '';
+  const target = useNetworksStore().getNetwork(network);
+  if (!target || target.disabled) return '';
+  if (wallet.isMobile && wallet.chains && !mobileChainMatches(target, wallet.chains)) return '';
+  return receiveAddressForNetwork(wallet, wallet, target);
+}
+
+export type WalletChoice = Pick<AccountJson, 'name' | 'address' | 'isMobile'> & { recipient: string };
+
+// WalletInfo looks up balances by the primary address. The recipient can be a different key.
+export function walletChoices(wallets: AccountJson[], network: NetworkName): WalletChoice[] {
+  if (!network) return [];
+  return wallets.flatMap((wallet) => {
+    const recipient = getTransferWalletRecipient(wallet, network);
+    if (!recipient) return [];
+    const { name, address, isMobile } = wallet;
+    return [{ name, address, isMobile, recipient }];
+  });
 }
 
 /**
@@ -32,27 +56,20 @@ export function getTransferWalletRecipient(wallet: Wallet, network: NetworkName)
  * Only wallets in `wallets` can be named, so a route can preselect a recipient but never supply one.
  */
 export function getOwnWalletRecipient(
-  wallets: (Wallet & { walletEcosystem?: WalletEcosystem })[],
+  wallets: RecipientWallet[],
   address: string,
   network: NetworkName
 ): string {
   const wallet = wallets.find((candidate) => candidate.address === address);
 
-  if (!wallet) return '';
-
-  const isTonWallet = wallet.walletEcosystem === WalletEcosystem.Ton;
-
-  if (isTonNetwork(network)) return isTonWallet ? wallet.address : '';
-  if (isTonWallet) return '';
-
-  const recipient = getTransferWalletRecipient(wallet, network);
-
-  return recipient && BaseApi.validateAddress(recipient, network) ? recipient : '';
+  return wallet ? getTransferWalletRecipient(wallet, network) : '';
 }
 
-export function isTransferWalletRecipient(wallet: Wallet, recipient: string, network: NetworkName): boolean {
-  return (
-    getTransferWalletRecipient(wallet, network) ===
-    BaseApi.formatAddress({ address: recipient, ethereumAddress: recipient }, network)
-  );
+export function isTransferWalletRecipient(wallet: RecipientWallet, recipient: string, network: NetworkName): boolean {
+  if (!recipient) return false;
+  const own = getTransferWalletRecipient(wallet, network);
+  if (!own) return false;
+  if (addressKey(own) === addressKey(recipient)) return true;
+  const target = useNetworksStore().getNetwork(network);
+  return target?.ecosystem === 'substrate' && own === BaseApi.encodeAddress(recipient, target.addressPrefix);
 }

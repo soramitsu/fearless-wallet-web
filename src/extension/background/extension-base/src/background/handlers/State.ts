@@ -778,10 +778,8 @@ export default class State {
     await this.saveCurrentAccountAddress(address, walletEcosystem, () => {
       this.keyringService.triggerWalletsSubscription(address, walletEcosystem);
 
-      const activeValue =
-        walletEcosystem === WalletEcosystem.Ton
-          ? 'Ton Mainnet'
-          : this.networkService.selectedNetworks[address] ?? POPULAR_NETWORKS;
+      const activeValue = this.networkService.selectedNetworks[address] ??
+        (walletEcosystem === WalletEcosystem.Ton ? 'Ton Mainnet' : POPULAR_NETWORKS);
 
       if (isNew) this.setActiveNetworks(activeValue);
 
@@ -856,7 +854,7 @@ export default class State {
     await this.setCurrentAccount(accountInfo, () => callback?.(accountInfo), assertCurrent);
   }
 
-  cleanupDeletedAccount(address: string) {
+  cleanupDeletedAccount(address: string, linkedEthereumAddress?: string) {
     if (this.networkService.selectedNetworks[address]) {
       delete this.networkService.selectedNetworks[address];
 
@@ -864,7 +862,12 @@ export default class State {
       this.networkService.saveSelectedNetworks();
     }
 
-    this.nftService.deleteSavedNfts(address);
+    // The keyring can no longer resolve the removed wallet's linked address.
+    const owner = isEthereumAddress(address) ? address : linkedEthereumAddress;
+    if (owner && !this.keyringService.isEthereumAccountLinkedElsewhere(owner, address) &&
+      !this.keyringService.getAddresses().some(({ meta }) => isSameString(meta.ethereumAddress as string, owner))) {
+      this.nftService.deleteSavedNfts(owner);
+    }
     this.balanceService.deleteBalance(address);
   }
 

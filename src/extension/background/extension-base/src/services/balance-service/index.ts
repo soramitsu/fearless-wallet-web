@@ -25,11 +25,13 @@ import type {
   ResponseBalanceRequest,
   TokenGroup,
 } from '@extension-base/background/types/types';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { getMockAssets } from '@/extension/background/extension-base/src/background/helpers/assets';
 import { isSameString, isTonNetwork } from '@/helpers';
 import { type RelayChainName, WalletEcosystem, type NetworkName } from '@/interfaces';
 import { buildPortfolioSummary, createAssetKey, getPortfolioAssetId } from '@/portfolio/assetIdentity';
 import { buildWalletHoldings } from '@/portfolio/dashboard/holdings';
+import { tonWalletRaw } from '@/util/tonTransferPlan';
 import { labelLegacyEthereumXor } from '@/portfolio/legacyEthereumXor';
 
 const MAX_HIDDEN_KEYS_PER_WALLET = 5000;
@@ -125,6 +127,17 @@ export default class BalanceService {
         if (storedKey !== this.getStorageAssetKey(cachedItem.chain, cachedItem, findNetwork)) return;
 
         const item = this.withRegistryPriceId(this.asRegistryBalanceIfListed(cachedItem, findNetwork), findNetwork);
+        if (item.type === 'jetton' && isTonNetwork(item.chain)) {
+          // Older cache entries could carry the display label in the network field.
+          if (item.address !== address || !tonWalletRaw(item.walletAddress)) return;
+          // Scan failures leave the last successful amount in storage for display.
+          // Keep the affected token unavailable for transfer after a worker restart.
+          if (this.networkScanStates[address][item.chain]?.failedAssetKeys?.includes(storedKey)) {
+            item.state = APIItemState.ERROR;
+          }
+          if (!isSameString(item.name, item.chain)) item.tokenName ??= item.name;
+          item.name = item.chain;
+        }
         const place = places.get(placeKey(item.chain, storedKey));
 
         if (place) {
@@ -190,6 +203,15 @@ export default class BalanceService {
 
   public updateBalanceStore(networkKey: string, item: BalanceItem, address: string) {
     const itemSnapshot = { ...item };
+    // SDK addresses own functions that IndexedDB cannot clone. Use the same
+    // plain byte representation in IndexedDB and extension JSON storage.
+    if (item.type === 'jetton' && item.walletAddress) {
+      const { workChain, hash } = item.walletAddress;
+      itemSnapshot.walletAddress = {
+        workChain,
+        hash: hash instanceof Uint8Array ? { type: 'Buffer', data: Array.from(hash) } : hash,
+      };
+    }
     const scan = this.activeNetworkRefreshes.get(JSON.stringify([address, networkKey]));
     // Preserve the read outcome before touching storage: a failed cache read must not hide an RPC failure.
     if (scan && itemSnapshot.state === APIItemState.ERROR) scan.failed = true;
@@ -401,18 +423,42 @@ export default class BalanceService {
     return createAssetKey({ ecosystem, chainId, assetId });
   }
 
-  /**
-   * A cached ERC-20 token found through the token lists that the registry lists today is restored as the registry's
-   * asset, under the registry's id: the registry path reads it from now on and finds it by that id.
-   */
-  private asRegistryBalanceIfListed<T extends BalanceItem & { chain: string }>(item: T, findNetwork?: NetworkFinder): T {
-    if (item.assetMetadataSource !== 'tokenList') return item;
+  // Cached human amounts cannot be reused when the unit or asset kind changes.
+  // Keep the row discoverable but wait for a new raw balance before showing funds.
+  private applyEvmRegistryUnits<T extends BalanceItem>(
+    item: T,
+    asset: Pick<NetworkJson['assets'][number], 'precision' | 'isUtility'>
+  ): T {
+    if (item.precision === asset.precision && !!item.isUtility === !!asset.isUtility) return item;
 
+    return {
+      ...item,
+      state: APIItemState.PENDING,
+      precision: asset.precision,
+      isUtility: !!asset.isUtility,
+      free: undefined,
+      reserved: undefined,
+      locked: undefined,
+      miscFrozen: undefined,
+      frozen: undefined,
+      total: undefined,
+      transferable: undefined,
+      muchTotal: undefined,
+      timestamp: undefined,
+    };
+  }
+
+  /** Apply the current registry even to rows previously saved as verified. */
+  private asRegistryBalanceIfListed<T extends BalanceItem & { chain: string }>(item: T, findNetwork?: NetworkFinder): T {
     const registryAsset = this.findRegistryEvmAsset(item.chain, item.id, findNetwork);
 
     if (!registryAsset) return item;
 
-    const restored: T = { ...item, id: registryAsset.id, assetMetadataTrust: 'verified', assetMetadataSource: 'registry' };
+    const current = this.applyEvmRegistryUnits(item, registryAsset);
+
+    if (item.assetMetadataSource !== 'tokenList' && current.id === registryAsset.id) return current;
+
+    const restored: T = { ...current, id: registryAsset.id, assetMetadataTrust: 'verified', assetMetadataSource: 'registry' };
 
     delete restored.tokenName;
 
@@ -606,6 +652,7 @@ export default class BalanceService {
       assetMetadataSource: item.assetMetadataSource,
       scanCoverage: item.scanCoverage,
       walletAddress: item.walletAddress,
+      tokenName: item.tokenName,
     };
 
     const asset: TokenGroup = {
@@ -614,7 +661,7 @@ export default class BalanceService {
       mainNetwork: networkKey,
       providers: [],
       symbol: item.symbol!,
-      tokenName: item.name!,
+      tokenName: item.tokenName || item.name || item.symbol!,
       relayChain: item.relayChain as RelayChainName,
       priceId: item.priceId,
       balances: [balance],
@@ -735,7 +782,7 @@ export default class BalanceService {
    */
   public adoptEvmTokenAsRegistryAsset(
     networkKey: string,
-    registryAsset: Pick<NetworkJson['assets'][number], 'id' | 'symbol' | 'name' | 'priceId' | 'icon'>,
+    registryAsset: Pick<NetworkJson['assets'][number], 'id' | 'symbol' | 'name' | 'priceId' | 'icon' | 'precision' | 'isUtility'>,
     address: string
   ): void {
     const accountAddress = this.state.keyringService.getSubstrateAddress(address);
@@ -756,7 +803,7 @@ export default class BalanceService {
     }
 
     const adopted: BalanceItem = {
-      ...existing.group.balances[existing.index],
+      ...this.applyEvmRegistryUnits(existing.group.balances[existing.index], registryAsset),
       id: registryAsset.id,
       symbol: registryAsset.symbol,
       priceId: registryAsset.priceId || undefined,
@@ -893,13 +940,14 @@ export default class BalanceService {
 
     if (account) {
       return {
+        accountAddress: account.address,
         details: this.balanceMap[account.address] ?? [],
         scanStates: this.networkScanStates[account.address] ?? {},
         ...(discovery ? { discovery } : {}),
       };
     }
 
-    return { details: [] };
+    return { accountAddress: '', details: [] };
   }
 
   public generateDefaultBalance(address: string, walletEcosystem: WalletEcosystem) {
@@ -1032,7 +1080,7 @@ export default class BalanceService {
       if (ecosystems.has(WalletEcosystem.Iroha) && wants(WalletEcosystem.Iroha)) {
         tasks.push(this.irohaBalanceService.fetchBalance({
           address,
-          irohaAddress: irohaAddress ?? publicAddress(WalletEcosystem.Iroha, 'taira'),
+          irohaAddress: irohaAddress ?? publicAddress(WalletEcosystem.Iroha, UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId),
           networks: irohaNetworks,
         }));
       }

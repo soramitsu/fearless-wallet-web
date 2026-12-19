@@ -26,8 +26,8 @@
 
         <div v-else-if="showMyWallets">
           <WalletInfo
-            v-for="(wallet, index) in acountsEcosystem"
-            :key="wallet.name + index"
+            v-for="wallet in recipientWallets"
+            :key="wallet.address"
             :name="wallet.name"
             :isSelected="getStatusWallet(wallet)"
             :isMobile="wallet.isMobile"
@@ -130,6 +130,10 @@
                 />
               </div>
 
+              <p v-if="pasteFailed" class="send-note" role="alert" data-testid="pasteFailed">
+                {{ $t('assets.pasteFailed') }}
+              </p>
+
               <p v-if="showGroupNetworkWarning" class="send-note" data-testid="sendGroupNetworkWarning">
                 {{ $t('assets.sendGroupNetworkWarning', { symbol: sendAssetName?.toUpperCase(), network: originNet?.name ?? syncedNetwork }) }}
               </p>
@@ -143,6 +147,7 @@
               <slot name="step1Warning"></slot>
 
               <InfoRow
+                class="transfer-fee"
                 :text="`assets.${isTransfer ? 'networkFee' : 'originalNetworkFee'}`"
                 :value="canRetryFeeQuote ? $t('common.estimateFeeError') : syncedFeeCut"
                 :price="canRetryFeeQuote ? '' : fiatFeeCut"
@@ -153,6 +158,7 @@
 
               <InfoRow
                 v-if="isCrossChain"
+                class="transfer-fee"
                 text="assets.crossChainFee"
                 :value="destNetFeeCut"
                 :price="destNetFiatFeeCut"
@@ -173,6 +179,7 @@
                   :value="$t('assets.bitcoinFeeRateValue', { rate: $n(bitcoinQuote.feeRateSatPerVbyte, 'decimalPrecise') })"
                   data-testid="bitcoinFeeRate"
                 />
+                <p v-if="bitcoinQuote?.includesWrapped" class="send-note">{{ $t('assets.bitcoinRecoverySpend') }}</p>
                 <InfoRow
                   v-if="solanaAccountCreationDeposit"
                   text="assets.solanaAccountCreation"
@@ -197,6 +204,14 @@
             <template v-else-if="step === 2">
               <slot name="step2"></slot>
 
+              <div v-if="reviewedTonTx?.tonTransferPlan?.kind === 'jetton'" class="send-note token-sources" data-testid="tonJettonReview">
+                {{ $t('crossChainPage.asset') }}
+                <bdi>{{ reviewedTonTx.tonTransferPlan.assetId }}</bdi>
+                {{ $t('assets.walletAddress') }}
+                <bdi>{{ reviewedTonTx.tonTransferPlan.wallet }}</bdi>
+              </div>
+
+              <p v-if="isTransfer && bitcoinQuote?.includesWrapped" class="send-note">{{ $t('assets.bitcoinRecoverySpend') }}</p>
               <InfoRow
                 v-if="isTransfer && bitcoinQuote"
                 text="assets.bitcoinFeeRate"
@@ -207,6 +222,23 @@
                 text="assets.solanaAccountCreation"
                 :value="`${$n(+solanaAccountCreationDeposit, 'decimalPrecise')} SOL`"
               />
+            </template>
+
+            <template v-if="isTransfer && solanaQuote">
+              <p v-if="solanaQuote.tokenSourceLimitReached" class="send-note">{{ $t('assets.solanaSourceLimit') }}</p>
+              <details
+                v-if="syncedAmount && solanaQuote.tokenPlan && solanaQuote.tokenPlan.debits.length > 1"
+                class="send-note token-sources"
+                data-testid="solanaTokenSources"
+              >
+                <summary>{{ $t('assets.solanaSplitPayment', { accounts: solanaQuote.tokenPlan.debits.length }) }}</summary>
+                <ul>
+                  <li v-for="debit in solanaQuote.tokenPlan.debits" :key="debit.address">
+                    <strong>{{ debit.amount }} {{ sendAssetName?.toUpperCase() }}</strong>
+                    <bdi>{{ debit.address }}</bdi>
+                  </li>
+                </ul>
+              </details>
             </template>
           </div>
 
@@ -243,14 +275,7 @@
 
     <ConfirmationPasswordPopup
       v-if="showConfirmationPasswordPopup"
-      :currency="currency"
-      :amount="syncedAmount"
-      :value="syncedValue"
-      :priceUnavailable="assetPrice === null"
-      :firstIcon="firstIcon"
-      :secondIcon="syncedDestNet"
-      :extrinsicType="extrinsicType"
-      :tx="tx"
+      v-bind="submittedTransfer ?? confirmationDetails"
       @close="confirmationPasswordPopupClose"
     />
 
@@ -269,6 +294,7 @@
 </template>
 
 <script lang="ts">
+import { Address as TonAddress } from '@ton/core';
 import { defineComponent } from 'vue';
 
 import { APIItemState } from '@extension-base/api/types/networks';
@@ -283,6 +309,7 @@ import type {
   RequestCheckCrossChain,
   ResponseBitcoinTransferQuote,
   ResponseSolanaTransferQuote,
+  TonTransferPlan,
 } from '@extension-base/background/types/types';
 import { FPNumber } from '@/sora/number';
 import EditAddressBook from '@/screens/wallet&asset/EditAddressBook.vue';
@@ -300,6 +327,8 @@ import {
   parseTransferAssetOptionValue,
 } from '@/helpers/currencies';
 import { isSameString, isTonNetwork, readClipboard } from '@/helpers';
+import { isValidTonRecipient } from '@/helpers/recipientAddress';
+import { formatTransferAmount } from '@/helpers/numbers';
 import {
   VALID_SUBSTRATE_ADDRESS,
   VALID_ETHEREUM_ADDRESS,
@@ -327,9 +356,10 @@ import { useSendKillSwitchStore } from '@/stores/sendKillSwitch';
 import { createAssetKey, getCanonicalAssetId } from '@/portfolio/assetIdentity';
 import { canonicalGroupIndexFor, canonicalGroupOf } from '@/portfolio/tokenGroups';
 import { isNetworkTransferEnabled } from '@/util/releaseFeatures';
+import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
 
-// How long the priority fee that Max quoted is kept for pricing the amount it produced.
-const SOLANA_PRICE_HINT_MS = 60_000;
+// Keep the rate used to compute Max just long enough to quote the resulting transfer.
+const MAX_RATE_HINT_MS = 60_000;
 // The longest the form waits for a fee quote before it offers to ask again; past every limit the background applies.
 const FEE_QUOTE_TIMEOUT_MS = 45_000;
 
@@ -374,12 +404,12 @@ export default defineComponent({
       sendKillSwitchStore: useSendKillSwitchStore(),
       accountsStore: useAccountsStore(),
       timeoutSubscription: undefined as ReturnType<typeof setTimeout> | undefined,
-      timeoutSetMax: undefined as ReturnType<typeof setTimeout> | undefined,
       showSelectedAssetPopup: false,
       showSelectNetworkPopup: false,
       showDestNetPopup: false,
       showExistentialPopup: false,
       showConfirmationPasswordPopup: false,
+      submittedTransfer: null,
       showMyWallets: false,
       showHistoryBook: false,
       showEditAddressBook: false,
@@ -394,7 +424,9 @@ export default defineComponent({
       crossChainRuntimeMinimum: '',
       bitcoinQuote: null as ResponseBitcoinTransferQuote | null,
       solanaQuote: null as ResponseSolanaTransferQuote | null,
-      solanaPriceHint: null as { amount: string; assetId: string; at: number; network: string; price: number } | null,
+      tonTransferPlan: null as TonTransferPlan | null,
+      reviewedTonTx: null as RequestCheckTransfer | null,
+      maxRateHint: null as { key: string; at: number; bitcoinRate?: number; solanaPrice?: number } | null,
       // Max stays on until the amount is edited. Where Max is the balance less the fee, the amount follows each new
       // fee; an exact maximum the quote returned (Bitcoin, Solana) is kept as quoted.
       isMaxAmount: false,
@@ -402,6 +434,9 @@ export default defineComponent({
       // The amount Max last set from the fee a transfer was just quoted at; that quote already prices it.
       pricedMaxAmount: '',
       isScamAddress: false,
+      recipientCheckRevision: 0,
+      pasteRevision: 0,
+      pasteFailed: false,
       scamInfo: null,
       step: 1,
     };
@@ -419,7 +454,7 @@ export default defineComponent({
 
       return {
         text: `assets.${key}`,
-        localeProps: { asset: this.sendAssetName.toUpperCase() },
+        localeProps: { asset: this.sendAssetName?.toUpperCase() },
       };
     },
     isRecipientError() {
@@ -429,10 +464,12 @@ export default defineComponent({
     canRetryFeeQuote() {
       return this.step === 1 && this.estimateFeeError && this.estimateFeeErrorMessage === ESTIMATE_FEE_ERROR;
     },
-    acountsEcosystem() {
-      if (this.isCrossChain) return this.accountsStore.accounts;
-
-      return this.accountsStore.acountsEcosystem;
+    recipientWallets() {
+      const network = this.targetNetwork;
+      if (!network) return [];
+      return (this.accountsStore.accounts ?? []).filter((wallet) =>
+        (this.isCrossChain || !wallet.active) && getTransferWalletRecipient(wallet, network)
+      );
     },
     formHeader() {
       if (this.showEditAddressBook) return 'assets.addContact';
@@ -444,7 +481,7 @@ export default defineComponent({
       return this.header;
     },
     showMyWalletsButton() {
-      return this.acountsEcosystem.length !== 0;
+      return this.recipientWallets.length !== 0;
     },
     isTransfer() {
       return this.extrinsicType === 'transfer';
@@ -467,7 +504,7 @@ export default defineComponent({
     syncedFeeCut() {
       const text = this.isTonNetwork ? `< ` : '';
 
-      return `${text}${this.$n(+this.syncedFee, 'decimalPrecise')} ${this.originalNetworkUtilityAsset.toUpperCase()}`;
+      return `${text}${formatTransferAmount(this.syncedFee, this.$i18n?.locale)} ${this.originalNetworkUtilityAsset.toUpperCase()}`;
     },
     fiatFeeCut() {
       if (this.originalAssetPrice === null) return this.$t('portfolioPage.priceUnavailable');
@@ -475,7 +512,7 @@ export default defineComponent({
       return `${this.accountsStore.fiatSymbol}${this.$n(+this.syncedFee * this.originalAssetPrice, 'price')}`;
     },
     destNetFeeCut() {
-      return `${this.$n(+this.syncedDestNetFee, 'decimalPrecise')} ${this.sendAssetName?.toUpperCase()}`;
+      return `${formatTransferAmount(this.syncedDestNetFee, this.$i18n?.locale)} ${this.sendAssetName?.toUpperCase()}`;
     },
     destNetFiatFeeCut() {
       if (this.assetPrice === null) return this.$t('portfolioPage.priceUnavailable');
@@ -525,8 +562,21 @@ export default defineComponent({
     targetNetwork() {
       return this.isTransfer ? this.syncedNetwork : this.syncedDestNet;
     },
+    pasteContext() {
+      return [
+        this.accountsStore.selectedWallet.address, this.syncedNetwork, this.syncedDestNet, this.syncedAssetId,
+        this.syncedRecipient, this.step, this.showHistoryBook, this.showMyWallets, this.showExistentialPopup,
+      ];
+    },
+    recipientToCheck() {
+      if (!this.syncedRecipient || !this.targetNetwork || !this.isValidRecipientAddress || !this.isValidAddressByNetwork)
+        return null;
+
+      return { address: this.syncedRecipient, network: this.targetNetwork };
+    },
     isValidAddressByNetwork() {
       if (!this.isValidRecipientAddress || this.syncedNetwork === '') return true;
+      if (this.isTonNetwork) return true; // The TON address check already covers the test-only flag.
 
       return BaseApi.validateAddressByNetwork(this.syncedRecipient, this.targetNetwork);
     },
@@ -584,24 +634,66 @@ export default defineComponent({
       if (!this.isValidRecipientAddress && this.syncedRecipient !== '') return 'assets.incorrectAddress';
 
       // An unknown balance is not an insufficient one: the amount check below would read it as 0.
-      if (this.balanceUnavailable) return 'assets.balanceNotLoaded';
+      if (this.balanceUnavailable || this.utilityBalanceUnavailable) return 'assets.balanceNotLoaded';
 
       if (!this.isValidSendAsset)
         return { text: 'assets.insufficientBalance', localeProps: { asset: this.sendAssetName?.toUpperCase() } };
 
       if (!this.isValidTransferByUtility)
-        return { text: 'assets.insufficientBalance', localeProps: { asset: this.utilityAssetName.toUpperCase() } };
+        return { text: 'assets.insufficientBalance', localeProps: { asset: this.originalNetworkUtilityAsset.toUpperCase() } };
 
       return 'common.continue';
     },
     utilityAsset() {
       return getUtilityAsset(this.accountsStore.balances, this.syncedNetwork);
     },
-    utilityAssetName() {
-      return this.utilityAsset.symbol.toLowerCase();
+    utilityBalance() {
+      return this.utilityAsset?.balances.find(({ isUtility, name }) => isUtility && isSameString(name, this.syncedNetwork));
+    },
+    utilityBalanceUnavailable() {
+      return !!this.currencyBalance && !this.currencyBalance.isUtility && this.utilityBalance?.transferable == null;
     },
     isTonNetwork() {
       return isTonNetwork(this.syncedNetwork);
+    },
+    isTonTransfer() {
+      return this.isTransfer && this.isTonNetwork;
+    },
+    tonBalance() {
+      if (!this.isTonTransfer) return;
+
+      const rows = (this.accountsStore.balances ?? []).flatMap(({ balances }) =>
+        balances.filter(({ name, id }) => isSameString(name, this.syncedNetwork) && id === this.syncedAssetId)
+      );
+
+      return rows.length === 1 && rows[0] === this.currencyBalance ? rows[0] : undefined;
+    },
+    // A balance subscription replaces whole snapshots. Invalidate only when the identity,
+    // display or scale of the selected TON balance changes, even if the amount stays fixed.
+    evmAssetKey() {
+      if (!this.isTransfer || this.originNet?.ecosystem !== 'ethereum') return '';
+      const row = this.currencyBalance;
+
+      return JSON.stringify([this.originNet.chainId, row?.id, row?.precision, !!row?.isUtility]);
+    },
+    tonAssetKey() {
+      if (!this.isTonTransfer) return '';
+
+      const row = this.tonBalance;
+      const native = this.originNet?.assets?.[0];
+
+      return JSON.stringify([
+        this.originNet?.name, this.originNet?.ecosystem, native?.id, native?.isUtility, native?.precision,
+        this.currency?.symbol, this.currency?.relayChain, row?.type === 'jetton' ? row.state : undefined,
+        row?.id, row?.type, row?.symbol, row?.address, row?.precision, row?.isUtility,
+        row?.walletAddress !== undefined, tonWalletRaw(row?.walletAddress),
+      ]);
+    },
+    tonReviewInvalid() {
+      if (this.step !== 2 || (!this.isTonTransfer && !this.reviewedTonTx)) return false;
+
+      return !this.isTonTransfer || !this.tonTransferPlan || this.reviewedTonTx?.tonTransferPlan !== this.tonTransferPlan ||
+        !this.matchesTonPlan(this.tonTransferPlan, this.syncedFee);
     },
     buttonDisabled() {
       if (this.isDisableBtn) return true;
@@ -612,9 +704,9 @@ export default defineComponent({
 
       if (this.estimateFeeError) return !this.canRetryFeeQuote;
 
-      if (this.step === 2) return false;
+      if (this.balanceUnavailable || this.utilityBalanceUnavailable) return true;
 
-      if (this.balanceUnavailable) return true;
+      if (this.tonReviewInvalid || (this.isTonTransfer && !this.matchesTonPlan(this.tonTransferPlan, this.syncedFee))) return true;
 
       return !this.isAllFieldsCorrect || +this.syncedAmount === 0 || this.syncedFee === '';
     },
@@ -631,7 +723,15 @@ export default defineComponent({
       );
     },
     isSameAddress() {
-      if (this.isTonNetwork) return isSameString(this.accountsStore.selectedWallet.address, this.syncedRecipient);
+      if (this.isTonNetwork) {
+        try {
+          const primary = this.accountsStore.selectedWallet.address;
+          const account = this.accountsStore.accounts?.find(({ address }) => address === primary);
+          return TonAddress.parse(account?.tonAddress || primary).equals(TonAddress.parse(this.syncedRecipient));
+        } catch {
+          return false;
+        }
+      }
 
       // для CrossChain транзакций эта проверка не нужна, поэтому всегда возвращаем false
       if (this.isCrossChain) return false;
@@ -644,11 +744,9 @@ export default defineComponent({
       return !this.isTransferEnabled(this.networksStore.getNetwork(this.syncedNetwork));
     },
     isValidRecipientAddress() {
-      if (this.isSameAddress) return false;
+      if (!this.syncedRecipient || this.isSameAddress) return false;
 
-      if (this.isTonNetwork) return true;
-
-      if (this.syncedRecipient === '') return false;
+      if (this.isTonNetwork) return isValidTonRecipient(this.syncedRecipient, this.syncedNetwork);
 
       if (this.isCrossChain && this.syncedDestNet === '') return false;
 
@@ -888,21 +986,19 @@ export default defineComponent({
     isValidTransferByUtility() {
       if (this.syncedFee === '') return false;
 
-      // этот кейс проверяется в this.isValidSendAsset, когда sendAsset это utility asset для сети
-      if (this.sendAssetName?.toLowerCase() === this.utilityAssetName) return true;
+      // isValidSendAsset already subtracts the fee for a native send. A token can share the native symbol.
+      if (this.currencyBalance?.isUtility) return true;
 
-      const precision = this.currencyBalance?.precision;
+      const balance = this.utilityBalance;
+      if (balance?.transferable == null) return false;
 
-      const ed = FPNumber.fromCodecValue(this.currencyBalance?.existentialDeposit ?? '0', precision).mul(
-        new FPNumber(1.1, precision)
-      );
+      const { precision, existentialDeposit, transferable } = balance;
+      const fee = new FPNumber(this.syncedFee, precision);
+      const required = this.isCrossChain
+        ? fee.add(FPNumber.fromCodecValue(existentialDeposit ?? '0', precision).mul(new FPNumber('1.1', precision)))
+        : fee;
 
-      const checkValue = this.isCrossChain
-        ? new FPNumber(this.syncedFee, precision).add(ed)
-        : new FPNumber(this.syncedFee, precision);
-
-      // проверяем, что utility balance достаточно на оплату fee и ED
-      return FPNumber.gte(new FPNumber(this.calcTransferableUtility(), precision), checkValue);
+      return new FPNumber(transferable, precision).gte(required);
     },
     // A Substrate transfer may leave the sender below the existential deposit: the chain then removes the account and
     // burns what is left on it. Max leaves nothing, and a deposit not loaded or 0 asks for no check.
@@ -929,6 +1025,18 @@ export default defineComponent({
     transactionAddress() {
       return getTransactionAddress(this.accountsStore.selectedWallet, this.syncedNetwork);
     },
+    confirmationDetails() {
+      return {
+        currency: this.currency,
+        amount: this.syncedAmount,
+        value: this.syncedValue,
+        priceUnavailable: this.assetPrice === null,
+        firstIcon: this.firstIcon,
+        secondIcon: this.syncedDestNet,
+        extrinsicType: this.extrinsicType,
+        tx: this.tx,
+      };
+    },
     tx() {
       const baseRequest = {
         to: this.syncedRecipient,
@@ -943,9 +1051,20 @@ export default defineComponent({
           ...baseRequest,
           networkKey: this.syncedNetwork,
           approvedMaxFee: this.syncedFee,
+          ...(this.originNet?.ecosystem === 'ethereum' && this.currencyBalance ? {
+            approvedEvmAsset: {
+              chainId: this.originNet.chainId,
+              id: this.currencyBalance.id,
+              precision: this.currencyBalance.precision,
+              isUtility: !!this.currencyBalance.isUtility,
+            },
+          } : {}),
           // The send pays the fee rate and priority fee the user reviewed.
           bitcoinFeeRateSatPerVbyte: this.bitcoinQuote?.feeRateSatPerVbyte,
+          bitcoinIncludeWrapped: this.bitcoinQuote?.includesWrapped,
           solanaComputeUnitPriceMicroLamports: this.solanaQuote?.computeUnitPriceMicroLamports,
+          solanaTokenPlan: this.solanaQuote?.tokenPlan,
+          ...(this.isTonTransfer && this.tonTransferPlan ? { tonTransferPlan: this.tonTransferPlan } : {}),
         } as RequestCheckTransfer;
 
       return {
@@ -1037,34 +1156,66 @@ export default defineComponent({
 
       this.syncedValue = price === null || !this.syncedAmount ? '' : getCostOfAssets(this.syncedAmount, price).toString();
     },
-    transactionAddress: 'calculateFee',
-    syncedRecipient: ['checkScam', 'calculateFee'],
+    transactionAddress: ['clearMaxAmount', 'calculateFee'],
+    tonAssetKey: 'calculateFee',
+    evmAssetKey: 'calculateFee',
+    tonReviewInvalid(invalid: boolean) {
+      if (invalid) this.calculateFee();
+    },
+    syncedRecipient: 'calculateFee',
+    showMyWalletsButton(available: boolean) {
+      if (!available) this.showMyWallets = false;
+    },
+    pasteContext() {
+      this.pasteRevision += 1;
+      this.pasteFailed = false;
+    },
+    recipientToCheck: { handler: 'checkScam', immediate: true },
     showSelectedAssetPopup: 'resetAssetPopupVisible',
     showSelectNetworkPopup: 'resetOriginPopupVisible',
     showDestNetPopup: 'resetDestPopupVisible',
-    syncedNetwork: ['resetDestNetwork', 'calculateFee'],
+    syncedNetwork: ['clearMaxAmount', 'resetDestNetwork', 'calculateFee'],
     syncedAssetId: ['updateSelectedNetwork', 'calculateFee'],
+    transferAssetId: 'calculateFee',
+    canonicalAssetKey: 'calculateFee',
+    reviewedRouteId: 'calculateFee',
+    reviewedRouteProviderId: 'calculateFee',
     syncedDestNet: ['clearRecipient', 'calculateFee'],
     syncedAmount: 'onAmountChange',
     transferableAmount: 'onTransferableChange',
+    isAllFieldsCorrect(valid: boolean) {
+      if (!valid) this.resetReview();
+    },
+    leavesDustBelowExistentialDeposit(leavesDust: boolean) {
+      if (leavesDust) this.resetReview();
+      else this.showExistentialPopup = false;
+    },
   },
   created() {
     this.calculateEstimates();
+  },
+  beforeUnmount() {
+    clearTimeout(this.timeoutSubscription);
+    this.feeQuoteRevision += 1;
+    this.recipientCheckRevision += 1;
+    this.pasteRevision += 1;
   },
   methods: {
     isTransferEnabled(network: Parameters<typeof isNetworkTransferEnabled>[0]) {
       return isNetworkTransferEnabled(network, this.sendKillSwitchStore.vetoes);
     },
     async checkScam() {
-      if (this.isValidRecipientAddress && this.isValidAddressByNetwork) {
-        const { value, info } = await checkScamAddress({ address: this.syncedRecipient, network: this.targetNetwork });
+      const revision = ++this.recipientCheckRevision;
+      this.isScamAddress = false;
+      this.scamInfo = null;
+      if (!this.recipientToCheck) return;
 
-        this.isScamAddress = value;
-        this.scamInfo = info;
-      } else {
-        this.isScamAddress = false;
-        this.scamInfo = null;
-      }
+      const result = await checkScamAddress(this.recipientToCheck).catch(() => null);
+      if (!result || revision !== this.recipientCheckRevision) return;
+
+      this.isScamAddress = result.value;
+      this.scamInfo = result.info;
+      if (result.value) this.resetReview();
     },
     resetAssetPopupVisible(newValue: string) {
       if (newValue) {
@@ -1108,13 +1259,47 @@ export default defineComponent({
         if (!this.isValidRecipientAddress) this.setRecipient();
       });
     },
+    matchesTonPlan(plan: TonTransferPlan | null, fee: string): boolean {
+      const row = this.tonBalance;
+      const native = this.originNet?.assets?.[0];
+      if (!plan || !row || !native?.isUtility || !native.id || native.precision !== 9 || !fee || !this.isValidRecipientAddress ||
+        this.originNet.ecosystem !== 'ton' || !isSameString(this.originNet.name, this.syncedNetwork) ||
+        (row.address !== undefined && row.address !== plan.account) ||
+        plan.networkKey !== this.syncedNetwork || plan.from !== this.transactionAddress || plan.account !== plan.from ||
+        plan.to !== this.syncedRecipient || plan.amount !== this.syncedAmount || plan.fee !== fee ||
+        plan.assetId !== this.syncedAssetId || plan.assetId !== row.id || plan.precision !== row.precision ||
+        plan.nativeId !== native.id) return false;
+
+      if (row.id === native.id) {
+        if (plan.kind !== 'native' || !row.isUtility || (row.type !== 'normal' && row.type !== 'ton') ||
+          row.precision !== 9 || row.walletAddress !== undefined || plan.wallet !== null) return false;
+      } else if (plan.kind !== 'jetton' || row.type !== 'jetton' || row.state !== APIItemState.READY ||
+        row.isUtility || row.address !== plan.account ||
+        !plan.wallet || plan.wallet !== tonWalletRaw(row.walletAddress)) return false;
+
+      try {
+        if (plan.kind === 'jetton' && TonAddress.parse(row.id).toString() !== row.id) return false;
+        const units = jettonUnits(plan.amount, row.precision);
+
+        return units > 0n && units < (1n << 120n) && plan.units === units.toString();
+      } catch {
+        return false;
+      }
+    },
     calculateFee() {
+      this.resetReview();
       this.feeQuoteRevision += 1;
       this.syncedFee = '';
       this.syncedDestNetFee = '';
       this.crossChainExecutionFingerprint = '';
+      this.bitcoinQuote = null;
       this.solanaQuote = null;
+      this.tonTransferPlan = null;
       this.crossChainQuoteToken = '';
+      if (this.crossChainRuntimeMinimum) {
+        this.crossChainRuntimeMinimum = '';
+        this.$emit('update:runtimeMinimum', '');
+      }
       clearTimeout(this.timeoutSubscription);
 
       // Nothing is quoted without an asset or while sends are off, so nothing may show as loading.
@@ -1125,7 +1310,14 @@ export default defineComponent({
       }
 
       this.isFetchingFees = true;
-      this.timeoutSubscription = setTimeout(() => this.calculateEstimates(), 2000);
+      this.timeoutSubscription = setTimeout(() => {
+        // A different recipient can change Bitcoin output size or require a Solana account deposit.
+        // Recompute Max first, then quote the exact amount it fills in.
+        if (this.isMaxAmount && this.maxRateHint && this.maxRateHint.key !== this.feeQuoteRequestKey())
+          return this.setMax();
+
+        return this.calculateEstimates();
+      }, 2000);
     },
     onAmountChange(amount: string) {
       // Quoting it again would move the fee again where the base fee changes every block, and Max would never settle.
@@ -1153,6 +1345,7 @@ export default defineComponent({
       this.isMaxAmount = false;
       this.maxFollowsFee = false;
       this.pricedMaxAmount = '';
+      this.maxRateHint = null;
     },
     async calculateEstimates() {
       if (!this.currency || this.isBitcoinTransferDisabled) {
@@ -1163,12 +1356,13 @@ export default defineComponent({
       const revision = ++this.feeQuoteRevision;
       const requestKey = this.feeQuoteRequestKey();
 
+      this.tonTransferPlan = null;
       this.isFetchingFees = true;
       this.estimateFeeError = false;
       this.estimateFeeErrorMessage = '';
 
       try {
-        const { estimateFee, destEstimateFee, minimum, executionFingerprint, quoteToken, errors, bitcoin, solana } = await this.verifyTx();
+        const { estimateFee, destEstimateFee, minimum, executionFingerprint, quoteToken, errors, bitcoin, solana, tonTransferPlan } = await this.verifyTx();
         if (revision !== this.feeQuoteRevision || requestKey !== this.feeQuoteRequestKey()) return;
         const transferError = errors?.[0];
 
@@ -1178,6 +1372,12 @@ export default defineComponent({
         if (transferError) {
           this.estimateFeeError = true;
           this.estimateFeeErrorMessage = getTransferErrorLocaleKey(transferError.message);
+        } else if (this.isTonTransfer && this.isValidRecipientAddress && +this.syncedAmount > 0) {
+          if (this.matchesTonPlan(tonTransferPlan, estimateFee)) this.tonTransferPlan = Object.freeze({ ...tonTransferPlan });
+          else {
+            this.estimateFeeError = true;
+            this.estimateFeeErrorMessage = ESTIMATE_FEE_ERROR;
+          }
         }
 
         this.syncedFee = estimateFee ?? '';
@@ -1187,16 +1387,16 @@ export default defineComponent({
         this.crossChainRuntimeMinimum = minimum ?? '';
         this.$emit('update:runtimeMinimum', this.crossChainRuntimeMinimum);
 
-        // A transfer's fee does not change with the amount, so this quote prices the amount that follows it. A
-        // cross-chain quote holds for one amount only, so a new amount is quoted again.
+        // TON and cross-chain approvals bind one exact amount, even when the fee itself stays constant.
         if (!transferError && this.isMaxAmount && this.maxFollowsFee && estimateFee)
-          this.followMaxAmount(estimateFee, this.isTransfer);
+          this.followMaxAmount(estimateFee, this.isTransfer && !this.isTonTransfer);
       } catch {
         if (revision !== this.feeQuoteRevision || requestKey !== this.feeQuoteRequestKey()) return;
         this.syncedFee = '';
         this.syncedDestNetFee = '';
         this.bitcoinQuote = null;
         this.solanaQuote = null;
+        this.tonTransferPlan = null;
         this.crossChainExecutionFingerprint = '';
         this.crossChainQuoteToken = '';
         this.crossChainRuntimeMinimum = '';
@@ -1212,10 +1412,11 @@ export default defineComponent({
       if (this.isMaxAmount) this.setMax();
       else this.calculateEstimates();
     },
-    feeQuoteRequestKey() {
+    feeQuoteRequestKey(amount = this.syncedAmount) {
       return JSON.stringify([
         this.transactionAddress, this.syncedNetwork, this.syncedDestNet, this.syncedAssetId,
-        this.syncedRecipient, this.syncedAmount, this.reviewedRouteId, this.reviewedRouteProviderId,
+        this.transferAssetId, this.canonicalAssetKey, this.syncedRecipient, amount,
+        this.reviewedRouteId, this.reviewedRouteProviderId, this.tonAssetKey, this.evmAssetKey,
       ]);
     },
     toggleEditBook(address: string = '') {
@@ -1236,7 +1437,7 @@ export default defineComponent({
       this[value] = !this[value];
     },
     setRecipient(address = '') {
-      this.syncedRecipient = BaseApi.formatAddress({ address, ethereumAddress: address }, this.targetNetwork);
+      this.syncedRecipient = address;
     },
     toggleSelectedNetwork(value: string) {
       if (this.showSelectedAssetPopup) {
@@ -1277,25 +1478,24 @@ export default defineComponent({
       if (this.showHistoryBook) this.toggleHistoryBookVisibility();
       else if (this.showEditAddressBook) this.toggleEditBook();
       else if (this.showMyWallets) this.toggleMyWalletsVisibility();
-      else this.step -= 1;
+      else {
+        this.reviewedTonTx = null;
+        this.step -= 1;
+      }
     },
     confirmationPasswordPopupClose(closeForm: boolean) {
       this.showConfirmationPasswordPopup = false;
+      this.submittedTransfer = null;
 
       if (closeForm) this.$emit('closeForm');
     },
-    getRecipientNetwork() {
-      return this.isTransfer || this.syncedDestNet === '' ? this.syncedNetwork : this.syncedDestNet;
-    },
     getStatusWallet(wallet: AccountJson) {
-      return isTransferWalletRecipient(wallet, this.syncedRecipient, this.getRecipientNetwork());
+      return isTransferWalletRecipient(wallet, this.syncedRecipient, this.targetNetwork);
     },
-    calcTransferableUtility() {
-      const balance = this.utilityAsset.balances.find(
-        ({ isUtility, name }) => isUtility && name.toLowerCase() === this.syncedNetwork.toLowerCase()
-      )!;
-
-      return balance?.transferable?.toString() ?? '0';
+    resetReview() {
+      this.step = 1;
+      this.reviewedTonTx = null;
+      this.showExistentialPopup = false;
     },
     calcTransferableSendMinusFee(fee: string) {
       return calcTransferableSendMinusFee(
@@ -1307,22 +1507,22 @@ export default defineComponent({
       );
     },
     async setMax() {
-      if (!this.currency) return;
+      if (!this.currency || this.isBitcoinTransferDisabled) return;
       clearTimeout(this.timeoutSubscription);
-      clearTimeout(this.timeoutSetMax);
       const revision = ++this.feeQuoteRevision;
       const requestKey = this.feeQuoteRequestKey();
 
       this.isMaxAmount = true;
+      this.tonTransferPlan = null;
       this.maxFollowsFee = false;
       this.pricedMaxAmount = '';
       this.syncedFee = '';
       this.isFetchingFees = true;
       try {
-        // A Solana quote without an amount returns the exact maximum; quoting the whole balance as the amount would
-        // report a shortfall, because the fee and any account deposit come out of it.
-        const quotedAmount =
-          this.isQuotedTransferNetwork ? '0' : this.transferableAmount.toString();
+        // Bitcoin and Solana quote Max with no amount. Other networks need the exact decimal balance.
+        const quotedAmount = this.isQuotedTransferNetwork
+          ? '0'
+          : String(this.currencyBalance?.transferable ?? this.transferableAmount);
         const quote = await this.verifyTx(quotedAmount, true);
         if (revision !== this.feeQuoteRevision || requestKey !== this.feeQuoteRequestKey()) return;
 
@@ -1345,18 +1545,19 @@ export default defineComponent({
         this.estimateFeeError = false;
         this.estimateFeeErrorMessage = '';
 
-        // Setting the amount quotes it again. That quote must use the priority fee Max just quoted: a price that moved
-        // meanwhile would turn the exact maximum into a shortfall, or leave a remainder below the rent minimum.
-        this.solanaPriceHint = this.solanaQuote
+        const amount = transferable.toString();
+        this.maxRateHint = this.solanaQuote || this.bitcoinQuote
           ? {
-              amount: transferable.toString(),
-              assetId: this.transferAssetId,
+              key: this.feeQuoteRequestKey(amount),
               at: Date.now(),
-              network: this.syncedNetwork,
-              price: this.solanaQuote.computeUnitPriceMicroLamports,
+              bitcoinRate: this.bitcoinQuote?.feeRateSatPerVbyte,
+              solanaPrice: this.solanaQuote?.computeUnitPriceMicroLamports,
             }
           : null;
-        this.syncedAmount = transferable.toString();
+        // Repeated Max can leave the amount unchanged. The watcher won't run in that case, and
+        // the zero-amount Bitcoin quote has no transaction fee to approve.
+        if (amount === this.syncedAmount && amount !== '0') this.calculateFee();
+        else this.syncedAmount = amount;
         this.syncedValue = this.assetPrice === null ? '' : getCostOfAssets(transferable, this.assetPrice).toString();
       } catch {
         if (revision === this.feeQuoteRevision) {
@@ -1371,16 +1572,6 @@ export default defineComponent({
     toggleLoading(value = true) {
       this.isFetchingFees = value;
     },
-    /** Only the amount Max produced is priced at Max's priority fee, and only for a minute; any other edit reprices. */
-    getSolanaPriceHint(amount: string): number | undefined {
-      const hint = this.solanaPriceHint;
-
-      if (!hint || Date.now() - hint.at >= SOLANA_PRICE_HINT_MS) return undefined;
-
-      return hint.amount === amount && hint.assetId === this.transferAssetId && hint.network === this.syncedNetwork
-        ? hint.price
-        : undefined;
-    },
     async verifyTx(_amount?: string, sendMax = false) {
       // Price the entered recipient whenever it is valid for the selected network.
       const to =
@@ -1390,9 +1581,13 @@ export default defineComponent({
 
       const hasAmount = this.syncedAmount !== '' && this.syncedAmount !== '0';
       // Without an amount a Solana quote prices only the fee and the maximum, so it never reports a balance shortfall.
-      const amount = _amount ?? (hasAmount ? this.syncedAmount : this.isQuotedTransferNetwork ? '0' : '1');
+      const amount = _amount ?? (hasAmount ? this.syncedAmount : this.isQuotedTransferNetwork || this.isTonTransfer ? '0' : '1');
 
       if (this.isTransfer) {
+        const hint = this.maxRateHint;
+        const rate = !sendMax && hint && Date.now() - hint.at < MAX_RATE_HINT_MS && hint.key === this.feeQuoteRequestKey(amount)
+          ? hint
+          : null;
         const ex = await quoteWithin(
           checkTransfer({
             networkKey: this.syncedNetwork,
@@ -1402,7 +1597,8 @@ export default defineComponent({
             amount,
             assetId: this.transferAssetId,
             sendMax,
-            solanaComputeUnitPriceMicroLamports: this.getSolanaPriceHint(amount),
+            bitcoinFeeRateSatPerVbyte: rate?.bitcoinRate,
+            solanaComputeUnitPriceMicroLamports: rate?.solanaPrice,
           })
         );
 
@@ -1427,17 +1623,13 @@ export default defineComponent({
       return ex;
     },
     getFeeEstimateRecipient() {
+      if (this.isTonTransfer) return this.transactionAddress;
+
       if (BaseApi.isBitcoinNetwork(this.targetNetwork)) {
         return BaseApi.validateAddress(VALID_BITCOIN_TESTNET_ADDRESS, this.targetNetwork)
           ? VALID_BITCOIN_TESTNET_ADDRESS
           : VALID_BITCOIN_ADDRESS;
       }
-      // Until a recipient is entered, a Solana quote prices a transfer to the
-      // wallet's own Solana address.
-      if (BaseApi.isSolanaNetwork(this.targetNetwork)) {
-        return BaseApi.formatAddress(this.accountsStore.selectedWallet, this.targetNetwork);
-      }
-
       // Until a recipient is entered, a Solana quote prices a transfer to the wallet's own Solana address.
       if (BaseApi.isSolanaNetwork(this.targetNetwork)) {
         return BaseApi.formatAddress(this.accountsStore.selectedWallet, this.targetNetwork);
@@ -1449,7 +1641,7 @@ export default defineComponent({
       );
     },
     async handlerContinueButton() {
-      if (this.isBitcoinTransferDisabled) return;
+      if (this.isBitcoinTransferDisabled || this.buttonDisabled) return;
 
       if (this.canRetryFeeQuote) {
         this.retryFeeQuote();
@@ -1458,6 +1650,10 @@ export default defineComponent({
       }
 
       if (this.step === 2) {
+        // The popup remains mounted for pending results even if the underlying form changes.
+        this.submittedTransfer = this.reviewedTonTx
+          ? { ...this.confirmationDetails, tx: this.reviewedTonTx }
+          : this.confirmationDetails;
         this.showConfirmationPasswordPopup = true;
 
         return;
@@ -1470,6 +1666,9 @@ export default defineComponent({
         return;
       }
 
+      // From here on, a balance refresh must never increase the amount under review.
+      this.clearMaxAmount();
+      if (this.isTonTransfer) this.reviewedTonTx = Object.freeze({ ...this.tx } as RequestCheckTransfer);
       this.step += 1;
       this.showSelectedAssetPopup = false;
       this.showSelectNetworkPopup = false;
@@ -1503,13 +1702,20 @@ export default defineComponent({
       this.syncedRecipient = address;
     },
     async paste() {
-      // Addresses never contain whitespace, and a copied one often brings a space or a line break along.
-      this.syncedRecipient = (await readClipboard()).replace(/\s+/g, '');
+      // The browser can wait for clipboard permission while the user edits or leaves this transfer.
+      const request = ++this.pasteRevision;
+      this.pasteFailed = false;
+      const address = (await readClipboard().catch(() => '')).replace(/\s+/g, '');
+      if (request !== this.pasteRevision) return;
+      if (address) this.syncedRecipient = address;
+      else this.pasteFailed = true;
     },
     setWallet(wallet: AccountJson) {
-      this.syncedRecipient = getTransferWalletRecipient(wallet, this.getRecipientNetwork());
-
-      this.toggleMyWalletsVisibility();
+      if (!this.showMyWallets || !this.recipientWallets.includes(wallet)) return;
+      const recipient = getTransferWalletRecipient(wallet, this.targetNetwork);
+      if (!recipient) return;
+      this.syncedRecipient = recipient;
+      this.showMyWallets = false;
     },
     toggleMyWalletsVisibility() {
       this.showMyWallets = !this.showMyWallets;
@@ -1523,6 +1729,17 @@ export default defineComponent({
 
 <style lang="scss">
 .transfer-form {
+  .summary .row,
+  .transfer-fee {
+    height: auto;
+    min-height: 55px;
+    gap: 8px;
+
+    .value-line {
+      overflow-wrap: anywhere;
+    }
+  }
+
   .row {
     margin-top: 10px;
 
@@ -1575,6 +1792,31 @@ export default defineComponent({
   font-size: 0.72rem;
   line-height: 1.4;
   text-align: left;
+}
+
+.token-sources {
+  overflow-wrap: anywhere;
+
+  summary {
+    cursor: pointer;
+    color: $pink-lavender-color;
+    padding: 10px 0;
+  }
+
+  ul {
+    padding: 0;
+    margin: 0;
+    list-style: none;
+  }
+
+  li {
+    margin-bottom: 8px;
+  }
+
+  bdi {
+    display: block;
+    font-family: monospace;
+  }
 }
 
 .network-transfer-link {

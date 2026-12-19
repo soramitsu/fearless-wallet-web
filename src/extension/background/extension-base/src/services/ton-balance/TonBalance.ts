@@ -3,6 +3,7 @@ import { Address } from '@ton/core';
 import { reconcileSuccessfulDynamicScan } from '@extension-base/services/balance-service/reconcileSuccessfulScan';
 import { TonProviderError, type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type ResponseBalanceRequest, type TonImportCandidateInfo } from '../../background/types/types';
+import { tonAccount } from './tonAccount';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { BasePriceJson } from '@extension-base/background/types/types';
 import type { NetworkName } from '@/interfaces';
@@ -117,7 +118,7 @@ export class TonBalance {
             id: assetId,
             priceId,
             priceAssetKey,
-            name,
+            tokenName: name,
             symbol,
             assetMetadataTrust,
             assetMetadataSource,
@@ -253,13 +254,17 @@ export class TonBalance {
 
       const prices: BasePriceJson = { tokenPriceMap: {}, tokenPriceChange: {} };
 
+      const seenMasters = new Set<string>();
       const prepareBalances = holdings.map<TonJettonBalanceResult>((holding) => {
         const { balance, master, decimals, image, symbol, name, verified, wallet: walletAddress } = holding;
 
         const symbolLower = symbol.toLowerCase();
         const masterAddress = master.toString();
+        if (seenMasters.has(masterAddress)) throw new Error('Ambiguous jetton balance');
+        seenMasters.add(masterAddress);
 
-        if (verified && holding.price) {
+        const priced = verified && isTonMainnet(networkName);
+        if (priced && holding.price) {
           const { price, diff24 } = this.state.pricesService.tonPricingService.tonParseRates(holding.price);
           prices.tokenPriceChange[masterAddress] = diff24;
           prices.tokenPriceMap[masterAddress] = price;
@@ -275,8 +280,8 @@ export class TonBalance {
           image,
           name,
           assetId: masterAddress,
-          priceId: verified ? masterAddress : undefined,
-          priceAssetKey: verified && network
+          priceId: priced ? masterAddress : undefined,
+          priceAssetKey: priced && network
             ? createAssetKey({
                 ecosystem: String(network.ecosystem),
                 chainId: String(network.chainId || network.name),
@@ -370,20 +375,10 @@ export class TonBalance {
   }
 
   private getWalletContract(address: string) {
-    const stored = this.state.keyringService.tonKeyring.accountSubject.value[address];
-    if (stored?.walletContract) return stored.walletContract;
-    const account = this.state.keyringService.getAllMainAccounts().find(({ address: accountAddress }) =>
-      isSameString(accountAddress, address)
-    );
-    const publicKeyHex = account?.meta.tonPublicKeyHex as string | undefined;
+    const account = tonAccount(this.state, address);
+    if (!account) throw new Error('ton_public_key_unavailable');
 
-    if (!publicKeyHex || !/^[0-9a-f]{64}$/iu.test(publicKeyHex)) {
-      throw new Error('ton_public_key_unavailable');
-    }
-
-    return this.state.keyringService.tonKeyring.createContractV4(
-      Uint8Array.from(Buffer.from(publicKeyHex, 'hex'))
-    );
+    return account.walletContract;
   }
 }
 

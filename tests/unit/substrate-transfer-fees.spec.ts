@@ -1,0 +1,119 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { estimateFee, makeTransfer } from '@extension-base/api/substrate/transfer';
+import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
+import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
+import type State from '@extension-base/background/handlers/State';
+import type { TokenGroup } from '@extension-base/background/types/types';
+
+vi.mock('@extension-base/api/substrate/shared/signAndSendExtrinsic', () => ({ signAndSendExtrinsic: vi.fn() }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(), set: vi.fn() } }));
+
+const network = 'Relay';
+const balance = { name: network, id: 'token', symbol: 'TEST', type: 'normal', precision: 6 };
+const token = { balances: [balance] } as unknown as TokenGroup;
+
+function setup() {
+  const paymentInfo = vi.fn().mockResolvedValue({ partialFee: '9007199254740993' });
+  const extrinsic = { paymentInfo };
+  const transfer = vi.fn(() => extrinsic);
+  const api = { isReady: Promise.resolve(), isReadyOrError: Promise.resolve(), tx: { balances: { transfer } } };
+  const connection = { api };
+  const keyringService = { getSubstrateAddress: () => 'sender', walletResetRevision: 0 };
+  const state = {
+    keyringService,
+    balanceService: { getTokenBalance: () => token },
+    getSubstrateApiMap: { relay: connection },
+    networkService: {
+      networksGithub: [{ name: network, assets: [{ precision: 18 }] }],
+      getNetworkJson: () => ({ chainId: 'chain' }),
+      assetsMap: [balance],
+    },
+  } as unknown as State;
+  const quote = () => estimateFee(network, 'recipient', '2', token, state, 'sender');
+  const send = (approvedMaxFee: string) => makeTransfer({
+    state, isMobile: false, networkKey: network, from: 'sender', to: 'recipient', assetId: balance.id,
+    amount: '2', approvedMaxFee,
+  });
+  return { connection, extrinsic, keyringService, paymentInfo, quote, send, transfer };
+}
+
+describe('Substrate transfer pricing and confirmation', () => {
+  afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+
+  it('asks for the sender’s fee and keeps each native unit, including above the safe integer limit', async () => {
+    const { paymentInfo, quote } = setup();
+    expect(await quote()).toBe('0.009007199254740993');
+    expect(paymentInfo).toHaveBeenCalledExactlyOnceWith('sender');
+  });
+
+  it('keeps an explicit zero fee distinct from an unavailable price', async () => {
+    const { paymentInfo, quote, send } = setup();
+    paymentInfo.mockResolvedValue({ partialFee: '0' });
+    expect(await quote()).toBe('0');
+    await send('0');
+    expect(signAndSendExtrinsic).toHaveBeenCalledOnce();
+  });
+
+  it.each([undefined, {}, { partialFee: '-1' }, { partialFee: 'NaN' }])('refuses invalid payment info %j', async (info) => {
+    const { paymentInfo, quote } = setup();
+    paymentInfo.mockResolvedValue(info);
+    await expect(quote()).rejects.toThrow('transfer_fee_unavailable');
+  });
+
+  it('does not offer a free transfer when the node refuses to price it', async () => {
+    const { paymentInfo, quote } = setup();
+    paymentInfo.mockRejectedValue(new Error('node unavailable'));
+    await expect(quote()).rejects.toThrow('transfer_fee_unavailable');
+  });
+
+  it('reports a missing API at quote and send time', async () => {
+    const { connection, quote, send } = setup();
+    connection.api = undefined;
+    await expect(quote()).rejects.toThrow('transfer_fee_unavailable');
+    await expect(send('1')).rejects.toThrow('transfer_fee_unavailable');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('rejects an increase by one native unit before signing', async () => {
+    const { send } = setup();
+    await expect(send('0.009007199254740992')).rejects.toThrow('transfer_fee_changed');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('prices the extrinsic that is actually signed when the fee falls', async () => {
+    const { send, paymentInfo, transfer, extrinsic } = setup();
+    await send('0.01');
+    expect(transfer).toHaveBeenCalledExactlyOnceWith('recipient', '2000000');
+    expect(paymentInfo).toHaveBeenCalledExactlyOnceWith('sender');
+    expect(signAndSendExtrinsic).toHaveBeenCalledWith(expect.objectContaining({ extrinsic }), expect.anything());
+  });
+
+  it.each([undefined, '', 'NaN', '-2'])('rejects a missing or invalid approval %j', async (cap) => {
+    const { send } = setup();
+    await expect(send(cap)).rejects.toThrow('transfer_fee_approval_required');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('checks for a wallet reset while waiting for the price', async () => {
+    const { send, keyringService, paymentInfo } = setup();
+    paymentInfo.mockImplementation(async () => {
+      keyringService.walletResetRevision++;
+      return { partialFee: '1' };
+    });
+    await expect(send('1')).rejects.toThrow('Wallet changed');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('never resumes a timed-out send when the fee eventually arrives', async () => {
+    vi.useFakeTimers();
+    const { send, paymentInfo } = setup();
+    let finish: () => void;
+    paymentInfo.mockReturnValue(new Promise((resolve) => { finish = () => resolve({ partialFee: '1' }); }));
+    const outcome = send('1').then(() => 'sent', (error: Error) => error.message);
+    await vi.advanceTimersByTimeAsync(DOTSAMA_API_TIMEOUT + 1);
+    finish();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(await outcome).toBe('transfer_fee_unavailable');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+});

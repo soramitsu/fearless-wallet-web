@@ -14,9 +14,35 @@ import type {
   RequestCheckScam,
   ResponseCheckScam,
 } from '@extension-base/background/types/types';
+import type { SwapReceiptRequest, SwapReceiptStatus } from '@extension-base/stores/SoraSwapJournal';
 import type { SoraFees } from '@/interfaces';
 import { BackgroundDisconnectedError, sendMessage, sendMessageWithProgress } from '@/extension/messaging/index';
 import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
+import { lostTransferConfirmation } from '@/helpers/transferErrors';
+
+// A transfer has one outcome. The worker normally posts it as a callback and then as the final
+// reply. Keep whichever arrives first and release the handler on completion or disconnect.
+async function transferResult(
+  send: (receive: (response: BasicTxResponse) => void) => Promise<BasicTxResponse>,
+  callback: (response: BasicTxResponse) => void
+): Promise<BasicTxResponse> {
+  let result: BasicTxResponse | undefined;
+  const receive = (response: BasicTxResponse) => {
+    if (!result) {
+      result = response ?? lostTransferConfirmation();
+      callback(result);
+    }
+    return result;
+  };
+
+  try {
+    return receive(await send(receive));
+  } catch (error) {
+    if (result) return result;
+    if (error instanceof BackgroundDisconnectedError) return receive(lostTransferConfirmation());
+    throw error;
+  }
+}
 
 export function checkTransfer(request: RequestCheckTransfer): Promise<ResponseCheckTransfer> {
   return sendMessage('pri(accounts.checkTransfer)', request);
@@ -26,7 +52,7 @@ export function makeTransfer(
   request: RequestTransfer,
   callback: (data: BasicTxResponse) => void
 ): Promise<BasicTxResponse> {
-  return sendMessage('pri(accounts.makeTransfer)', request, callback);
+  return transferResult((receive) => sendMessageWithProgress('pri(accounts.makeTransfer)', request, receive), callback);
 }
 
 export function checkCrossChain(request: RequestCheckCrossChain): Promise<ResponseCheckCrossChain> {
@@ -37,7 +63,11 @@ export function makeCrossChain(
   request: RequestCrossChain,
   callback: (data: BasicTxResponse) => void
 ): Promise<BasicTxResponse> {
-  return sendMessage('pri(accounts.makeCrossChain)', request, callback);
+  return transferResult((receive) => sendMessageWithProgress('pri(accounts.makeCrossChain)', request, receive), callback);
+}
+
+export function swapReceiptStatus(request: SwapReceiptRequest): Promise<SwapReceiptStatus> {
+  return sendMessage('pri(accounts.swapReceiptStatus)', request);
 }
 
 export function checkSwap(request: RequestCheckSwap): Promise<ResponseCheckSwap> {

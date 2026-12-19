@@ -50,6 +50,48 @@ describe('balances in the popup store', () => {
     accountsStore.setSelectedWallet({ address: ADDRESS, name: 'Wallet', walletEcosystem: WalletEcosystem.Substrate } as never);
   });
 
+  it('drops the old Bitcoin receive address on a wallet switch and ignores late snapshots', () => {
+    const store = useAccountsStore();
+    const previous = {
+      accountAddress: ADDRESS,
+      details: [{ balances: [{ name: 'Bitcoin', bitcoinNextReceiveAddress: 'wallet-a-next' }] }] as unknown as TokenGroup[],
+      scanStates: { Bitcoin: { lastAttempt: 1, stale: false, coverage: 'complete' as const } },
+      discovery: { total: 10, checked: 1, unreachable: 0, running: true },
+    };
+    store.setBalance(previous);
+    store.setSelectedWallet({ address: ADDRESS, name: 'Renamed' } as never);
+    expect(store.balances).toBe(previous.details);
+    store.setSelectedWallet({ address: 'wallet-b' } as never);
+    expect(store.balances).toEqual([]);
+    expect(store.networkScanStates).toEqual({});
+    expect(store.discoveryProgress).toBeNull();
+    store.setBalance(previous);
+    expect(store.balances).toEqual([]);
+    expect(store.isBalanceLoading).toBe(true);
+    const current = { accountAddress: 'wallet-b', ...message('12') };
+    store.setBalance(current);
+    expect(store.isBalanceLoading).toBe(false);
+    store.setBalance(previous);
+    expect(store.balances).toBe(current.details);
+  });
+
+  it('holds an early balance until its account is selected and discards it on an unrelated switch', () => {
+    const store = useAccountsStore();
+    const first = { accountAddress: ADDRESS, ...message('11') };
+    const second = { accountAddress: 'wallet-b', ...message('22') };
+    store.setBalance(first);
+    store.setBalance(second);
+    expect(store.balances).toBe(first.details);
+    store.setSelectedWallet({ address: 'wallet-b' } as never);
+    expect(store.balances).toBe(second.details);
+    expect(store.isBalanceLoading).toBe(false);
+    store.setBalance(first);
+    store.setSelectedWallet({ address: 'wallet-c' } as never);
+    store.setSelectedWallet({ address: ADDRESS } as never);
+    expect(store.balances).toEqual([]);
+    expect(store.isBalanceLoading).toBe(true);
+  });
+
   it('keeps each message as it arrived instead of proxying every balance', () => {
     const accountsStore = useAccountsStore();
     const sent = message('10000000000');

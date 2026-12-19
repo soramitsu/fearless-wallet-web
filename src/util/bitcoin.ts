@@ -216,6 +216,27 @@ const decodeBase58Recipient = (address: string): BitcoinRecipient | null => {
   return { address, network: version.network, scriptPubKey, type: version.type };
 };
 
+// BIP340 lift_x for a public 32-byte Taproot program. Only existence of
+// the point matters here, so either square root suffices.
+const isTaprootOutputKey = (program: number[]): boolean => {
+  const p = 2n ** 256n - 2n ** 32n - 977n;
+  let x = 0n;
+
+  for (const byte of program) x = x * 256n + BigInt(byte);
+  if (x >= p) return false;
+
+  const square = (x * x * x + 7n) % p;
+  let base = square;
+  let y = 1n;
+
+  for (let exponent = (p + 1n) / 4n; exponent > 0n; exponent /= 2n) {
+    if (exponent % 2n === 1n) y = (y * base) % p;
+    base = (base * base) % p;
+  }
+
+  return (y * y) % p === square;
+};
+
 const decodeSegwitRecipient = (address: string): BitcoinRecipient | null => {
   if (address !== address.trim() || address.length < 14 || address.length > 90) return null;
   if (address !== address.toLowerCase() && address !== address.toUpperCase()) return null;
@@ -248,7 +269,7 @@ const decodeSegwitRecipient = (address: string): BitcoinRecipient | null => {
 
   if (version === 0 && program.length === 20) type = 'p2wpkh';
   else if (version === 0 && program.length === 32) type = 'p2wsh';
-  else if (version === 1 && program.length === 32) type = 'p2tr';
+  else if (version === 1 && program.length === 32 && isTaprootOutputKey(program)) type = 'p2tr';
   else return null;
 
   const scriptPubKey = concat(Uint8Array.of(version === 0 ? 0x00 : 0x51, program.length), Uint8Array.from(program));

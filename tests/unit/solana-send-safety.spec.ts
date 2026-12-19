@@ -26,7 +26,7 @@ import {
   type SolanaSignatureStatus,
 } from '@extension-base/services/solana-rpc-service';
 import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
-import { base58Decode } from '@polkadot/util-crypto';
+import { base58Decode, base58Encode } from '@polkadot/util-crypto';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
@@ -49,6 +49,7 @@ const tokenAccount = (mint: string, owner: string, state = 'initialized') => ({
   executable: false,
   lamports: 2_039_280,
   owner: SPL_TOKEN_PROGRAM_ADDRESS,
+  space: 165,
 });
 
 const network = (): NetworkJson =>
@@ -117,6 +118,19 @@ function createClient({
 
   return {
     getAccountInfo: vi.fn(async (address: string) => (accounts[address] ?? null) as never),
+    getMultipleAccounts: vi.fn(async (addresses: string[]) => {
+      const source = tokenAccount(tokenMint, solanaAddress);
+      source.data.parsed.info.tokenAmount.amount = '100000000';
+      const live: Record<string, unknown> = {
+        [sourceTokenAccount]: source,
+        [tokenMint]: {
+          ...SYSTEM_ACCOUNT, space: 82, owner: SPL_TOKEN_PROGRAM_ADDRESS,
+          data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } },
+        },
+        ...accounts,
+      };
+      return addresses.map(address => (live[address] ?? null) as never);
+    }),
     getBalance: vi.fn(async () => balanceLamports),
     getFeeForMessage: vi.fn(async (message: string) => {
       const parsed = parseSolanaSerializedTransaction(
@@ -1135,5 +1149,172 @@ describe('Solana reviewed fee and unknown outcome', () => {
     expect(error).toBeInstanceOf(SolanaTransactionStatusUnknownError);
     expect((error as Error).message).toBe('solana_broadcast_signature_mismatch');
     expect((error as SolanaTransactionStatusUnknownError).transactionHash).toBe(store.records[0].signature);
+  });
+});
+
+describe('Solana transfers across token accounts', () => {
+  const second = deriveAssociatedTokenAddress({ mint: otherMint, owner: solanaAddress });
+  const splitState = (addresses = [sourceTokenAccount, second]) => {
+    const item = { ...tokenBalance('8000000'), solanaTokenAccountAddresses: addresses };
+    return createState(item);
+  };
+  const splitClient = (changes: Record<string, unknown> = {}) => createClient({
+    accounts: {
+      [recipient]: SYSTEM_ACCOUNT,
+      [sourceTokenAccount]: funded('8000000'),
+      [second]: funded('5500000'),
+      ...changes,
+    },
+  });
+  function funded(amount: string) {
+    const account = tokenAccount(tokenMint, solanaAddress);
+    account.data.parsed.info.tokenAmount.amount = amount;
+    return { ...account, space: 165 };
+  }
+
+  it('quotes the aggregate and spends both accounts in a single transaction', async () => {
+    const params = tokenParams({ state: splitState() });
+    const client = splitClient();
+    const quote = await quoteSolanaTransfer(params, client);
+    expect(quote.maxSendable).toBe('13.5');
+    expect(quote.unavailableReason).toBeUndefined();
+    expect(quote.computeUnitLimit).toBe(80_000);
+    expect(quote.tokenPlan?.debits).toEqual([
+      { address: sourceTokenAccount, amount: '8' },
+      { address: second, amount: '4.5' },
+    ]);
+    expect(client.getRecentPrioritizationFees).toHaveBeenCalledWith([solanaAddress, sourceTokenAccount, second, recipientTokenAccount]);
+    const store = memoryPendingStore();
+    await makeSolanaTransfer({ ...params, approvedMaxFee: quote.fee, solanaTokenPlan: quote.tokenPlan }, client, sendOptions(store));
+    expect(client.getMultipleAccounts).toHaveBeenCalledTimes(2);
+    expect(client.simulateTransaction).toHaveBeenCalledOnce();
+    expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+    expect(store.save).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+    expect(params.callback).toHaveBeenCalledWith({ status: true });
+  });
+
+  it('rechecks the mint and all sources and prefers the largest live balance over stale portfolio data', async () => {
+    const params = tokenParams({ amount: '7.75', state: splitState() });
+    const client = splitClient({ [sourceTokenAccount]: funded('1000000'), [second]: funded('9000000') });
+    const quote = await quoteSolanaTransfer(params, client);
+    expect(quote.tokenPlan?.debits).toEqual([{ address: second, amount: '7.75' }]);
+    expect(quote.maxSendable).toBe('10');
+    expect(quote.computeUnitLimit).toBe(60_000);
+    expect(client.getMultipleAccounts).toHaveBeenCalledWith([tokenMint, sourceTokenAccount, second], 'confirmed');
+  });
+
+  it('does not count a frozen, closed or emptied account', async () => {
+    const params = tokenParams({ amount: '2', state: splitState() });
+    for (const source of [tokenAccount(tokenMint, solanaAddress, 'frozen'), null, funded('0')]) {
+      const quote = await quoteSolanaTransfer(params, splitClient({ [sourceTokenAccount]: source }));
+      expect(quote.maxSendable).toBe('5.5');
+      expect(quote.tokenPlan?.debits).toEqual([{ address: second, amount: '2' }]);
+    }
+  });
+
+  it('refuses wrong owner, mint, layout, program, precision or amount even on the second source', async () => {
+    const valid = funded('5500000');
+    const params = tokenParams({ state: splitState() });
+    const sourceWith = (info: Record<string, unknown>) => ({
+      ...valid,
+      data: { parsed: { type: 'account', info: { ...valid.data.parsed.info, ...info } } },
+    });
+    for (const source of [
+      tokenAccount(tokenMint, recipient),
+      tokenAccount(otherMint, solanaAddress),
+      { ...valid, executable: true },
+      { ...valid, owner: SYSTEM_PROGRAM_ADDRESS },
+      { ...valid, space: 166 },
+      sourceWith({ extensions: [{ extension: 'transferHook' }] }),
+      sourceWith({ tokenAmount: { decimals: 5, amount: '10' } }),
+      funded('18446744073709551616'), funded('18446744073709551615'), funded('1.2'), funded('-1'),
+    ]) {
+      const client = splitClient({ [second]: source });
+      await expect(makeSolanaTransfer(params, client, sendOptions())).rejects.toThrow('unsupported_solana_asset');
+      expect(client.getFeeForMessage).not.toHaveBeenCalled();
+      expect(client.simulateTransaction).not.toHaveBeenCalled();
+      expect(client.sendRawTransaction).not.toHaveBeenCalled();
+    }
+  });
+
+  it('reprices Max at one account when a second priority fee would violate the SOL rent minimum', async () => {
+    const params = tokenParams({ amount: '0', state: splitState(), solanaComputeUnitPriceMicroLamports: 50_000 });
+    const client = splitClient();
+    client.getBalance.mockResolvedValue(2_039_280 + 890_880 + 8_000);
+    client.getFeeForMessage
+      .mockResolvedValueOnce({ context: { slot: 1 }, value: 9_000 })
+      .mockResolvedValueOnce({ context: { slot: 1 }, value: 8_000 });
+    const quote = await quoteSolanaTransfer(params, client);
+    expect(quote.maxSendable).toBe('8');
+    expect(quote.computeUnitLimit).toBe(60_000);
+    expect(quote.fee).toBe('0.00204728');
+    expect(quote.tokenPlan?.debits).toEqual([{ address: sourceTokenAccount, amount: '8' }]);
+    expect(client.getFeeForMessage).toHaveBeenCalledTimes(2);
+  });
+
+  it('refuses duplicate or incomplete source metadata before RPC', async () => {
+    for (const addresses of [[second, second, sourceTokenAccount], [second], [], [sourceTokenAccount, 'bad']]) {
+      const client = splitClient();
+      await expect(quoteSolanaTransfer(tokenParams({ state: splitState(addresses) }), client)).rejects.toThrow('unsupported_solana_asset');
+      expect(client.getLatestBlockhash).not.toHaveBeenCalled();
+    }
+  });
+
+  it('requires review of the exact source amounts and the same destination before a split send', async () => {
+    const params = tokenParams({ state: splitState() });
+    const quote = await quoteSolanaTransfer(params, splitClient());
+    const plan = quote.tokenPlan!;
+    for (const reviewed of [
+      undefined,
+      { ...plan, debits: plan.debits.slice(1) },
+      { ...plan, debits: [...plan.debits].reverse() },
+      { ...plan, owner: recipient },
+      { ...plan, destinationOwner: solanaAddress },
+      { ...plan, decimals: 5 },
+      { ...plan, program: SYSTEM_PROGRAM_ADDRESS },
+      { ...plan, mint: otherMint },
+      { ...plan, recipient: second },
+      { ...plan, destination: second },
+    ]) {
+      const client = splitClient();
+      await expect(makeSolanaTransfer({ ...params, solanaTokenPlan: reviewed }, client, sendOptions()))
+        .rejects.toThrow('solana_token_plan_changed');
+      expect(client.simulateTransaction).not.toHaveBeenCalled();
+      expect(client.sendRawTransaction).not.toHaveBeenCalled();
+    }
+    // Same mint, owner, recipient, aggregate, fee and account count. Only the debits changed.
+    const client = splitClient({ [sourceTokenAccount]: funded('7000000'), [second]: funded('6500000') });
+    await expect(makeSolanaTransfer({ ...params, solanaTokenPlan: plan }, client, sendOptions()))
+      .rejects.toThrow('solana_token_plan_changed');
+    expect(client.simulateTransaction).not.toHaveBeenCalled();
+    expect(client.sendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  it('rejects an overlapping destination without paying a fee for a no-op', async () => {
+    const params = tokenParams({ state: splitState(), to: second });
+    const client = splitClient();
+    await expect(makeSolanaTransfer(params, client, sendOptions())).rejects.toThrow('invalid_solana_recipient');
+    expect(client.simulateTransaction).not.toHaveBeenCalled();
+  });
+
+  it('keeps Max and the signed transaction within sixteen sources and one packet', async () => {
+    const addresses = [sourceTokenAccount, ...Array.from({ length: 100 }, (_, i) => base58Encode(new Uint8Array(32).fill(i + 1)))];
+    const state = splitState(addresses);
+    const client = splitClient(Object.fromEntries(addresses.map(address => [address, funded('1000000')])));
+    const quote = await quoteSolanaTransfer(tokenParams({ amount: '0', state }), client);
+    expect(quote.maxSendable).toBe('16');
+    expect(quote.tokenSourceLimitReached).toBe(true);
+    expect(quote.tokenPlan?.debits).toHaveLength(16);
+    expect(client.getMultipleAccounts.mock.calls[0][0]).toHaveLength(100);
+    const prepared = await prepareSolanaTransferForTest(
+      tokenParams({ amount: quote.maxSendable, state, solanaTokenPlan: quote.tokenPlan }), client
+    );
+    const parsed = parseSolanaSerializedTransaction(prepared.unsignedTransaction);
+    expect(parsed.instructionCount).toBe(19);
+    expect(parsed.requiredSignatures).toBe(1);
+    expect(prepared.unsignedTransaction.length).toBeLessThanOrEqual(1232);
+    await expect(prepareSolanaTransferForTest(tokenParams({ amount: '16.000001', state }), client))
+      .rejects.toThrow('solana_token_source_limit');
   });
 });

@@ -37,6 +37,47 @@ async function historyThrough(provider: TonDataProvider): Promise<TonEvent[]> {
 const feeOf = (event: TonEvent) => getHumanTransferFee(event as unknown as HistoryElement, NETWORK);
 
 describe('the network fee of TON history', () => {
+  it('keeps an explicit native TON output and distinguishes missing amounts from zero', async () => {
+    const swap = { kind: 'swap', tokenIn: { kind: 'jetton', master: tiResponses.address, symbol: 'IN' },
+      tokenOut: { kind: 'ton' }, amountIn: '7000000', sender: tiResponses.address };
+    const actions = [
+      { ...swap, amountOut: '1250000000' }, swap, { ...swap, amountOut: '0' },
+      { ...swap, tokenOut: undefined, amountOut: '999' },
+      { ...swap, tokenOut: { kind: 'jetton', master: 'malformed' }, amountOut: '888' },
+    ];
+    const body = { network: 'mainnet', page_size: 10,
+      txs: [{ txId: 'native-output', utime: 1710000000, status: 'success', actions }] };
+    const ti = new TiTonProvider('https://ti.soramitsu.io', 'mainnet', vi.fn(async (input: string) =>
+      new Response(JSON.stringify(input.endsWith('/service-info') ? tiResponses.sourceMainnetServiceInfo : body))
+    ));
+    await ti.verify();
+    const events = await historyThrough(ti);
+    expect(events.map(({ amountOut }) => amountOut)).toEqual(['1250000000', undefined, '0']);
+    expect(events[0]).toMatchObject({ method: 'swap', symbol: 'ton', symbolIn: 'in' });
+  });
+
+  it('keeps native TON output swaps from the registry with their TON fee', async () => {
+    const client = {
+      blockchain: { getBlockchainMasterchainHead: async () => ({ globalId: -239 }) },
+      accounts: { getAccountEvents: async () => ({ events: [{
+        eventId: 'event-swap', timestamp: 1_791_533_127, extra: 12_500_000n,
+        actions: [{
+          type: 'JettonSwap', status: 'ok',
+          JettonSwap: {
+            amountIn: 1250000n, amountOut: 0n, tonOut: 750000000n, dex: 'dex',
+            userWallet: { address: ADDRESS }, jettonMasterIn: { address: ADDRESS, symbol: 'USDT' },
+          },
+        }],
+      }] }) },
+    } as unknown as TonApiClientLike;
+    const provider = new RegistryNodeTonProvider('https://ton.example', 'mainnet', client);
+    await provider.verify();
+    const events = await historyThrough(provider);
+    expect(events).toHaveLength(1);
+    expect(events[0]).toMatchObject({ method: 'swap', symbol: 'ton', amountOut: '750000000', symbolIn: 'usdt' });
+    expect(feeOf(events[0])).toBe(0.0125);
+  });
+
   it('is unknown, not 0, for history read from TI, whose transactions carry no fee', async () => {
     const fetchFn = vi.fn(async (input: string) => {
       const { pathname, search } = new URL(input);

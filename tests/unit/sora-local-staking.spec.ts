@@ -1,3 +1,4 @@
+import { TypeRegistry } from '@polkadot/types/create';
 import { describe, expect, it, vi } from 'vitest';
 import type { Runtime, SoraClient } from '@/sora/client';
 import { SoraStaking } from '@/sora/staking';
@@ -76,6 +77,17 @@ const setup = () => {
     }),
   };
   return { staking, tx, api, pair, client, adapter: new SoraStaking(client as SoraClient) };
+};
+
+const valSetup = () => {
+  const context = setup();
+  const { api, staking } = context;
+  api.runtimeVersion = { specVersion: 132 };
+  api.query.xorFee = { valStakingEraReward: vi.fn(async (era: string) => era === '1' ? String(UNIT) : '0') };
+  staking.erasValidatorReward.mockResolvedValue(option('0'));
+  staking.bonded = vi.fn(async (address: string) => option(address));
+  staking.ledger = vi.fn(async (address: string) => option({ stash: address, legacyClaimedRewards: [] }));
+  return context;
 };
 
 describe('wallet-owned staking adapter', () => {
@@ -191,6 +203,193 @@ describe('wallet-owned staking adapter', () => {
       return option(null);
     });
     await expect(adapter.withdrawUnbonded({ value: '1' })).rejects.toThrow('Signer changed');
+  });
+
+  it('passes the actual account to the address formatter for a scale-encoded optional destination', async () => {
+    const registry = new TypeRegistry();
+    const encoded = registry.createType('Option<RewardDestination>', { Account: '0x' + '12'.repeat(32) }).toU8a();
+    const { adapter, staking } = setup();
+    staking.payee.mockResolvedValue(registry.createType('Option<RewardDestination>', encoded));
+    const expected = registry.createType('AccountId', '0x' + '12'.repeat(32)).toString();
+    await expect(adapter.getMyStakingInfo('stash')).resolves.toMatchObject({ payee: expected });
+  });
+
+  it.each([
+    [{ isAccount: true, asAccount: 'beneficiary' }, 'beneficiary'],
+    [{ type: 'Stash' }, 'Stash'],
+    [{ type: 'Controller' }, 'Controller'],
+    [{ type: 'None' }, 'None'],
+    [null, 'None'],
+  ] as const)('unwraps optional runtime payees (%j)', async (payee, expected) => {
+    const { staking, adapter } = setup();
+    staking.payee = storage(payee);
+    await expect(adapter.getMyStakingInfo('stash')).resolves.toMatchObject({ payee: expected });
+  });
+
+  it.each(['api', 'registry'])('discards a reward scan when the %s changes between eras', async change => {
+    const { client, adapter, staking, api } = setup();
+    staking.erasValidatorReward.mockImplementationOnce(async () => {
+      if (change === 'api') client.api = { ...api };
+      else api.registry = {};
+      return option(null);
+    });
+    await expect(adapter.getNominatorsReward('stash')).rejects.toThrow('changed');
+    expect(staking.erasValidatorReward).toHaveBeenCalledTimes(1);
+  });
+
+  it('drops a payout estimate if the runtime changes during the fee call', async () => {
+    const { client, adapter, api } = setup();
+    client.fee.mockImplementationOnce(async () => {
+      api.registry = {};
+      return '100';
+    });
+    await expect(adapter.getPayoutNetworkFee({ payouts: [{ era: '1', validators: ['val'] }] })).rejects.toThrow('changed');
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('reads VAL era funds for both payouts and validator returns even when the native reward is zero', async () => {
+    const { adapter, staking } = valSetup();
+    staking.validators.entries.mockResolvedValue([[key('val'), { commission: 100_000_000, blocked: false }]]);
+    staking.erasStakersClipped.entries.mockResolvedValue([[key(1, 'val'), exposure(UNIT, [['stash', 3n * UNIT]])]]);
+    expect(await adapter.getNominatorsReward('stash')).toMatchObject([
+      { era: '1', page: 0, sumRewards: '0.675', validators: [{ address: 'val', value: '0.675' }] },
+    ]);
+    expect((await adapter.getValidatorsInfo())[0].apy).toBe('3285');
+    expect(staking.erasValidatorReward).toHaveBeenCalledWith('1');
+  });
+
+  it('never substitutes a positive native era reward for missing or zero VAL', async () => {
+    const { adapter, api, staking } = valSetup();
+    staking.erasValidatorReward.mockResolvedValue(option(String(UNIT)));
+    staking.erasStakersClipped.entries.mockResolvedValue([[key(1, 'val'), exposure(UNIT, [['stash', UNIT]])]]);
+    api.query.xorFee = { valStakingEraReward: vi.fn().mockResolvedValue('0') };
+    await expect(adapter.getNominatorsReward('stash')).resolves.toEqual([]);
+    api.query.xorFee.valStakingEraReward.mockRejectedValueOnce(new Error('No era data'));
+    await expect(adapter.getNominatorsReward('stash')).rejects.toThrow('No era data');
+    expect(staking.erasValidatorReward).not.toHaveBeenCalled();
+  });
+
+  it('pays only the reviewed page on direct-only SORA, leaving unrelated pages untouched', async () => {
+    const { adapter, api, staking, client, tx, pair } = valSetup();
+    api.runtimeVersion = { specVersion: 130 };
+    tx.payoutStakersByPage = call('payoutStakersByPage', 3);
+    const overview = { total: '10', own: '2', pageCount: 2 };
+    staking.erasStakersOverview = Object.assign(storage(overview), { entries: vi.fn().mockResolvedValue([[key(1, 'val'), option(overview)]]) });
+    staking.erasStakersPaged = { entries: vi.fn().mockResolvedValue([
+      [key(1, 'val', 0), option({ pageTotal: '5', others: [{ who: 'other', value: '5' }] })],
+      [key(1, 'val', 1), option({ pageTotal: '3', others: [{ who: 'stash', value: '3' }] })],
+    ]) };
+    const rewards = await adapter.getNominatorsReward('stash');
+    expect(rewards).toMatchObject([{ era: '1', page: 1, directOnly: true, sumRewards: '0.27' }]);
+    const request = { payouts: [{ era: '1', page: 1, validators: ['val'] }] };
+    await adapter.getPayoutNetworkFee(request);
+    await adapter.payout(request);
+    const direct = { name: 'payoutStakersByPage', args: ['val', '1', 1] };
+    expect(client.fee).toHaveBeenCalledExactlyOnceWith(direct);
+    expect(client.submit).toHaveBeenCalledExactlyOnceWith(direct, pair);
+    expect(api.tx.utility.batchAll).not.toHaveBeenCalled();
+    staking.claimedRewards = vi.fn(async () => [1]);
+    await expect(adapter.payout(request)).rejects.toThrow('claim');
+    expect(client.submit).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([130, 131, undefined])('rejects multi-call VAL payouts without confirmed batch support (spec %s)', async specVersion => {
+    const { adapter, api, client } = valSetup();
+    api.runtimeVersion = { specVersion };
+    const request = { payouts: [{ era: '1', validators: ['first','second'] }] };
+    await expect(adapter.getPayoutNetworkFee(request)).rejects.toThrow('VAL');
+    await expect(adapter.payout(request)).rejects.toThrow('VAL');
+    expect(client.fee).not.toHaveBeenCalled();
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('never changes a recovery destination in a separate transaction on direct-only VAL runtimes', async () => {
+    const { adapter, api, client, staking, pair } = valSetup();
+    api.runtimeVersion = { specVersion: 130 };
+    const request = { payee: 'Stash', payouts: [{ era: '1', page: 0, validators: ['val'] }] };
+    staking.payee = storage({ type: 'Account', isAccount: true, asAccount: 'elsewhere' });
+    await expect(adapter.getPayoutNetworkFee(request)).rejects.toThrow('destination');
+    await expect(adapter.payout(request)).rejects.toThrow('destination');
+    expect(client.submit).not.toHaveBeenCalled();
+    staking.payee = storage({ type: 'Stash' });
+    await adapter.getPayoutNetworkFee(request);
+    await adapter.payout(request);
+    const direct = { name: 'payoutStakers', args: ['val', '1'] };
+    expect(client.fee).toHaveBeenCalledExactlyOnceWith(direct);
+    expect(client.submit).toHaveBeenCalledExactlyOnceWith(direct, pair);
+  });
+
+  it('keeps reviewed pages distinct in an atomic VAL payout and rejects stale partial claims', async () => {
+    const { adapter, staking, tx, client, pair } = valSetup();
+    tx.payoutStakersByPage = call('payoutStakersByPage', 3);
+    staking.erasStakersOverview = storage({ pageCount: 3 });
+    const request = { payee: 'Stash', payouts: [0, 2].map(page => ({ era: '1', validators: ['val'], page })) };
+    await adapter.getPayoutNetworkFee(request);
+    expect(client.fee).toHaveBeenCalledExactlyOnceWith({ name: 'batchAll', args: [[
+      { name: 'setPayee', args: ['Stash'] },
+      { name: 'payoutStakersByPage', args: ['val', '1', 0] },
+      { name: 'payoutStakersByPage', args: ['val', '1', 2] },
+    ]] });
+    staking.claimedRewards = vi.fn(async () => [0]);
+    await expect(adapter.payout(request)).rejects.toThrow('claim');
+    expect(client.submit).not.toHaveBeenCalled();
+    staking.claimedRewards.mockResolvedValue([]);
+    await adapter.payout(request);
+    expect(client.submit).toHaveBeenCalledExactlyOnceWith(client.fee.mock.calls[0][0], pair);
+  });
+
+
+  it.each(['bond', 'ledger', 'mismatch', 'era'])('excludes a VAL exposure with missing or inconsistent %s records', async missing => {
+    const { staking, adapter, client } = valSetup();
+    staking.erasStakersClipped.entries.mockResolvedValue([[key(1, 'val'), exposure(UNIT, [['stash', UNIT]])]]);
+    if (missing === 'bond') staking.bonded = storage(null);
+    if (missing === 'ledger') staking.ledger = storage(null);
+    if (missing === 'mismatch') staking.ledger = storage({ stash: 'someone-else' });
+    if (missing === 'era') staking.erasValidatorReward = storage(null);
+    await expect(adapter.getNominatorsReward('stash')).resolves.toEqual([]);
+    const request = { payouts: [{ era: '1', validators: ['val'], page: 0 }] };
+    await expect(adapter.getPayoutNetworkFee(request)).rejects.toThrow('claim');
+    await expect(adapter.payout(request)).rejects.toThrow('claim');
+    expect(client.fee).not.toHaveBeenCalled();
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('keeps payable retired validators when another ledger is gone and rejects a stale VAL payout before submitting', async () => {
+    const { staking, adapter, client, api } = valSetup();
+    staking.erasStakersClipped.entries.mockResolvedValue(['gone', 'retired'].map(name => [key(1, name), exposure(UNIT, [['stash', UNIT]])]));
+    staking.erasRewardPoints.mockResolvedValue({ total: 10, individual: new Map([['gone', 5], ['retired', 5]]) });
+    staking.bonded = vi.fn(async (address: string) => option(address === 'gone' ? null : address));
+    await expect(adapter.getNominatorsReward('stash')).resolves.toMatchObject([
+      { era: '1', page: 0, sumRewards: '0.225', validators: [{ address: 'retired', value: '0.225' }] },
+    ]);
+    const request = { payouts: [{ era: '1', validators: ['retired'], page: 0 }] };
+    await adapter.getPayoutNetworkFee(request);
+    api.query.xorFee.valStakingEraReward.mockResolvedValue('0');
+    await expect(adapter.payout(request)).rejects.toThrow('claim');
+    expect(client.submit).not.toHaveBeenCalled();
+  });
+
+  it('accepts a direct VAL recovery payout to Staked only if no native rewards can compound', async () => {
+    const { staking, adapter, api, client, pair } = valSetup();
+    api.runtimeVersion = { specVersion: 130 };
+    staking.payee = storage({ type: 'Staked' });
+    const request = { payee: 'Stash', payouts: [{ era: '1', validators: ['val'], page: 0 }] };
+    staking.erasValidatorReward.mockResolvedValueOnce(option('1'));
+    await expect(adapter.payout(request)).rejects.toThrow('destination');
+    expect(client.submit).not.toHaveBeenCalled();
+    await adapter.payout(request);
+    expect(client.submit).toHaveBeenCalledExactlyOnceWith({ name: 'payoutStakers', args: ['val', '1'] }, pair);
+  });
+
+  it('rejects a spec change while resolving pages, even if the registry instance stays the same', async () => {
+    const { adapter, api, staking, client } = setup();
+    api.runtimeVersion = { specVersion: 130 };
+    staking.bonded.mockImplementationOnce(async () => {
+      api.runtimeVersion.specVersion = 132;
+      return option('controller');
+    });
+    await expect(adapter.payout({ payouts: [{ era: '1', validators: ['val'] }] })).rejects.toThrow('changed');
+    expect(client.submit).not.toHaveBeenCalled();
   });
 
   it('calculates legacy rewards with validator commission and excludes already claimed eras', async () => {

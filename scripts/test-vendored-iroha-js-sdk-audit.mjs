@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 
 import assert from 'node:assert/strict';
+import console from 'node:console';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+
+import { build } from 'esbuild';
 
 import {
   auditVendoredIrohaJsSdk,
@@ -55,6 +58,36 @@ try {
   const result = await audit();
   assert.equal(result.archiveFileCount, VENDORED_IROHA_FILE_COUNT);
   assert.equal(result.installedFileCount, VENDORED_IROHA_FILE_COUNT);
+
+  // Link the extracted wallet package under browser conditions. Never run candidate code.
+  // A historical 0.0.3 lacked NetworkId and both batch APIs despite passing the archive checks.
+  const linked = await build({
+    absWorkingDir: temporaryDirectory,
+    stdin: {
+      resolveDir: temporaryDirectory,
+      contents: `
+        export { NetworkId } from '@iroha/iroha-js/browser';
+        export { generateKeyPair, sign } from '@iroha/iroha-js/crypto';
+        export {
+          browserTransactionPayloadHashHex, buildBrowserExecutableBatchPayload, buildBrowserTransferPayload,
+          finalizeBrowserSignedTransaction, validateBrowserExecutableBatchSignable, validateBrowserTransferSignable
+        } from '@iroha/iroha-js/transaction-codec';
+      `,
+    },
+    nodePaths: [path.join(rootDir, 'node_modules')],
+    platform: 'browser',
+    bundle: true,
+    write: false,
+    format: 'esm',
+    metafile: true,
+  });
+  assert.equal(Object.values(linked.metafile.outputs)[0].exports.length, 9);
+  // Do not let a fallback through nodePaths cover up a broken archive.
+  const { exports: entrypoints } = JSON.parse(archiveFiles.get('package.json'));
+  for (const name of ['./browser', './crypto', './transaction-codec']) {
+    const entry = path.posix.join('node_modules/@iroha/iroha-js', entrypoints[name].browser);
+    assert.ok(Object.hasOwn(linked.metafile.inputs, entry), `Expected packaged browser entry ${entry}`);
+  }
 
   const peerManifest = path.join(installedPeer, 'package.json');
   await fs.appendFile(peerManifest, '\n');

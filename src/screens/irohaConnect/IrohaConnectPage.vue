@@ -349,7 +349,7 @@ const sakuraActive = computed(() =>
   ['connecting', 'session-approval', 'request-approval'].includes(snapshot.value.phase)
 );
 const networkLabel = computed(() =>
-  snapshot.value.session?.network === 'taira' ? 'SORA Taira testnet' : 'SORA Nexus'
+  snapshot.value.session?.network === 'taira' ? 'SORA Taira testnet' : 'SORA Minamoto Mainnet'
 );
 const statusLabel = computed(() => {
   switch (snapshot.value.phase) {

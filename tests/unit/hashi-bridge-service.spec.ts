@@ -60,6 +60,11 @@ const approval = (amount: bigint, overrides: Record<string, unknown> = {}) => ({
   ],
 });
 
+const reviewed = { soraAddress: WALLET.soraAddress, ethereumAddress: WALLET.ethereumAddress };
+const finalizedDeposit = (txHash: string) => ({
+  from: SIGNER.address, to: WALLET.soraAccountId, assetId: DAI, amount: 2n * E18, txHash, networkId: 0,
+});
+
 type Chain = ReturnType<typeof createChain>;
 
 /** A SORA node and an Ethereum node, answering the calls the service makes. */
@@ -69,7 +74,10 @@ function createChain() {
     soraFee: 7n * 10n ** 17n,
     requestStatus: null as unknown,
     approved: approval(5n * E18) as unknown,
-    incoming: { Ok: [] } as unknown,
+    imported: undefined as ReturnType<typeof finalizedDeposit> | undefined,
+    mapped: REQUEST,
+    loadStatus: 'Done',
+    importStatus: 'Pending',
     bridgeContract: HASHI_BRIDGE_CONTRACT.toLowerCase(),
     locked: 1_000n * E18,
     nonce: 7,
@@ -160,19 +168,31 @@ function createChain() {
         getHeader: vi.fn(async (hash?: { number: number }) => ({ number: { toString: () => String(hash?.number ?? chain.best), toNumber: () => hash?.number ?? chain.best } })),
         getBlockHash: vi.fn(async (number: number) => ({ toHex: () => chain.blocks.get(number)?.hash ?? '0x' + '00'.repeat(32), number })),
         getBlock: vi.fn(async (hash: { number: number }) => ({
-          block: { extrinsics: (chain.blocks.get(hash.number)?.extrinsics ?? []).map((value) => ({ hash: { toHex: () => value } })) },
+          block: { header: { hash, number: { toNumber: () => hash.number } }, extrinsics: (chain.blocks.get(hash.number)?.extrinsics ?? []).map((value) => ({ hash: { toHex: () => value } })) },
         })),
       },
     },
     at: vi.fn(async (hash: { number: number }) => ({
-      query: { system: { events: vi.fn(async () => chain.blocks.get(hash.number)?.events ?? []), account: vi.fn(async () => ({ nonce: chain.finalizedNonce })) } },
+      query: {
+        system: { events: vi.fn(async () => chain.blocks.get(hash.number)?.events ?? []), account: vi.fn(async () => ({ nonce: chain.finalizedNonce })) },
+        ethBridge: {
+          loadToIncomingRequestHash: async () => ({ toJSON: () => chain.imported ? chain.mapped : null }),
+          requestStatuses: async (_id: number, id: string) => ({
+            toJSON: () => chain.imported ? (id === REQUEST ? chain.importStatus : chain.loadStatus) : chain.requestStatus,
+          }),
+          requests: async () => ({
+            isSome: Boolean(chain.imported),
+            unwrap: () => ({ isIncoming: true, asIncoming: [{ isTransfer: true, asTransfer: chain.imported }, REQUEST] }),
+          }),
+        },
+      },
     })),
   };
 
   const rpc = vi.fn(async (method: string) => {
     if (method === 'ethBridge_getRegisteredAssets') return REGISTERED;
     if (method === 'ethBridge_getApprovedRequests') return chain.approved;
-    if (method === 'ethBridge_getRequests') return chain.incoming;
+    if (method === 'ethBridge_getRequests') throw new Error('unfinalized RPC');
     throw new Error(`unexpected ${method}`);
   });
 
@@ -233,7 +253,7 @@ function createChain() {
         case 'eth_getTransactionCount':
           return `0x${chain.latestNonce.toString(16)}`;
         case 'eth_getBlockByNumber':
-          return { number: '0x64', hash: '0x' + 'bb'.repeat(32) };
+          return { number: '0x64', hash: '0x' + 'bb'.repeat(32), transactions: Array.from(chain.receipts.keys()) };
         case 'eth_getTransactionReceipt': {
           const status = chain.receipts.get(String(params[0]));
 
@@ -304,7 +324,7 @@ function createService(chainOverrides: Partial<Chain['chain']> = {}, envOverride
   };
 }
 
-const outgoing = { direction: 'sora-to-ethereum' as const, assetId: HASHI_XOR_ASSET_ID, amount: '5' };
+const outgoing = { ...reviewed, direction: 'sora-to-ethereum' as const, assetId: HASHI_XOR_ASSET_ID, amount: '5' };
 
 describe('HASHI assets and quotes', () => {
   it('lists the SORA assets the wallet holds, by symbol, without unsupported ones', async () => {
@@ -399,6 +419,81 @@ describe('HASHI assets and quotes', () => {
 });
 
 describe('HASHI SORA → Ethereum', () => {
+  it('resumes a slow finalized block scan and never skips a block returned for another height', async () => {
+    const h = createService({ sendResult: 'unknown' });
+    const request = { ...outgoing, approvedSoraFee: String(E18), approvedEthereumFee: String(E18) };
+    await h.service.send(WALLET, request);
+    h.chain.finalized = 200;
+    const read = h.api.rpc.chain.getBlock.getMockImplementation()!;
+    h.api.rpc.chain.getBlock.mockImplementationOnce(async hash => {
+      h.advance(21_000);
+      return read(hash);
+    });
+    expect((await h.service.list(WALLET)).records[0].soraScannedThrough).toBe(100);
+    h.api.rpc.chain.getBlock.mockImplementationOnce(() => read({ number: 102 }));
+    const mismatched = await h.service.list(WALLET);
+    expect(mismatched.refreshIncomplete).toBe(true);
+    expect(mismatched.records[0].soraScannedThrough).toBe(100);
+    expect((await h.service.list(WALLET)).records[0].error).toBe('hashi_sora_not_included');
+    expect(h.api.rpc.chain.getBlockHash).toHaveBeenLastCalledWith(164);
+  });
+
+  it('refuses a broadcast if storage acknowledged a missing reservation', async () => {
+    const h = createService({ allowance: 2n * E18 }, { save: async () => {} });
+    const result = await h.service.send(WALLET, { ...reviewed, direction: 'ethereum-to-sora', assetId: DAI,
+      amount: '2', approvedEthereumFee: String(E18) });
+    expect(result.errors).toEqual(['hashi_storage_unavailable']);
+    expect(h.chain.broadcasts).toHaveLength(0);
+  });
+
+  it('keeps a sent transfer unresolved if final storage fails and recovers the signed hash', async () => {
+    const h = createService();
+    const save = h.env.save;
+    h.env.save = async records => {
+      if (Object.values(records).some(record => record.status === 'awaiting-approvals')) throw new Error('storage error');
+      await save(records);
+    };
+    const request = { ...outgoing, approvedSoraFee: String(E18), approvedEthereumFee: String(E18) };
+    expect((await h.service.send(WALLET, request)).errors).toEqual(['hashi_broadcast_dropped']);
+    expect((await h.service.list(WALLET, false)).records[0]).toMatchObject({ status: 'sora-pending', soraTxHash: '0x' + 'cd'.repeat(32) });
+    expect((await h.service.send(WALLET, request)).errors).toEqual(['hashi_previous_transfer_unresolved']);
+    expect(h.chain.signed).toHaveLength(1);
+  });
+
+  it('rejects simultaneous submissions even when the first reaches finality before the second runs', async () => {
+    const { service, chain } = createService();
+    const request = { ...outgoing, approvedSoraFee: String(E18), approvedEthereumFee: String(E18) };
+    const [first, second] = await Promise.all([service.send(WALLET, request), service.send(WALLET, request)]);
+    expect(first.record?.status).toBe('awaiting-approvals');
+    expect(second.errors).toEqual(['hashi_previous_transfer_unresolved']);
+    expect(chain.signed).toHaveLength(1);
+  });
+
+  it('only trusts finalized request statuses and leaves the queue usable after a stalled RPC', async () => {
+    vi.useFakeTimers();
+    try {
+      const { service, api, chain } = createService();
+      const request = { ...outgoing, approvedSoraFee: String(E18), approvedEthereumFee: String(E18) };
+      await service.send(WALLET, request);
+      api.query.ethBridge.requestStatuses.mockResolvedValue({ toJSON: () => 'Failed' });
+      chain.requestStatus = 'Pending';
+      expect((await service.list(WALLET)).records[0].status).toBe('awaiting-approvals');
+      let resume!: (value: { number: number }) => void;
+      api.rpc.chain.getFinalizedHead.mockReturnValueOnce(new Promise(resolve => { resume = resolve; }));
+      const list = service.list(WALLET);
+      await vi.advanceTimersByTimeAsync(35_001);
+      expect((await list).refreshIncomplete).toBe(true);
+      chain.requestStatus = 'ApprovalsReady';
+      expect((await service.list(WALLET)).records[0].status).toBe('ready-to-claim');
+      chain.requestStatus = 'Failed';
+      resume({ number: 110 });
+      await vi.advanceTimersByTimeAsync(1);
+      expect((await service.list(WALLET, false)).records[0].status).toBe('ready-to-claim');
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('signs the SORA transfer, records it before sending, and follows it to the claim', async () => {
     const harness = createService();
     const { service, chain, saves, pair } = harness;
@@ -456,7 +551,7 @@ describe('HASHI SORA → Ethereum', () => {
       requestStatus: { approvalsReady: null },
     });
     const { service, chain } = harness;
-    const request = { direction: 'sora-to-ethereum' as const, assetId: HASHI_VAL_ASSET_ID, amount: '5' };
+    const request = { ...reviewed, direction: 'sora-to-ethereum' as const, assetId: HASHI_VAL_ASSET_ID, amount: '5' };
     const quote = await service.quote(WALLET, request);
     await service.send(WALLET, { ...request, approvedSoraFee: quote.soraFee!, approvedEthereumFee: quote.ethereumFee! });
     const [ready] = (await service.list(WALLET)).records;
@@ -620,14 +715,18 @@ describe('HASHI SORA → Ethereum', () => {
 });
 
 describe('HASHI Ethereum → SORA', () => {
-  const incoming = { direction: 'ethereum-to-sora' as const, assetId: DAI, amount: '2' };
+  const incoming = { ...reviewed, direction: 'ethereum-to-sora' as const, assetId: DAI, amount: '2' };
 
   it('approves exactly the amount, deposits once it is mined, and follows SORA to completion', async () => {
     const harness = createService();
     const { service, chain } = harness;
     const quote = await service.quote(WALLET, incoming);
 
-    // The approval is mined on the first receipt poll.
+    // The mined approval unlocks a deposit estimate that fits the reviewed fallback.
+    const send = harness.provider.send.getMockImplementation()!;
+    harness.provider.send.mockImplementation(async (method, params) =>
+      method === 'eth_estimateGas' && chain.allowance ? '0x9c40' : send(method, params)
+    );
     harness.env.broadcastEthereum = vi.fn(async (serialized: string) => {
       const transaction = Transaction.from(serialized);
       chain.broadcasts.push(transaction);
@@ -655,14 +754,108 @@ describe('HASHI Ethereum → SORA', () => {
     chain.receipts.set(deposit.hash!, '0x1');
     expect((await service.list(WALLET)).records[0].status).toBe('awaiting-sora');
 
-    chain.incoming = {
-      Ok: [[{ Incoming: [{ Transfer: { to: WALLET.soraAddress, asset_id: DAI, amount: String(2n * E18), tx_hash: deposit.hash } }, '0x' + '01'.repeat(32)] }, 'Pending']],
-    };
+    chain.imported = finalizedDeposit(deposit.hash!);
     expect((await service.list(WALLET)).records[0].status).toBe('awaiting-sora');
-
-    (chain.incoming as { Ok: unknown[][] }).Ok[0][1] = 'Done';
+    chain.importStatus = 'Done';
     expect((await service.list(WALLET)).records[0].status).toBe('complete');
   });
+
+  it('can read finality for a saved deposit while release policy forbids every new transaction', async () => {
+    const h = createService({ allowance: 2n * E18 });
+    const request = { ...incoming, approvedEthereumFee: String(E18) };
+    const sent = await h.service.send(WALLET, request);
+    const hash = sent.record!.ethTxHash!;
+    h.chain.imported = finalizedDeposit(hash);
+    h.chain.importStatus = 'Done';
+    const paused = new HashiBridgeService({ ...h.env, isEnabled: () => false });
+    const otherNetwork = new HashiBridgeService({ ...h.env, isEnabled: () => false, isMainnet: () => false });
+    expect((await otherNetwork.list(WALLET, 'manual')).records[0].status).toBe('deposit-pending');
+    expect((await paused.list(WALLET, false)).records[0].status).toBe('deposit-pending');
+    expect((await paused.list(WALLET)).records[0].status).toBe('deposit-pending');
+    expect((await paused.list(WALLET, 'manual')).records[0]).toMatchObject({ status: 'complete', ethTxHash: hash });
+    expect((await paused.send(WALLET, request)).errors).toEqual(['hashi_disabled']);
+    expect((await paused.continue(WALLET, { id: sent.record!.id, approvedEthereumFee: String(E18) })).errors).toEqual(['hashi_disabled']);
+    expect(h.chain.broadcasts).toHaveLength(1);
+  });
+
+  it.each(['missing', 'offline', 'stall'])('recovers a finalized credit after restart when Ethereum is %s', async mode => {
+    vi.useFakeTimers();
+    try {
+      const h = createService({ allowance: 2n * E18 });
+      const sent = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) });
+      const hash = sent.record!.ethTxHash!;
+      h.chain.imported = finalizedDeposit(hash);
+      h.chain.importStatus = 'Done';
+      if (mode === 'offline') h.env.ethereum = () => { throw new Error('unavailable'); };
+      if (mode === 'stall') h.provider.send.mockImplementationOnce(() => new Promise(() => {}));
+      const restarted = new HashiBridgeService(h.env);
+      const pending = restarted.list(WALLET);
+      await vi.advanceTimersByTimeAsync(12_000);
+      expect((await pending).records[0]).toMatchObject({ status: 'complete', ethTxHash: hash });
+      expect(h.api.at).toHaveBeenCalledWith({ number: h.chain.finalized });
+      expect(h.rpc.mock.calls.some(([method]) => method === 'ethBridge_getRequests')).toBe(false);
+      expect((await new HashiBridgeService(h.env).list(WALLET, false)).records[0].status).toBe('complete');
+      expect(h.chain.broadcasts).toHaveLength(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('keeps the reservation on incomplete or mismatched finalized data and never signs a second deposit', async () => {
+    const h = createService({ allowance: 2n * E18 });
+    const request = { ...incoming, approvedEthereumFee: String(E18) };
+    const sent = await h.service.send(WALLET, request);
+    const deposit = finalizedDeposit(sent.record!.ethTxHash!);
+    h.chain.importStatus = 'Done';
+    for (const changes of [
+      { txHash: REQUEST }, { from: DAI_TOKEN }, { to: DAI }, { assetId: PSWAP }, { networkId: 1 },
+      { amount: deposit.amount + 1n }, { amount: deposit.amount - 1n },
+    ]) {
+      h.chain.imported = { ...deposit, ...changes };
+      expect((await h.service.list(WALLET)).records[0]).toEqual(sent.record);
+    }
+    h.chain.imported = deposit;
+    h.chain.mapped = PSWAP;
+    expect((await h.service.list(WALLET)).records[0]).toEqual(sent.record);
+    h.chain.mapped = REQUEST;
+    h.chain.loadStatus = 'Pending';
+    expect((await h.service.list(WALLET)).records[0]).toEqual(sent.record);
+    h.chain.loadStatus = 'Done';
+    h.chain.importStatus = 'Failed';
+    expect((await h.service.list(WALLET)).records[0]).toEqual(sent.record);
+    expect((await h.service.send(WALLET, request)).errors).toEqual(['hashi_previous_transfer_unresolved']);
+    expect(h.chain.broadcasts).toHaveLength(1);
+  });
+
+  it('ignores an unfinalized completion or failure and verifies the stored recipient before settling', async () => {
+    const h = createService({ allowance: 2n * E18 });
+    const sent = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) });
+    const hash = sent.record!.ethTxHash!;
+    h.chain.receipts.set(hash, '0x1');
+    expect((await h.service.list(WALLET)).records[0].status).toBe('awaiting-sora');
+    h.chain.imported = finalizedDeposit(hash);
+    for (const status of ['Done', 'Failed']) {
+      h.rpc.mockResolvedValueOnce({ Ok: [[{ Incoming: [{ Transfer: {
+        to: WALLET.soraAddress, asset_id: DAI, amount: String(2n * E18), tx_hash: hash,
+      } }, REQUEST] }, status]] });
+      expect((await h.service.list(WALLET)).records[0].status).toBe('awaiting-sora');
+    }
+    h.chain.importStatus = 'Failed';
+    h.chain.imported.to = PSWAP;
+    expect((await h.service.list(WALLET)).records[0].status).toBe('awaiting-sora');
+    h.chain.imported.to = WALLET.soraAccountId;
+    expect((await h.service.list(WALLET)).records[0]).toMatchObject({ status: 'failed', error: 'hashi_sora_rejected' });
+  });
+
+  it.each([{ soraAddress: 'other' }, { ethereumAddress: DAI_TOKEN }, { ethereumAddress: '' }])(
+    'refuses a review that did not authorize both selected accounts %o', async changed => {
+      const h = createService();
+      const result = await h.service.send(WALLET, { ...incoming, ...changed, approvedEthereumFee: String(E18) });
+      expect(result.errors).toEqual(['hashi_wallet_changed']);
+      expect(h.chain.broadcasts).toHaveLength(0);
+      expect(h.saves).toHaveLength(0);
+    }
+  );
 
   it('waits for a slow approval and deposits when the user continues', async () => {
     const harness = createService();
@@ -684,6 +877,148 @@ describe('HASHI Ethereum → SORA', () => {
     expect(chain.broadcasts).toHaveLength(2);
   });
 
+  async function resumeAfterReset() {
+    const h = createService({ allowance: E18 });
+    const quote = await h.service.quote(WALLET, incoming);
+    expect(quote.approvals).toBe(2);
+    const sent = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: quote.ethereumFee! });
+    expect(sent.record!.status).toBe('approve-pending');
+    expect(erc20Interface.decodeFunctionData('approve', h.chain.broadcasts[0].data)[1]).toBe(0n);
+    h.chain.receipts.set(h.chain.broadcasts[0].hash!, '0x1');
+    h.chain.allowance = 0n;
+    h.chain.latestNonce++;
+    const service = new HashiBridgeService(h.env);
+    const [ready] = (await service.list(WALLET)).records;
+    expect(ready.status).toBe('ready-to-deposit');
+    const next = await service.continueQuote(WALLET, ready.id);
+    expect(next).toMatchObject({ ok: true, approvalAmount: String(2n * E18) });
+    const request = { id: ready.id, approvedEthereumFee: next.ethereumFee!, approvalAmount: next.approvalAmount };
+
+    return { ...h, service, ready, request };
+  }
+
+  it.each([
+    ['Ethereum amount', { ethereumAmount: '1' }],
+    ['SORA amount', { soraAmount: '1' }],
+    ['asset', { assetId: PSWAP }],
+    ['token', { tokenAddress: PSWAP_TOKEN }],
+    ['nonce', { ethNonce: 90210 }],
+    ['fee cap', { approvedEthereumFee: '0' }],
+    ['request hash', { requestHash: REQUEST }],
+  ] as const)('stops before deposit broadcast if storage changes the %s', async (_, change) => {
+    const h = createService({ allowance: 2n * E18 });
+    const save = h.env.save;
+    h.env.save = async records => {
+      Object.assign(Object.values(records)[0], change);
+      await save(records);
+    };
+    const result = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) });
+    expect(result.errors).toEqual(['hashi_storage_unavailable']);
+    expect(h.chain.broadcasts).toHaveLength(0);
+  });
+
+  it('requires the saved reset hash to match before submitting the next approval', async () => {
+    const h = await resumeAfterReset();
+    const save = h.env.save;
+    h.env.save = async records => {
+      records[h.ready.id].approveTxHashes![0] = REQUEST;
+      await save(records);
+    };
+    const result = await h.service.continue(WALLET, h.request);
+    expect(result.errors).toEqual(['hashi_storage_unavailable']);
+    expect(h.chain.broadcasts).toHaveLength(1);
+  });
+
+  it('stores a canonical fee for initial and resumed approvals', async () => {
+    const h = createService();
+    const first = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: '000' + E18 });
+    expect(first).toMatchObject({ ok: true, record: { approvedEthereumFee: String(E18) } });
+    expect(h.chain.broadcasts).toHaveLength(1);
+
+    const resumed = await resumeAfterReset();
+    const request = { ...resumed.request, approvedEthereumFee: '00' + resumed.request.approvedEthereumFee };
+    const next = await resumed.service.continue(WALLET, request);
+    expect(next).toMatchObject({ ok: true, record: { approvedEthereumFee: resumed.request.approvedEthereumFee } });
+    expect(resumed.chain.broadcasts).toHaveLength(2);
+  });
+
+  it('resumes a slow reset with the exact grant, then reviews the deposit separately', async () => {
+    const { service, chain, request } = await resumeAfterReset();
+    const approved = await service.continue(WALLET, request);
+    expect(approved.record?.status).toBe('approve-pending');
+    expect(chain.broadcasts).toHaveLength(2);
+    const grant = chain.broadcasts[1];
+    expect(grant.to?.toLowerCase()).toBe(DAI_TOKEN);
+    const args = erc20Interface.decodeFunctionData('approve', grant.data);
+    expect(args[0].toLowerCase()).toBe(HASHI_BRIDGE_CONTRACT.toLowerCase());
+    expect(args[1]).toBe(2n * E18);
+    expect(approved.record?.approveTxHashes).toEqual(chain.broadcasts.map(tx => tx.hash));
+    expect((await service.continue(WALLET, request)).ok).toBe(false);
+    expect(chain.broadcasts).toHaveLength(2);
+    chain.allowance = 2n * E18;
+    chain.latestNonce++;
+    chain.receipts.set(grant.hash!, '0x1');
+    await service.list(WALLET);
+    const deposit = await service.continueQuote(WALLET, request.id);
+    expect(deposit.approvalAmount).toBeUndefined();
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_approval_changed']);
+    expect(chain.broadcasts).toHaveLength(2);
+    const sent = await service.continue(WALLET, { id: request.id, approvedEthereumFee: deposit.ethereumFee! });
+    expect(sent.record?.status).toBe('deposit-pending');
+    expect(chain.broadcasts).toHaveLength(3);
+    expect(chain.broadcasts[2].to?.toLowerCase()).toBe(HASHI_BRIDGE_CONTRACT.toLowerCase());
+  });
+
+  it('never turns a deposit review into an approval or signs a changed amount or fee', async () => {
+    const { service, chain, request, env } = await resumeAfterReset();
+    const key = vi.spyOn(env, 'ethereumKey');
+    for (const approvalAmount of [undefined, '0', String(3n * E18)]) {
+      expect((await service.continue(WALLET, { ...request, approvalAmount })).errors).toEqual(['hashi_approval_changed']);
+    }
+    chain.maxFeePerGas *= 2n;
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_fee_changed']);
+    expect(key).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
+  it('checks the registered token, simulation and balance before resuming a grant', async () => {
+    const { service, chain, request, ready, setStored } = await resumeAfterReset();
+    chain.estimateFails = true;
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_deposit_would_fail']);
+    chain.estimateFails = false;
+    chain.ethBalance = 0n;
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_insufficient_eth_fee']);
+    setStored({ [ready.id]: { ...ready, tokenAddress: PSWAP_TOKEN } });
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_contract_mismatch']);
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
+  it('restores a refused grant without repeating the reset and stops if two grants were already mined', async () => {
+    const { service, chain, request, ready } = await resumeAfterReset();
+    chain.refuseBroadcast = true;
+    expect((await service.continue(WALLET, request)).errors).toEqual(['hashi_broadcast_refused']);
+    expect((await service.list(WALLET)).records[0]).toMatchObject({ status: 'ready-to-deposit', approveTxHashes: ready.approveTxHashes });
+    chain.refuseBroadcast = false;
+    expect((await service.continue(WALLET, request)).record!.status).toBe('approve-pending');
+    chain.receipts.set(chain.broadcasts[1].hash!, '0x1');
+    await service.list(WALLET);
+    expect((await service.continueQuote(WALLET, request.id)).errors).toEqual(['hashi_deposit_would_fail']);
+    expect(chain.broadcasts).toHaveLength(2);
+  });
+
+  it('keeps a deposit reserved when the finalized block does not include the reported transaction', async () => {
+    const { service, chain, provider } = createService({ allowance: 2n * E18 });
+    const sent = await service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) });
+    chain.receipts.set(sent.record!.ethTxHash!, '0x0');
+    const original = provider.send.getMockImplementation()!;
+    provider.send.mockImplementation(async (method, params) =>
+      method === 'eth_getBlockByNumber' ? { number: '0x64', hash: '0x' + 'bb'.repeat(32), transactions: [REQUEST] } : original(method, params)
+    );
+    expect((await service.list(WALLET)).records[0].status).toBe('deposit-pending');
+    expect((await service.send(WALLET, { ...incoming, approvedEthereumFee: String(E18) })).errors).toEqual(['hashi_previous_transfer_unresolved']);
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
   it('deposits ETH with its value and no approval', async () => {
     const harness = createService({
       ethBalance: 3n * E18,
@@ -692,7 +1027,7 @@ describe('HASHI Ethereum → SORA', () => {
     (REGISTERED.Ok as unknown[]).push(['Sidechain', ['0x0200070000000000000000000000000000000000000000000000000000000000', 18], ['0x' + '00'.repeat(20), 18]]);
     SYMBOLS['0x0200070000000000000000000000000000000000000000000000000000000000'] = 'ETH';
     try {
-      const request = { direction: 'ethereum-to-sora' as const, assetId: '0x0200070000000000000000000000000000000000000000000000000000000000', amount: '1' };
+      const request = { ...reviewed, direction: 'ethereum-to-sora' as const, assetId: '0x0200070000000000000000000000000000000000000000000000000000000000', amount: '1' };
       const quote = await harness.service.quote(WALLET, request);
       expect(quote).toMatchObject({ ok: true, approvals: 0 });
 
@@ -706,17 +1041,90 @@ describe('HASHI Ethereum → SORA', () => {
     }
   });
 
-  it('stops a signed transaction when the wallet changes during the durable write', async () => {
+  it('checks the final approval plan before even accessing the signing key', async () => {
+    const ethereumKey = vi.fn(() => KEY);
+    const h = createService({}, { ethereumKey });
+    const quote = await h.service.quote(WALLET, incoming);
+    const price = await h.provider.getFeeData();
+    h.provider.getFeeData.mockResolvedValueOnce(price).mockResolvedValueOnce({ ...price, maxFeePerGas: 100n * GWEI });
+
+    expect(await h.service.send(WALLET, { ...incoming, approvedEthereumFee: quote.ethereumFee! }))
+      .toMatchObject({ ok: false, errors: ['hashi_fee_changed'] });
+    expect(ethereumKey).not.toHaveBeenCalled();
+    expect(h.chain.broadcasts).toHaveLength(0);
+  });
+
+  it.each([0n, E18])('counts every approval against the reviewed maximum with allowance %s', async (allowance) => {
+    const ethereumKey = vi.fn(() => KEY);
+    const h = createService({ allowance }, { ethereumKey });
+    const quote = await h.service.quote(WALLET, incoming);
+    const approvals = allowance ? 2 : 1;
+    const broadcast = h.env.broadcastEthereum;
+    h.env.broadcastEthereum = async (serialized, hash) => {
+      const result = await broadcast(serialized, hash);
+      h.chain.receipts.set(hash, '0x1');
+      h.chain.latestNonce++;
+      h.chain.allowance = h.chain.broadcasts.length === approvals ? 2n * E18 : 0n;
+
+      return result;
+    };
+
+    const first = await h.service.send(WALLET, { ...incoming, approvedEthereumFee: quote.ethereumFee! });
+    expect(first).toMatchObject({ ok: false, errors: ['hashi_fee_changed'], record: { status: 'ready-to-deposit' } });
+    expect(h.chain.broadcasts).toHaveLength(approvals);
+    expect(ethereumKey).toHaveBeenCalledTimes(approvals);
+    const spent = h.chain.broadcasts.reduce((sum, tx) => sum + tx.gasLimit * tx.maxFeePerGas!, 0n);
+    expect(spent).toBeLessThan(BigInt(quote.ethereumFee!));
+
+    const id = first.record!.id;
+    const next = await h.service.continueQuote(WALLET, id);
+    expect(spent + BigInt(next.ethereumFee!)).toBeGreaterThan(BigInt(quote.ethereumFee!));
+    expect(await h.service.continue(WALLET, { id, approvedEthereumFee: next.ethereumFee! }))
+      .toMatchObject({ ok: true, record: { status: 'deposit-pending', approvedEthereumFee: next.ethereumFee } });
+    expect(h.chain.broadcasts).toHaveLength(approvals + 1);
+  });
+
+  it.each([0n, 2n * E18])('unblocks an unsent approval or deposit after a wallet switch with allowance %s', async (allowance) => {
     let valid = true;
-    const harness = createService({ allowance: 2n * E18 }, {
-      captureSigningGuard: () => () => { if (!valid) throw new Error('wallet changed'); },
+    const harness = createService({ allowance }, {
+      captureSigningGuard: () => () => { if (!valid) throw new HashiError('hashi_account_not_signable'); },
     });
     const save = harness.env.save;
     harness.env.save = async (records) => { await save(records); valid = false; };
     const quote = await harness.service.quote(WALLET, incoming);
-    expect((await harness.service.send(WALLET, { ...incoming, approvedEthereumFee: quote.ethereumFee! })).ok).toBe(false);
+    const request = { ...incoming, approvedEthereumFee: quote.ethereumFee! };
+    expect((await harness.service.send(WALLET, request)).errors).toEqual(['hashi_account_not_signable']);
     expect(harness.env.broadcastEthereum).not.toHaveBeenCalled();
-    expect((await harness.service.list(WALLET, false)).records[0]).toHaveProperty('ethTxHash');
+    harness.env.save = save;
+    valid = true;
+    harness.advance(86_400_000);
+    const restarted = new HashiBridgeService(harness.env);
+    expect((await restarted.list(WALLET)).records).toEqual([]);
+    expect((await restarted.send(WALLET, request)).ok).toBe(true);
+    expect(harness.env.broadcastEthereum).toHaveBeenCalledTimes(1);
+  });
+
+  it('restores the existing transfer when a claim is interrupted before broadcast', async () => {
+    const h = createService({ requestStatus: { approvalsReady: null } });
+    const quote = await h.service.quote(WALLET, outgoing);
+    const request = { ...outgoing, approvedSoraFee: quote.soraFee!, approvedEthereumFee: quote.ethereumFee! };
+    const save = h.env.save;
+    h.env.save = async (records) => { await save(records); h.env.isEnabled = () => false; };
+    expect((await h.service.send(WALLET, request)).errors).toEqual(['hashi_disabled']);
+    expect(h.stored()).toEqual({});
+    h.env.isEnabled = () => true;
+    h.env.save = save;
+    await h.service.send(WALLET, request);
+    const [ready] = (await h.service.list(WALLET)).records;
+    expect(ready.status).toBe('ready-to-claim');
+    const next = { id: ready.id, approvedEthereumFee: String(E18) };
+    h.env.save = async (records) => { await save(records); h.env.isEnabled = () => false; };
+    expect((await h.service.continue(WALLET, next)).errors).toEqual(['hashi_disabled']);
+    expect(h.env.broadcastEthereum).not.toHaveBeenCalled();
+    expect(h.stored()[ready.id]).toEqual(ready);
+    h.env.isEnabled = () => true;
+    h.env.save = save;
+    expect((await h.service.continue(WALLET, next)).ok).toBe(true);
   });
 
   it('keeps historical deposits with a lost hash reserved across background restarts', async () => {

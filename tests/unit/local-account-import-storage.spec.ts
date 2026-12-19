@@ -135,6 +135,20 @@ describe('local account import durability with real ui-keyring and Chrome store'
     expect(live.isLocked).toBe(true);
   });
 
+  it('preserves an installed root if the requested Nexus algorithm differs', async () => {
+    const first = begin();
+    await drain();
+    expect(await first).toHaveProperty('value');
+    const saved = structuredClone(fixture.data);
+    const result = extension.accountsCreate({
+      suri: PHRASE, type: 'sr25519', walletEcosystem: WalletEcosystem.Substrate,
+      meta: { name: 'Second import', irohaPublicKeyHex: '01'.repeat(1952) },
+    });
+    await expect(result).rejects.toThrow('nexus_key_choice_conflict');
+    expect(fixture.data).toEqual(saved);
+    expect(fixture.writes).toHaveLength(0);
+  });
+
   it('rejects a failed first write without account publication or selection, then retries', async () => {
     fixture.failWrite = true;
     const first = begin();

@@ -80,6 +80,13 @@ export const browserMarkers = { Buffer, verifyEd25519, browserTransactionCodec, 
 JS
   printf 'export function validateBrowserTransferSignable() {}\nconst canonicalNumeric = "has a non-canonical fractional trailing zero";\nexport const browserTransactionCodec = Object.freeze({ validateSignable: validateBrowserTransferSignable });\n' > "$package_dir/dist/transactionCodec.js"
   cp "$package_dir/dist/nexusApp.js" "$package_dir/src/nexusApp.js"
+  cat >> "$package_dir/dist/transactionCodec.js" <<'JS'
+export function browserTransactionPayloadHashHex() {}
+export function buildBrowserExecutableBatchPayload() {}
+export function buildBrowserTransferPayload() {}
+export function finalizeBrowserSignedTransaction() {}
+export function validateBrowserExecutableBatchSignable() {}
+JS
   cp "$package_dir/dist/transactionCodec.js" "$package_dir/src/transactionCodec.js"
   cat > "$package_dir/dist/cryptoHash.browser.js" <<'JS'
 import { Buffer } from "buffer";
@@ -313,7 +320,13 @@ checkDistExport(pkg, "./nexus-app", "browser");
 checkDistExport(pkg, "./canonical-request", "browser");
 JS
 
-  for file in index toriiBrowserClient crypto.browser instructionBuilders transaction norito normalizers address; do
+  echo 'export { NetworkId } from "./networkId.js";' >> "$package_dir/dist/browser.js"
+  echo 'export class NetworkId {}' > "$package_dir/dist/networkId.js"
+  cat > "$package_dir/dist/crypto.browser.js" <<'JS'
+export function generateKeyPair() {}
+export function sign() {}
+JS
+  for file in index toriiBrowserClient instructionBuilders transaction norito normalizers address; do
     printf 'export const marker = "%s";\n' "$file" > "$package_dir/dist/$file.js"
   done
   printf 'import { Buffer } from "buffer";\nimport { createHash } from "./cryptoHash.js";\nexport const marker = { Buffer, createHash };\n' > \

@@ -1,7 +1,8 @@
 import { type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type WordCount } from '../../services';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { HashiTransferRecords } from '@/hashi/types';
-import type { NftTx, NftSettings } from '@extension-base/services/nft-service/types';
+import type { NftSendTx, NftSettings } from '@extension-base/services/nft-service/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { ScamInfo } from '@extension-base/services/scam-service/types';
 import type { JsonRpcProvider, WebSocketProvider } from 'ethers';
@@ -290,6 +291,8 @@ export interface TonImportCandidateInfo extends TonImportChoice {
 }
 
 export interface BalanceJson {
+  /** Primary wallet address for background snapshots. Local updates can omit it. */
+  accountAddress?: string;
   reset?: boolean;
   details: TokenGroup[];
   scanStates?: Record<NetworkName, NetworkScanState>;
@@ -390,7 +393,26 @@ export type FetchBalancePayload = {
 
 export type BaseRequestSign = object;
 
+/** A JSON-safe snapshot of the reviewed TON payment. All fields are compared again before signing. */
+export interface TonTransferPlan {
+  tonSender?: string;
+  networkKey: string;
+  from: string;
+  account: string;
+  to: string;
+  assetId: string;
+  nativeId: string;
+  kind: 'native' | 'jetton';
+  wallet: string | null;
+  precision: number;
+  amount: string;
+  units: string;
+  fee: string;
+}
+
 export interface RequestCheckTransfer extends BaseRequestSign {
+  approvedEvmAsset?: import('@extension-base/api/evm/assetReview').EvmAssetReview;
+  tonTransferPlan?: TonTransferPlan;
   approvedMaxFee?: string;
   sendMax?: boolean;
   networkKey: NetworkName;
@@ -410,6 +432,7 @@ export interface RequestCheckTransfer extends BaseRequestSign {
   }>;
   /** Priority fee quoted on the Send screen; the send never pays more. */
   solanaComputeUnitPriceMicroLamports?: number;
+  solanaTokenPlan?: SolanaTokenPlan;
 }
 
 export interface RequestCheckCrossChain extends BaseRequestSign {
@@ -455,7 +478,21 @@ export interface ResponseBitcoinTransferQuote {
   vsize?: number;
 }
 
+export interface SolanaTokenPlan {
+  owner: string;
+  decimals: number;
+  destinationOwner: string;
+  mint: string;
+  program: string;
+  recipient: string;
+  destination: string;
+  /** Decimal display amounts. Recomputed from live accounts before signing. */
+  debits: { address: string; amount: string }[];
+}
+
 export interface ResponseSolanaTransferQuote {
+  tokenPlan?: SolanaTokenPlan;
+  tokenSourceLimitReached?: boolean;
   /** One-time deposit that creates the recipient's token account, in SOL. */
   accountCreationDeposit: string;
   baseFee: string;
@@ -470,6 +507,7 @@ export interface ResponseSolanaTransferQuote {
 }
 
 export interface ResponseCheckTransfer {
+  tonTransferPlan?: TonTransferPlan;
   estimateFee?: string;
   maxAmount?: string;
   destEstimateFee: '0';
@@ -529,12 +567,16 @@ export type ActivityRequestSign<T extends BaseRequestSign> = T & {
 export type SwapProgress = 'quote' | 'fee' | 'balances' | 'signing' | SoraSubmissionProgress;
 
 export interface ResponseMakeSwap extends BasicTxResponse {
+  swapReceiptGenesis?: string;
+  previousSwap?: 'pending' | 'review';
   status: boolean;
 }
 
 export type ExternalRequestSign<T extends BaseRequestSign> = Omit<T, 'password'>;
 
-export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap> {
+export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap>, Pick<SwapOptions, 'assetA' | 'assetB'> {
+  walletAddress: string;
+  approvedMaxFee: string;
   disclaimerAccepted: boolean;
   feeSymbol?: string;
 }
@@ -542,8 +584,10 @@ export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap> {
 export type RequestTransfer = ActivityRequestSign<RequestCheckTransfer>;
 
 export type RequestCrossChain = ActivityRequestSign<RequestCheckCrossChain>;
-export type RequestNftTransfer = ActivityRequestSign<NftTx>;
+export type RequestNftTransfer = ActivityRequestSign<NftSendTx>;
 export type ResponseNftTransfer = {
+  outcome?: 'unknown';
+  transactionHash?: string;
   errors: Array<BasicTxError>;
   hash?: string;
   status: boolean;
@@ -582,6 +626,7 @@ export interface RequestAccountValidate {
 }
 
 export interface RequestGetHistory {
+  includeStatus?: boolean;
   address?: string;
   network: NetworkName;
 }
@@ -688,6 +733,7 @@ export interface ResponseRecoverAccountWithPhrase {
 
 /** A phrase about to be imported: its no-password Universal Wallet addresses are checked for funds. */
 export interface RequestUniversalWalletPasswordDiscovery {
+  skipLegacyIroha?: boolean;
   mnemonic: string;
 }
 
@@ -849,6 +895,7 @@ export interface RequestSigningCancel {
 }
 
 export interface RequestTonConnectApprove {
+  network?: TonConnectNetwork;
   id: string;
   address: string;
 }
@@ -1054,6 +1101,7 @@ export type IState = {
   dappSigningKillSwitch: DappSigningKillSwitchState;
   bitcoinPendingSends: BitcoinPendingSend[];
   solanaPendingSends: SolanaPendingSend[];
+  pendingSoraSwaps?: Record<string, import('@extension-base/stores/SoraSwapJournal').SoraSwapRecord>;
   crossChainSendsInDoubt: CrossChainSendRecords;
   /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */
   hashiTransfers: HashiTransferRecords;

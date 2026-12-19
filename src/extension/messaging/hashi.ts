@@ -7,6 +7,7 @@ import type {
   ResponseHashiContinueQuote,
   ResponseHashiQuote,
   ResponseHashiTransfer,
+  RequestHashiTransfers,
   ResponseHashiTransfers,
 } from '@/hashi/types';
 import { sendMessage } from '@/extension/messaging/index';
@@ -34,6 +35,6 @@ export function continueHashiTransfer(request: RequestHashiContinue): Promise<Re
 }
 
 /** The selected wallet's HASHI transfers, after the background asked the chains about the open ones. */
-export function getHashiTransfers(refresh = true): Promise<ResponseHashiTransfers> {
+export function getHashiTransfers(refresh: RequestHashiTransfers['refresh'] = true): Promise<ResponseHashiTransfers> {
   return sendMessage('pri(hashi.transfers)', { refresh });
 }

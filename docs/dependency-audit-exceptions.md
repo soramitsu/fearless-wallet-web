@@ -20,7 +20,8 @@ Both `cheerio-select` and its dependency `css-select` request `css-what` through
 
 The version crosses a major boundary. Run `yarn test:development-dependency-guards`
 on the pinned Node version to check both installed paths and ordinary CSS and
-jQuery selectors. Verify the exact warning set with `yarn lint:webext:firefox` for
+jQuery selectors. Verify the exact warning set with `yarn lint:webext:firefox:keyless`
+for a local build without provider keys or `yarn lint:webext:firefox` for
 the provider-configured bundle. Revisit the pin when both parents support
 a patched version directly.
 

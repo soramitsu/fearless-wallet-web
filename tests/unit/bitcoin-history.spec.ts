@@ -1,4 +1,5 @@
 import type { HistoryElement } from '@/interfaces';
+import * as recovery from '@/util/bitcoinRecovery';
 import { fetchHistory } from '@/history/fetchingHistory';
 import { getFormattedHistory } from '@/helpers/history';
 
@@ -74,6 +75,34 @@ describe('Bitcoin history fetching', () => {
     vi.useRealTimers();
   });
 
+  it('respects a revoked preference before reusing stored wrapped addresses and keeps Base58 case', async () => {
+    const wrapped = '2Mww8dCYPUpKHofjgcXcBCEGmniw9CoaiD2';
+    const enabled = vi.spyOn(recovery, 'includesWrappedBitcoin').mockResolvedValue(true);
+    const load = () => fetchHistory('https://blockstream.info/testnet/api', TESTNET_WALLET, 'bitcoin',
+      'Bitcoin Testnet', 'BTC', true, [TESTNET_WALLET, wrapped]);
+    const fetchFn = vi.fn(async (url: string) =>
+      jsonResponse(url.includes(wrapped) ? [bitcoinTx({
+        vin: [{ prevout: { scriptpubkey_address: COUNTERPARTY, value: 10_000 } }],
+        vout: [{ scriptpubkey_address: wrapped, value: 9_859 }],
+      })] : [])
+    );
+    vi.stubGlobal('fetch', fetchFn);
+    await expect(load()).resolves.toMatchObject([{ address: TESTNET_WALLET, transfer: { amount: '9859' } }]);
+    expect(fetchFn.mock.calls.some(([url]) => url.includes(wrapped))).toBe(true);
+    enabled.mockResolvedValue(false);
+    fetchFn.mockClear();
+    await expect(load()).resolves.toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(1);
+    expect(fetchFn.mock.calls[0][0]).toContain(TESTNET_WALLET);
+    fetchFn.mockImplementation(async () => jsonResponse([bitcoinTx({
+      fee: 150,
+      vin: [{ prevout: { scriptpubkey_address: wrapped, value: 20_000 } }],
+      vout: [{ scriptpubkey_address: TESTNET_WALLET, value: 9_850 }, { scriptpubkey_address: COUNTERPARTY, value: 10_000 }],
+    })]));
+    await expect(load()).resolves.toMatchObject([{ transfer: { amount: '10000', from: TESTNET_WALLET } }]);
+    expect(fetchFn.mock.calls.every(([url]) => url.includes(TESTNET_WALLET))).toBe(true);
+  });
+
   it('normalizes outgoing and incoming BTC transactions from Esplora', async () => {
     const fetchFn = vi.fn(async () =>
       jsonResponse([
@@ -110,7 +139,7 @@ describe('Bitcoin history fetching', () => {
         blockHeight: undefined,
         extrinsicHash: TXID_2,
         id: TXID_2,
-        success: true,
+        success: null,
         timestamp: '1761166800',
         transfer: {
           amount: '75000',
@@ -293,6 +322,23 @@ describe('Bitcoin history fetching', () => {
       2,
       `https://blockstream.info/api/address/${WALLET}/txs/chain/${txidAt(25)}`, { signal: expect.any(AbortSignal) }
     );
+  });
+
+  it.each([0, 1])('does not paginate a full mempool page with only %i confirmed transactions', async (confirmed) => {
+    const pending = Array.from({ length: ESPLORA_PAGE_SIZE }, (_, index) => ({
+      ...outgoingBitcoinTx(index + 1),
+      status: { confirmed: false },
+    }));
+    const firstPage = [...pending, ...(confirmed ? [outgoingBitcoinTx(26)] : [])];
+    const fetchFn = vi.fn(async (url: string | URL) =>
+      String(url).endsWith('/txs') ? jsonResponse(firstPage) : jsonResponse({}, 400)
+    );
+    vi.stubGlobal('fetch', fetchFn);
+
+    const history = await fetchHistory('https://blockstream.info/api', WALLET, 'bitcoin', 'Bitcoin', 'BTC', true);
+
+    expect(fetchFn).toHaveBeenCalledOnce();
+    expect(history).toHaveLength(firstPage.length);
   });
 
   it('deduplicates repeated Bitcoin history pages and stops on a duplicate cursor', async () => {

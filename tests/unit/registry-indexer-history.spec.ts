@@ -101,6 +101,24 @@ describe('registry history providers', () => {
     }
   });
 
+  it('does not treat GraphQL errors or another account as a successful SORA page', async () => {
+    const post = vi.spyOn(axios, 'post');
+    const read = () => fetchHistory(url, 'account', 'sora', 'SORA Mainnet', 'XOR', true);
+    post.mockResolvedValueOnce({ data: { errors: [{ message: 'offline' }], data: { historyElements: [] } } });
+    expect(await read()).toBeUndefined();
+    const row = { id: 'tx', timestamp: 1700000000, address: 'other', execution: { success: true } };
+    post.mockResolvedValueOnce({ data: { data: { historyElements: [row] } } });
+    expect(await read()).toBeUndefined();
+    post.mockResolvedValueOnce({ data: { data: { historyElements: [] } } });
+    expect(await read()).toEqual([]);
+  });
+
+  it.each(['bad', '', '1e80'])('rejects a SORA timestamp that cannot be displayed (%s)', async (timestamp) => {
+    const row = { address: 'account', id: 'tx', execution: { success: true }, timestamp };
+    vi.spyOn(axios, 'post').mockResolvedValueOnce({ data: { data: { historyElements: [row] } } });
+    expect(await fetchHistory(url, 'account', 'sora', 'SORA Mainnet', 'XOR', true)).toBeUndefined();
+  });
+
   it('loads SORA history from its catalog URL and stores activity by asset on the selected chain', async () => {
     setActivePinia(createPinia());
     const store = useNetworksStore();
@@ -121,11 +139,16 @@ describe('registry history providers', () => {
       _health: { genesisHash: '0x' + chainId, workerReady: true, latestIndexedAt: Date.now() / 1000 },
       historyElements: { nodes: [
         { ...row, method: 'rewarded' },
+        { ...row, id: 'unlisted', method: 'transfer', data: { assetId: 'unlisted-on-chain' } },
         { ...row, id: 'transfer', method: 'transfer', data: { assetId: 'pswap-on-chain' }, execution: { success: false } },
       ] },
     } } });
     await store.fetchHistory({ networkName: name, address: 'account', assetId: 'native' });
     expect(post).toHaveBeenCalledWith(url, expect.objectContaining({ variables: { address: 'account' } }), expect.anything());
+    await store.fetchHistory({ networkName: name, address: 'account', assetId: 'pswap-on-chain' });
+    expect(store.getHistory('pswap-on-chain', name, 'account').nodes[0]?.id).toBe('transfer');
+    expect(store.getHistory('native', name, 'account').nodes).toEqual([]);
+    expect(store.getHistory('unlisted-on-chain', name, 'account').nodes[0]?.id).toBe('unlisted');
     expect(store.history.validator.account['sora mainnet'].nodes[0]).toMatchObject({ id: 'reward', success: true });
     expect(store.history.token.account['sora mainnet'].nodes[0]).toMatchObject({
       id: 'transfer', timestamp: '1710000000', success: false,

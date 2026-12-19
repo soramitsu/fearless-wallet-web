@@ -14,14 +14,27 @@
       </div>
 
       <Scroll>
+        <BitcoinRecovery
+          v-if="isBitcoinWallet && address"
+          :key="accountsStore.selectedWallet.address + address"
+          :address="address"
+          :account="accountsStore.selectedWallet.address"
+          :network="networksStore.getNetwork(selectedNetwork)?.key || selectedNetwork"
+          @changed="loadHistory(true)"
+        />
         <div :class="historyContainerClasses">
           <Loader v-if="showLoader" />
 
-          <div v-else-if="historyUnavailable && !history" data-testid="historyUnavailable">{{ $t('assets.historyUnavailable') }}</div>
+          <div v-else-if="historyUnavailable || history?.stale" class="history-error" data-testid="historyUnavailable" role="status">
+            {{ $t('assets.historyUnavailable') }}
+            <button type="button" data-testid="retryHistory" :disabled="refreshing" @click="loadHistory(true)">
+              {{ $t('ux.retry') }}
+            </button>
+          </div>
 
           <div v-else-if="isEmptyHistory" data-testid="noHistory">{{ $t('assets.noHistory') }}</div>
 
-          <template v-else>
+          <template v-if="!showLoader && !isEmptyHistory">
             <HistoryItem
               v-for="(historyElement, index) in filteredHistory"
               :key="index"
@@ -53,16 +66,19 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
+import BitcoinRecovery from './BitcoinRecovery.vue';
 import HistoryItem from './HistoryItem.vue';
 import type { FilterHistory, HistoryElement, SoraHistoryElement } from '@/interfaces';
 import BaseApi from '@/util/BaseApi';
-import { getUtilityAsset } from '@/helpers/currencies';
-import { isSora } from '@/helpers';
+import { withTimeout } from '@/util/endpointFailover';
+import { findAssetGroup, getUtilityAsset } from '@/helpers/currencies';
+import { isSameString, isSora, isTonNetwork } from '@/helpers';
+import { getCanonicalAssetId } from '@/portfolio/assetIdentity';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { MENU_HEIGHT } from '@/consts/layout';
 
-export default defineComponent({ name: 'History', components: { HistoryItem } ,
+export default defineComponent({ name: 'History', components: { BitcoinRecovery, HistoryItem } ,
   props: {
     currency: Object,
   },
@@ -72,6 +88,7 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       accountsStore: useAccountsStore(),
       filterHistoryValue: 'all',
       showLoader: false,
+      refreshing: false,
       historyUnavailable: false,
       refreshTimeout: 30000,
       historyRequest: 0,
@@ -80,8 +97,29 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     };
   },
   computed: {
+    isBitcoinWallet() {
+      return BaseApi.isBitcoinNetwork(this.selectedNetwork);
+    },
+    bitcoinDiscovery() {
+      if (!this.isBitcoinWallet) return '';
+      const group = findAssetGroup(this.accountsStore.balances, this.assetId, this.selectedNetwork);
+      const balance = group?.balances.find((item) => isSameString(item.name, this.selectedNetwork)) as
+        { bitcoinAddresses?: Array<{ address: string }> } | undefined;
+      return balance?.bitcoinAddresses?.map(({ address }) => address).join(',') ?? '';
+    },
+    historyContext() {
+      return JSON.stringify([
+        this.accountsStore.selectedWallet.address, this.selectedNetwork,
+        this.networksStore.getNetwork(this.selectedNetwork)?.chainId, this.assetId,
+      ]);
+    },
     historyTarget() {
-      return `${this.selectedNetwork}:${this.assetId}:${this.accountsStore.selectedWallet.address}:${this.isMainNetwork}`;
+      // A token page can mount before the first balance snapshot. Retry when the asset appears,
+      // without restarting a request on every price or amount refresh.
+      const available = Boolean(findAssetGroup(this.accountsStore.balances, this.assetId, this.selectedNetwork));
+      return JSON.stringify([
+        this.historyContext, this.isMainNetwork, available,
+      ]);
     },
     historyDropdownOption() {
       const options = [
@@ -145,30 +183,32 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       return isSora(this.selectedNetwork);
     },
     isTonWallet() {
-      return this.accountsStore.selectedWallet.isTon;
+      return this.accountsStore.selectedWallet.isTon || isTonNetwork(this.selectedNetwork);
     },
     filteredHistory() {
       if (this.filterHistoryValue === 'all') return this.historyItems;
 
-          const field = this.filterHistoryValue as 'transfer' | 'reward';
+      const field = this.filterHistoryValue as 'transfer' | 'reward' | 'extrinsic';
+      if (this.isSora) {
+        const value = field === 'reward' ? 'rewarded' : field;
+        return (this.historyItems as unknown as SoraHistoryElement[]).filter((item) => item.method === value);
+      }
 
-          if (this.isSora) {
-            const value = field === 'reward' ? 'rewarded' : field;
-
-            const filteredHistory = (this.historyItems as unknown as SoraHistoryElement[]).filter((historyItem) => {
-              return historyItem.method === value;
-            });
-
-            return filteredHistory;
-          }
-
-          return this.historyItems.filter((historyItem) => historyItem[field]);
+      if (field === 'extrinsic') {
+        // SubQuery also attaches call status to transfers and rewards.
+        return this.historyItems.filter((item) =>
+          !item.transfer && !item.reward && (item.extrinsic || item.entityType === 'CALL')
+        );
+      }
+      return this.historyItems.filter((item) => item[field]);
     },
     isMainNetwork() {
       if (this.selectedNetwork === '' || this.accountsStore.balances.length === 0) return false;
 
-          const utilityAsset = getUtilityAsset(this.accountsStore.balances, this.selectedNetwork);
-          return Boolean(utilityAsset && this.assetId === utilityAsset.groupId);
+      const utilityAsset = getUtilityAsset(this.accountsStore.balances, this.selectedNetwork);
+      return Boolean(utilityAsset && (this.assetId === utilityAsset.groupId ||
+        utilityAsset.balances.some((balance) => balance.isUtility && isSameString(balance.name, this.selectedNetwork) &&
+          (balance.id === this.assetId || getCanonicalAssetId(balance) === this.assetId))));
     },
     isEthereumNativeNetwork() {
       return BaseApi.isEthereumNativeNetwork(this.selectedNetwork) || this.networksStore.getNetwork(this.selectedNetwork)?.ecosystem === 'ethereum';
@@ -188,7 +228,20 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     },
   },
   watch: {
-    historyTarget: 'watchSelectedNetwork',
+    historyContext() {
+      this.filterHistoryValue = 'all';
+    },
+    historyTarget() {
+      void this.loadHistory();
+    },
+    history(page) {
+      // A slow provider may still complete after the retry button appears.
+      if (page) this.historyUnavailable = false;
+    },
+    bitcoinDiscovery() {
+      // The subscription snapshot may arrive after the direct balance request resolves.
+      if (this.isBitcoinWallet) void this.loadHistory(true);
+    },
   },
   mounted() {
     this.historyTimer = setTimeout(() => this.loadHistory(), 300);
@@ -199,24 +252,34 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     clearTimeout(this.historyTimer);
   },
   methods: {
-    async watchSelectedNetwork() {
-      this.loadHistory();
-    },
-    async loadHistory() {
+    async loadHistory(force = false) {
+      clearTimeout(this.historyTimer);
       const request = ++this.historyRequest;
       this.showLoader = false;
+      this.refreshing = false;
       this.historyUnavailable = false;
-      if (this.disposed || this.historyTimestamp + this.refreshTimeout > Date.now()) return false;
-      if (!this.isSora && !this.isTonWallet && !this.isEthereumNativeNetwork && !this.isMainNetwork && !BaseApi.isSolanaNetwork(this.selectedNetwork)) return;
-      if (this.historyItems.length === 0) this.showLoader = true;
+      if (this.disposed) return false;
+      if (!force && !this.history?.stale && this.historyTimestamp + this.refreshTimeout > Date.now()) return false;
+      const isIroha = this.networksStore.getNetwork(this.selectedNetwork)?.ecosystem === 'iroha';
+      if (!this.isSora && !this.isTonWallet && !this.isEthereumNativeNetwork && !this.isMainNetwork &&
+          !this.isBitcoinWallet && !isIroha && !BaseApi.isSolanaNetwork(this.selectedNetwork)) return;
+      const cached = this.history;
+      this.refreshing = true;
+      this.showLoader = this.historyItems.length === 0;
+      let failed = false;
       try {
-        await this.networksStore.fetchHistory({ networkName: this.selectedNetwork, assetId: this.assetId });
+        const result = await withTimeout(
+          this.networksStore.fetchHistory({ networkName: this.selectedNetwork, assetId: this.assetId }),
+          30_000, () => new Error('History refresh timed out')
+        );
+        failed = result === false;
       } catch {
-        // Keep cached rows visible and allow the next refresh to retry.
+        failed = true;
       } finally {
         if (!this.disposed && request === this.historyRequest) {
           this.showLoader = false;
-          this.historyUnavailable = !this.history;
+          this.refreshing = false;
+          this.historyUnavailable = !this.history || (failed && this.history === cached);
         }
       }
     },
@@ -257,6 +320,16 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
     align-items: center;
     justify-content: center;
     margin-top: -26px;
+  }
+
+  .history-error {
+    text-align: center;
+    padding: 8px;
+
+    button {
+      color: $pink-lavender-color;
+      padding: 6px 10px;
+    }
   }
 
   .history-explorer {

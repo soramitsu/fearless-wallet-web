@@ -3,6 +3,7 @@ import type { NetworkJson } from '@extension-base/types';
 import type { GetNetwork, GetAssetPrice, GetNetworkGenesisHash, GetActiveNodesByNetwork } from './types';
 import type { State } from './state';
 import { WalletEcosystem, type GetHistory } from '@/interfaces';
+import { soraHistoryAssetId } from '@/history/accountHistory';
 import BaseApi from '@/util/BaseApi';
 import { ALL_NETWORKS, FAVORITE_NETWORKS, NETWORKS_GROUPS, POPULAR_NETWORKS } from '@/consts/networks';
 import { isSameString } from '@/helpers';
@@ -66,8 +67,9 @@ export const getters: Getters = {
 
     const universalEcosystems = [
       (selectedWallet.bitcoinAddress || selectedWallet.bitcoinTestnetAddress) && WalletEcosystem.Bitcoin,
-      selectedWallet.irohaAddress && WalletEcosystem.Iroha,
+      (selectedWallet.irohaAddress || selectedWallet.irohaPublicKeyHex) && WalletEcosystem.Iroha,
       selectedWallet.solanaAddress && WalletEcosystem.Solana,
+      selectedWallet.tonAddress && WalletEcosystem.Ton,
     ].filter((ecosystem): ecosystem is WalletEcosystem => Boolean(ecosystem));
 
     return [
@@ -76,29 +78,13 @@ export const getters: Getters = {
     ];
   },
 
-  activeNetworkForSelectedWallet({ allNetworks }): NetworkJson[] {
+  activeNetworkForSelectedWallet(state): NetworkJson[] {
     const accountsStore = useAccountsStore();
 
     const selectedWallet = accountsStore.selectedWallet;
     const selectedNetwork = accountsStore.selectedNetwork.toLowerCase();
 
-    const activeNetworks = allNetworks.filter(({ active }) => active);
-    const walletNetworks = activeNetworks.filter(({ ecosystem }) => {
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Ton) return isSameString(ecosystem, WalletEcosystem.Ton);
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Solana)
-        return isSameString(ecosystem, WalletEcosystem.Solana);
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Bitcoin)
-        return isSameString(ecosystem, WalletEcosystem.Bitcoin);
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Iroha) return isSameString(ecosystem, WalletEcosystem.Iroha);
-
-      if (isSameString(ecosystem, WalletEcosystem.Ton)) return false;
-      if (isSameString(ecosystem, WalletEcosystem.Solana)) return false;
-      if (isSameString(ecosystem, WalletEcosystem.Bitcoin)) return false;
-      if (isSameString(ecosystem, WalletEcosystem.Iroha)) return false;
-      if (selectedWallet.walletEcosystem === WalletEcosystem.Evm) return !isSameString(ecosystem, WalletEcosystem.Substrate);
-
-      return selectedWallet.hasEthereum || isSameString(ecosystem, WalletEcosystem.Substrate);
-    });
+    const walletNetworks = getters.selectableNetworks(state).filter(({ active }) => active);
 
     if (NETWORKS_GROUPS.includes(selectedNetwork)) {
       if (selectedNetwork === ALL_NETWORKS) return walletNetworks;
@@ -146,14 +132,20 @@ export const getters: Getters = {
     },
 
   getHistory:
-    ({ history }) =>
+    ({ history, allNetworks }) =>
     (assetId: string, networkName: string, address?: string) => {
       const accountsStore = useAccountsStore();
       const wallet = accountsStore.selectedWallet;
 
       const _address = address ? BaseApi.formatAddress({ address, ethereumAddress: address }) : wallet.address;
 
-      return history[assetId]?.[_address]?.[networkName.toLowerCase()];
+      const network = allNetworks.find(({ name }) => isSameString(name, networkName));
+      const provider = network?.externalApi?.history?.type;
+      const id = provider === 'sora' || provider === 'soraSubquery'
+        ? soraHistoryAssetId(network?.assets ?? [], assetId)
+        : assetId;
+      const page = history[id]?.[_address]?.[networkName.toLowerCase()];
+      return page?.sourceChainId === network?.chainId ? page : undefined;
     },
 
   getActiveNodesByNetwork:

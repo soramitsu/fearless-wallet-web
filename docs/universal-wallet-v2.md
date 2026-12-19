@@ -105,7 +105,7 @@ link must carry exactly `sid`, `network_id`, `app_pk`, `nonce`, `node`, `v=1`,
 | Network | NetworkId                                                                   | Torii root                  |
 | ------- | --------------------------------------------------------------------------- | --------------------------- |
 | Taira   | `hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774` | `https://taira.sora.org`    |
-| Nexus   | not pinned yet: Nexus links are refused                                      | `https://minamoto.sora.org` |
+| Minamoto | `hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85` | `https://minamoto.sora.org` |
 
 The retired Uranai link (`chain_id` instead of `network_id`, no `relay`, a
 plaintext "ciphertext" slot) is refused with its own message: Torii no longer
@@ -244,7 +244,7 @@ Redux/Pinia state, logs, or test fixtures.
 | Bitcoin testnet  | BIP84 account path `m/84'/1'/0'`; first receive path `m/84'/1'/0'/0/0`. |
 | Solana           | `m/44'/501'/0'/0'`                                                      |
 | TON              | `m/44'/607'/0'/0'/0'`, Wallet V4 R2, workchain `0`.                     |
-| SORA Nexus/Iroha | `m/44'/617'/0'/0'`, Ed25519 I105 account address.                       |
+| SORA Nexus/Iroha | `m/44'/617'/0'/0'`, I105 address with [Ed25519 by default](#choosing-a-sora-nexus-signing-key). |
 
 Solana import compatibility may support common existing Solana paths, but new
 Universal Wallet V2 accounts must use `m/44'/501'/0'/0'`.
@@ -273,7 +273,7 @@ password is repaired from the typed one. Fixtures:
 
 ### Wallet password
 
-A wallet created or imported with a password (`///password` in its Substrate
+A browser wallet created or imported with a password (`///password` in its Substrate
 derivation path, or, when that path has none, in its Ethereum path) derives
 Bitcoin, Solana, TON and Taira/Nexus from the words with that password as the
 BIP39 passphrase (NFKD-normalised, as BIP39 specifies). Paths, curves and address
@@ -284,7 +284,9 @@ earlier version derived. Owner decision of 2026-10-31 (design A):
 - An import checks, read-only, whether each address the words alone open holds
   funds, as the TON chooser does. A funded address, or one that could not be
   checked, stays the wallet's account for that network; the others are protected.
-  Networks a password wallet gains later follow the same rule.
+  Networks a password wallet gains later follow the same rule. For Nexus this
+  legacy check applies only to Ed25519. Choosing another key never activates
+  an old Ed25519 address instead.
 - An address a wallet already shows is never replaced automatically. Signing
   follows the stored address: the password opens protected accounts and the words
   alone open the rest.
@@ -345,8 +347,7 @@ chain entry contains `id`, lowercase `ecosystem`, `chainId`, `displayName`,
 `slip44CoinType`, and `endpoints`.
 
 Enabled-by-default chains must include at least one endpoint. Disabled or gated
-chains, including Nexus before its production Torii/TLS endpoint is confirmed,
-may omit endpoints. Chain ids and endpoint ids must be unique, display names
+chains may omit endpoints. Chain ids and endpoint ids must be unique, display names
 must be non-empty human-readable strings without control characters, native asset
 symbols must be uppercase, decimals must be in `0...255`, and derivation paths
 must be rooted at `m`.
@@ -389,21 +390,17 @@ endpoints, never a public indexer endpoint.
   `fc56984b-2be7-431d-840e-21514d1883f0`. Transfers are signed for the pinned
   Taira network ID (the genesis block hash) and refused after a Taira reset
   until the wallet is updated.
-- Nexus mainnet uses I105 chain discriminant `753` and chain id
-  `sora:nexus:global`, but remains registry-gated until the
-  production Torii/TLS endpoint is confirmed.
-- Iroha `features: ['transfer']` is capability metadata. Browser sends are
-  enabled only while `config/iroha-production-send-readiness.json` is ready
-  with live Taira evidence; see `docs/iroha-production-send-readiness.md`.
-  Nexus sends stay disabled.
-
-### Nexus wallet-smoke transaction metadata
-
-The operator-only Nexus wallet-smoke seam was removed with the earlier NexusApp
-transfer codec. It required a Nexus chain identity the current data model no
-longer signs against. It returns with Nexus enablement, once Nexus has an
-approved Torii endpoint and a pinned network ID. Ordinary wallet transfers omit
-transaction metadata.
+- SORA Minamoto mainnet keeps the stored chain ID `sora:nexus:global` and
+  I105 prefix `753`. The address uses the wallet’s existing Iroha public key.
+  Its Torii origin is `https://minamoto.sora.org`.
+- Both networks support receive, balances and transfer history for admitted keys. Before reading
+  an account, the wallet checks the server's genesis and prefix. Each network
+  uses its own nine-decimal XOR definition, `6TEAJqbb8oEPmLncoNiMRbLEK6tw`
+  on Taira and `6QkzMtaz7jvBUWnMcuqmR59X4JU2` on Minamoto.
+- Iroha `features: ['transfer']` describes the protocol. The production
+  transfer gate covers Taira only and requires current live evidence from the
+  release commit. See `docs/iroha-production-send-readiness.md`. Enabling
+  Minamoto account reads does not enable direct sends.
 
 ## Normalized Indexer Contract
 
@@ -454,3 +451,48 @@ wallet creation regressions.
 `docs/universal-wallet-v2-passphrase-vectors.json` adds the same phrases with a
 password (one that NFKD rewrites) and the derivation paths that do and do not
 carry one; every repo derives its expected addresses with the passphrase.
+
+## Choosing a SORA Nexus signing key
+
+A phrase wallet has one active Nexus key. Taira and Minamoto use the same
+public key with different I105 network prefixes. Changing algorithms derives
+different addresses. Funds stay with the original key. Write the algorithm
+name down with the recovery instructions and choose it again on import.
+Earlier Fearless phrase wallets use Ed25519.
+
+**Moving between clients.** For the same phrase and algorithm, all four
+clients produce the same addresses without an optional derivation password.
+The browser and Mac apply the password in a derivation path to new Nexus
+keys. Android and iOS use the phrase alone for Nexus. Check both addresses
+against the original wallet before receiving funds. A vault unlock password
+is separate from this derivation password.
+
+Choose the key during phrase setup or recovery on the web, iOS and macOS.
+On Android, open **Wallet details → SORA Nexus keys** after Taira enrollment.
+Switching back to Ed25519 restores the original account view. Native clients
+can view secp256k1 accounts but cannot sign with them. ML-DSA requires
+iOS 26 or macOS 26 on Apple devices.
+
+| Algorithm | Public key | Signature | When to choose it |
+| --- | ---: | ---: | --- |
+| Ed25519 | 32 bytes | 64 bytes | Default for everyday use, older accounts and IrohaConnect. No quantum resistance. |
+| secp256k1 | 33 bytes | 64 bytes | Compact ECDSA for compatible tools. No quantum resistance. IrohaConnect v1 requires Ed25519. |
+| ML-DSA-65 | 1,952 bytes | 3,309 bytes | Post-quantum, NIST category 3. Smaller of the two ML-DSA options. |
+| ML-DSA-87 | 2,592 bytes | 4,627 bytes | Post-quantum, NIST category 5. Largest signatures and longest addresses. |
+
+**Keep ML-DSA keys offline.** As of 12 December 2026, neither
+[Taira](https://taira.sora.org/v1/node/capabilities) nor
+[Minamoto](https://minamoto.sora.org/v1/node/capabilities) advertises
+ML-DSA signing. Do not send funds to these addresses. A valid address alone
+does not establish that the network will accept a spend. Account reads,
+receiving, direct transfers and IrohaConnect have separate restrictions.
+The browser checks both the signing suite and address curve before signing,
+alongside the existing deployment, fee and release checks.
+
+All four suites use the same hardened path shown in the defaults table.
+Ed25519 uses SLIP-0010, and secp256k1 uses BIP32 with compressed public keys.
+For ML-DSA, the Iroha SDK expands the SLIP-0010 child seed with HKDF-SHA512
+and suite-specific domain separation before [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)
+key generation. The wire names are <code>ml-dsa</code> for ML-DSA-65 and
+<code>ml-dsa-87</code> for ML-DSA-87. The browser checks public-key hashes
+against independent derivation vectors in <code>tests/unit/iroha-key-algorithms.spec.ts</code>.

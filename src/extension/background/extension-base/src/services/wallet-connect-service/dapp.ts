@@ -21,6 +21,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { WalletConnectClient } from '@extension-base/services/wallet-connect-service/protocol/client';
 import type { WcRequestParams, WcSession } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type { Port, ResponseSigning } from '@extension-base/background/types/types';
+import { unconfirmedMobileHash } from '@/util/evmTransaction';
 
 type PairingAttempt = {
   id: string;
@@ -415,7 +416,7 @@ export class WalletConnectDAppService {
         if (accounts.length) await this.state.updateCurrentAccount({ address: accounts[0].address });
       }
 
-      this.state.cleanupDeletedAccount(account.address);
+      this.state.cleanupDeletedAccount(account.address, account.meta.ethereumAddress as string | undefined);
     }
   }
 
@@ -458,7 +459,7 @@ export class WalletConnectDAppService {
     method: string,
     params: EvmRequestParams,
     context: MobileSigningContext,
-    assertCurrent: () => void
+    assertCurrent: (reportedHash?: string) => void
   ): Promise<ResponseSigning> {
     const snapshot = structuredClone(params);
     const intent = {
@@ -467,9 +468,9 @@ export class WalletConnectDAppService {
       method,
       address: evmSigningAddress(method, snapshot),
     };
-    const validate = () => {
-      assertCurrent();
+    const validate = (reportedHash?: string) => {
       validateMobileSigningContext(this, context, intent);
+      assertCurrent(reportedHash);
     };
     validate();
     const requestEvent: WcRequestParams = {
@@ -479,8 +480,26 @@ export class WalletConnectDAppService {
     };
 
     if (!this.client) throw new Error('Wallet Connect is not init!');
-    const result = await this.client.request<unknown>(requestEvent);
-    validate();
+    let result: unknown;
+    try {
+      result = await this.client.request<unknown>(requestEvent);
+    } catch (error) {
+      // The phone may have signed and lost the node acknowledgement. A
+      // reported hash is only a lookup key. Extension still requires proof.
+      validateMobileSigningContext(this, context, intent);
+      const rpc = error as { code?: unknown; message?: unknown } | null;
+      const candidate =
+        method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION &&
+        (rpc?.code === -32000 || (rpc?.code === undefined && error instanceof Error)) &&
+        typeof rpc?.message === 'string'
+          ? unconfirmedMobileHash(new Error(rpc.message))
+          : undefined;
+      if (!candidate) {
+        assertCurrent();
+        throw error;
+      }
+      result = candidate;
+    }
     // EIP-155 WalletConnect responses are the raw signature / transaction hash,
     // not an object with a payload field.
     if (
@@ -490,6 +509,7 @@ export class WalletConnectDAppService {
     ) {
       throw new Error('Invalid EVM response from the mobile wallet');
     }
+    validate(method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION ? result : undefined);
     return { id, payload: result as HexString };
   }
 

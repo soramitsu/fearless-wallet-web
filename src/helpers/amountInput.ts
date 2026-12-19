@@ -9,6 +9,14 @@ export function isAmountInputText(value: string): boolean {
   return PLAIN_DECIMAL.test(value);
 }
 
+// Validate the inserted text before the field strips separators. While editing an already
+// grouped value, a deletion can legitimately leave "1,25". Pasting "1,25" must never enter 125.
+export function isAmountInsertionText(text: string): boolean {
+  const value = text.trim();
+
+  return value !== '' && (isAmountInputText(value) || /^[1-9]\d{0,2}([, \u00a0\u202f])\d{3}(?:\1\d{3})*(?:\.\d*)?$/u.test(value));
+}
+
 function groupWholePart(whole: string): string {
   // Leading zeros are not shown ("007" reads 7), but a lone zero stays ("0.5").
   const digits = whole.replace(/^0+(?=\d)/u, '') || '0';

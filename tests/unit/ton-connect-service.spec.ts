@@ -8,6 +8,7 @@ import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRela
 import { keyPairFromSeed, signVerify } from '@ton/crypto';
 import { WalletContractV4 } from '@ton/ton';
 import { TonConnectService, type TonConnectEvent } from '@extension-base/services/ton-connect-service';
+import { sendTonConnectTransaction, signTonData, signTonProof } from '@extension-base/services/ton-connect-service/signer';
 import TonRequestHandler from '@extension-base/services/request-service/handlers/TonRequestHandler';
 import type { TonConnectSessionsRecord } from '@extension-base/services/ton-connect-service/store';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
@@ -403,6 +404,35 @@ describe('TON Connect service: requests', () => {
     await vi.waitFor(() => expect(events.map(({ event }) => event)).toEqual(['disconnect']));
   });
 
+  it('restores the approved testnet, rejects mainnet requests and broadcasts only on testnet', async () => {
+    const context = setup();
+    const { state, service, provider, handler } = context;
+    const testnet = vi.fn(async () => provider);
+    const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
+    state.networkService.networkValues.push({ name: 'TON Testnet' });
+    Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: testnet } } });
+    const { event, request } = await connectWithProof(service);
+    await service.approveConnect(request.id, ADDRESS, '-3');
+    expect(items(await event)[0]).toMatchObject({ network: '-3' });
+    expect(items(await service.restoreConnection(ORIGIN))[0]).toMatchObject({ network: '-3' });
+    expect((await service.listSessions())[0].network).toBe('-3');
+    expect(await service.send(ORIGIN, {
+      id: '1', method: 'signData', params: [JSON.stringify({ network: '-239', type: 'text', text: 'example' })],
+    })).toMatchObject({ error: { code: 1 } });
+    const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+    expect(await service.send(ORIGIN, {
+      id: '2', method: 'sendTransaction', params: [JSON.stringify({ network: '-239', messages })],
+    })).toMatchObject({ error: { code: 1 } });
+    const result = service.send(ORIGIN, {
+      id: '3', method: 'sendTransaction', params: [JSON.stringify({ messages })],
+    });
+    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ network: '-3' }));
+    await approveQueued(context);
+    expect(await result).toHaveProperty('result');
+    expect(testnet).toHaveBeenCalledOnce();
+    expect(mainnet).not.toHaveBeenCalled();
+  });
+
   it('refuses a transaction for another network before it reaches the review', async () => {
     const context = await connected();
 
@@ -414,5 +444,102 @@ describe('TON Connect service: requests', () => {
       })
     ).toMatchObject({ error: { code: 1 } });
     expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(0);
+  });
+});
+
+describe('TON Connect key cleanup', () => {
+  function signing() {
+    const ctx = setup();
+    const raw = Buffer.from(keyPair.secretKey);
+    const ring = ctx.state.keyringService.tonKeyring;
+    ring.mnemonicToKeyPair.mockResolvedValueOnce({ publicKey: keyPair.publicKey, secretKey: raw });
+    const beforeSend = vi.fn();
+    const tx = { validUntil: NOW + 60, messages: [
+      { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
+    ] };
+    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOW);
+    return { ...ctx, raw, ring, send, beforeSend };
+  }
+
+  it('clears both key views before the handoff hook and provider call', async () => {
+    const { send, beforeSend, provider, raw } = signing();
+    const create = vi.spyOn(wallet, 'createTransfer');
+    const observations: boolean[] = [];
+    const check = () => {
+      const copy = (create.mock.calls[0][0] as { secretKey: Buffer }).secretKey;
+      observations.push(raw.every(x => x === 0), copy.every(x => x === 0));
+    };
+    try {
+      beforeSend.mockImplementationOnce(check);
+      provider.sendMessage.mockImplementationOnce(async () => { check(); });
+      await send();
+      expect(observations).toEqual([true, true, true, true]);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('clears the original even if wiping the signing copy throws', async () => {
+    const { send, beforeSend, provider, raw } = signing();
+    const create = vi.spyOn(wallet, 'createTransfer').mockImplementationOnce((options) => {
+      const { secretKey } = options as { secretKey: Buffer };
+      Object.defineProperty(secretKey, 'fill', { value() { throw new Error('wipe failed'); } });
+      return beginCell().endCell();
+    });
+    try {
+      await expect(send()).rejects.toThrow('wipe failed');
+      expect(raw.every(x => x === 0)).toBe(true);
+      expect(beforeSend).not.toHaveBeenCalled();
+      expect(provider.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('rejects a different login during broadcaster selection before reading wallet state', async () => {
+    const { state, send, provider, ring } = signing();
+    state.getTonApiMap['ton mainnet'].api.broadcaster = async () => {
+      state.keyringService.walletAuthenticationRevision++;
+      return provider;
+    };
+    await expect(send()).rejects.toThrow('Wallet changed');
+    expect(provider.getWalletState).not.toHaveBeenCalled();
+    expect(ring.decodeMnemonicVerified).not.toHaveBeenCalled();
+  });
+
+  it('stops on a reset revision change during lookup before opening the vault', async () => {
+    const { state, send, provider, ring } = signing();
+    provider.getWalletState.mockImplementationOnce(async () => {
+      state.keyringService.walletResetRevision++;
+      return { seqno: 7, deployed: false };
+    });
+    await expect(send()).rejects.toThrow('Wallet changed');
+    expect(ring.decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(provider.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['proof', 'data', 'transaction'])('rejects a changed sender after phrase verification for %s', async (kind) => {
+    const { state, send, tonAccounts, ring } = signing();
+    ring.decodeMnemonicVerified.mockImplementationOnce(async () => {
+      tonAccounts[ADDRESS] = { publicKey: Buffer.alloc(32, 1), walletContract: wallet };
+      return 'fixture';
+    });
+    const input = { address: ADDRESS, timestamp: NOW, domain: 'app.example' };
+    const pending = kind === 'proof' ? signTonProof(state as never, { ...input, payload: 'test' })
+      : kind === 'data' ? signTonData(state as never, { ...input, data: { type: 'text', text: 'test' } })
+        : send();
+    await expect(pending).rejects.toThrow('TON account changed');
+    expect(ring.mnemonicToKeyPair).not.toHaveBeenCalled();
+  });
+
+  it('clears a key completed after removal of the sender', async () => {
+    const { send, tonAccounts, ring, raw, beforeSend } = signing();
+    ring.mnemonicToKeyPair.mockReset().mockImplementationOnce(async () => {
+      delete tonAccounts[ADDRESS];
+      return { publicKey: keyPair.publicKey, secretKey: raw };
+    });
+    await expect(send()).rejects.toThrow('TON account changed');
+    expect(raw.every(x => x === 0)).toBe(true);
+    expect(beforeSend).not.toHaveBeenCalled();
   });
 });

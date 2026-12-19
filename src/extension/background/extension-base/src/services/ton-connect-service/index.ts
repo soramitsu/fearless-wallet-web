@@ -14,6 +14,7 @@ import {
   tonConnectAccounts,
   type TonConnectAccount,
 } from './signer';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
 import type {
   TonRequestsSubjectPayload,
@@ -74,6 +75,7 @@ export type TonConnectApprovalRequest = {
 
 /** A connected page, as Settings lists it. */
 export type TonConnectSessionView = {
+  network?: TonConnectNetwork;
   origin: string;
   address: string;
   accountName: string;
@@ -188,7 +190,7 @@ export class TonConnectService {
     if (existing && !parsed.proof) {
       await this.saveSession({ ...existing, manifest, lastRequestId: undefined });
 
-      return this.connectEvent(existing.address, parsed, undefined);
+      return this.connectEvent(existing.address, parsed, undefined, existing.network);
     }
 
     if (this.pending.size >= MAX_PENDING_CONNECTS)
@@ -245,11 +247,11 @@ export class TonConnectService {
 
     if (!session) return this.connectError(CONNECT_ERROR.UNKNOWN_APP, 'The app is not connected');
 
-    return this.connectEvent(session.address, undefined, undefined);
+    return this.connectEvent(session.address, undefined, undefined, session.network);
   }
 
-  private connectEvent(address: string, request: ParsedConnectRequest | undefined, proof: unknown): TonConnectEvent {
-    const items: unknown[] = [tonAddressReply(this.state, address)];
+  private connectEvent(address: string, request: ParsedConnectRequest | undefined, proof: unknown, network?: TonConnectNetwork): TonConnectEvent {
+    const items: unknown[] = [tonAddressReply(this.state, address, network)];
 
     if (proof) items.push(proof);
     request?.unsupportedItems.forEach((name) =>
@@ -317,10 +319,11 @@ export class TonConnectService {
   }
 
   private async queueTransaction(session: TonConnectSession, params: unknown[], signal?: AbortSignal): Promise<string> {
-    const transaction = parseSendTransactionParams(params, Address.parse(session.address), this.now());
+    const transaction = parseSendTransactionParams(params, Address.parse(session.address), this.now(), session.network);
     const response = await this.state.requestService.tonRequestHandler.queue(
       {
         account: this.accountView(session),
+        network: session.network ?? '-239',
         appName: session.manifest.name,
         method: 'sendTransaction',
         url: session.origin,
@@ -338,11 +341,12 @@ export class TonConnectService {
   }
 
   private async queueSignData(session: TonConnectSession, params: unknown[], signal?: AbortSignal) {
-    const signDataRequest = parseSignDataParams(params, Address.parse(session.address));
+    const signDataRequest = parseSignDataParams(params, Address.parse(session.address), session.network);
     const domain = tonConnectSigningDomain(session.origin);
     const response = await this.state.requestService.tonRequestHandler.queue(
       {
         account: this.accountView(session),
+        network: session.network ?? '-239',
         appName: session.manifest.name,
         method: 'signData',
         url: session.origin,
@@ -420,7 +424,8 @@ export class TonConnectService {
    * The person approved the connect prompt with `address`. A requested proof is signed here, for the page's own
    * domain, after the same checks every dApp signature passes.
    */
-  async approveConnect(id: string, address: string): Promise<boolean> {
+  async approveConnect(id: string, address: string, network: TonConnectNetwork = '-239'): Promise<boolean> {
+    if (network !== '-239' && network !== '-3') throw new Error('Unknown TON network');
     const pending = this.pending.get(id);
 
     if (!pending) throw new Error('Unable to find request');
@@ -460,10 +465,11 @@ export class TonConnectService {
       await this.saveSession({
         origin: pending.origin,
         address,
+        network,
         manifest: pending.manifest,
         connectedAt: Date.now(),
       });
-      pending.resolve(this.connectEvent(address, pending.request, proof));
+      pending.resolve(this.connectEvent(address, pending.request, proof, network));
 
       return true;
     } finally {
@@ -485,7 +491,8 @@ export class TonConnectService {
     const session = await this.session(request.url);
 
     // The page must still be connected to the wallet the request was queued for.
-    if (!session || session.address !== request.account.address) throw new Error('The app is no longer connected');
+    if (!session || session.address !== request.account.address || (session.network ?? '-239') !== (request.network ?? '-239'))
+      throw new Error('The app is no longer connected');
     this.assertNormalWalletUse(session.address);
 
     if (request.method === 'sendTransaction') {
@@ -497,7 +504,7 @@ export class TonConnectService {
       const boc = await sendTonConnectTransaction(this.state, session.address, transaction, () => {
         assertCurrent();
         siteTransactionsBeingSent.add(request);
-      });
+      }, this.now, session.network);
 
       return { method: 'sendTransaction', boc };
     }
@@ -531,6 +538,7 @@ export class TonConnectService {
       .map((session) => ({
         origin: session.origin,
         address: session.address,
+        network: session.network,
         accountName: accounts.get(session.address)?.name ?? '',
         manifest: session.manifest,
         connectedAt: session.connectedAt,

@@ -4,6 +4,10 @@
   "description": "Every network host a release bundle may name. scripts/audit-bundle-hosts.mjs fails the Chrome release audit when the built extension names any other host, or contains whitelist?address or tonscanner (the 3.0.x phrase upload). Add a host only after reviewing why the bundle names it.",
   "groups": [
     {
+      "reason": "Built-in TON Testnet node and links to the matching Tonviewer explorers.",
+      "hosts": ["testnet.tonapi.io", "tonviewer.com", "testnet.tonviewer.com"]
+    },
+    {
       "reason": "Fearless Wallet, Soramitsu and SORA pages the app links to (help, about, terms, social). Opened in a browser tab on the user's request; the wallet sends no data to them. The tachi.soramitsu.co.jp name is the non-production Polkaswap link compiled next to the production one.",
       "hosts": [
         "fearlesswallet.io",
@@ -48,6 +52,12 @@
         "solana-rpc.publicnode.com",
         "public.rpc.solanavibestation.com",
         "solscan.io"
+      ]
+    },
+    {
+      "reason": "Solana mainnet portfolio reads only after configured nodes fail. Pocket can receive a public wallet address, token account or mint addresses. No transaction submission, signing or simulation.",
+      "hosts": [
+        "solana.api.pocket.network"
       ]
     },
     {

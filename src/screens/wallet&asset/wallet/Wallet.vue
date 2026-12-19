@@ -23,7 +23,9 @@
           :showPortfolioTab="true"
           :allWallets="allWallets"
           @update:activeTabName="updateActiveTabName"
+          :hasNftOwner="!!accountsStore.selectedWallet.ethereumAddress"
           @manage="openManageAssets"
+          @manageNfts="toggleAssetsManagementForm()"
         />
       </template>
     </PortfolioDashboard>
@@ -63,7 +65,9 @@
             :activeTabName="activeTabName"
             :refreshSlotId="refreshSlotId"
             @update:activeTabName="updateActiveTabName"
+            :hasNftOwner="!!accountsStore.selectedWallet.ethereumAddress"
             @manage="openManageAssets"
+            @manageNfts="toggleAssetsManagementForm()"
           />
 
           <router-view

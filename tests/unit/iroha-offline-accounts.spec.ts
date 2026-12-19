@@ -46,6 +46,28 @@ describe('offline Nexus account access', () => {
 
   afterEach(() => vi.unstubAllGlobals());
 
+  it.each(['ml-dsa', 'ml-dsa-87'] as const)('keeps %s local even through the account menu', (algorithm) => {
+    const key = deriveIrohaAddress({ mnemonic, algorithm });
+    const store = useAccountsStore();
+    store.selectedWallet = { ...store.selectedWallet, address: key.address, irohaAddress: key.address,
+      irohaPublicKeyHex: key.publicKeyHex };
+    const accounts = shallowMount(Accounts, { global: globalOptions });
+    expect(accounts.get('[data-testid="nexusKeySummary"]').text()).toContain('nexusKey.warning');
+    const items = accounts.findAllComponents({ name: 'AccountsItem' });
+    expect(items).toHaveLength(2);
+    expect(items.every((item) => item.props('localOnly'))).toBe(true);
+    const popup = shallowMount(AccountSettingsPopup, {
+      props: { selectedNetwork: 'SORA Minamoto Mainnet', showCopyAddress: true },
+      global: globalOptions,
+    });
+    expect(popup.find('[data-testid="copyAddress"]').exists()).toBe(false);
+    popup.vm.copyAddress();
+    expect(setClipboard).not.toHaveBeenCalled();
+    expect(fetch).not.toHaveBeenCalled();
+    accounts.unmount();
+    popup.unmount();
+  });
+
   it('exposes a newly derived Nexus address through account settings and copies it without network access', async () => {
     const settings = shallowMount(AccountSetting, { global: globalOptions });
     expect(settings.text()).toContain('Iroha accounts.chainAccounts 2');
@@ -112,6 +134,12 @@ describe('offline Nexus account access', () => {
   it('does not present a generic wallet address as a Nexus address without Iroha key material', () => {
     const wallet = useAccountsStore().selectedWallet;
     wallet.irohaPublicKeyHex = undefined;
+    const popup = shallowMount(AccountSettingsPopup, {
+      props: { selectedNetwork: 'SORA Minamoto Mainnet', showCopyAddress: true },
+      global: globalOptions,
+    });
+    expect(popup.find('[data-testid="copyAddress"]').exists()).toBe(false);
+    popup.unmount();
     expect(getIrohaChainAccounts(useNetworksStore().allNetworks, wallet).map(({ network }) => network)).toEqual(['Taira Testnet']);
     expect(fetch).not.toHaveBeenCalled();
   });

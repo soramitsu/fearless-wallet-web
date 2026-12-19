@@ -1,9 +1,13 @@
+import { mount } from '@vue/test-utils';
+import { encodeAddress } from '@polkadot/util-crypto';
 import { createPinia, setActivePinia } from 'pinia';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import { useAccountsStore } from '@/stores/accounts';
 import { useNetworksStore } from '@/stores/networks';
 import { WalletEcosystem, type HistoryElement } from '@/interfaces';
+import HistoryDetailsForm from '@/screens/wallet&asset/asset/HistoryDetailsForm.vue';
+import HistoryItem from '@/screens/wallet&asset/asset/HistoryItem.vue';
 
 vi.mock('@/extension/messaging', () => ({
   getHistory: vi.fn(),
@@ -139,6 +143,110 @@ describe('Bitcoin history store fallback', () => {
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('shows a Bitcoin receipt as unconfirmed until a refresh confirms it', async () => {
+    const store = useNetworksStore();
+    store.allNetworks[0].externalApi.explorers = [];
+    let confirmed = false;
+    vi.stubGlobal('fetch', async () => Response.json([{
+      txid: TXID,
+      status: confirmed ? { confirmed, block_height: 100, block_time: 1710000000 } : { confirmed },
+      vin: [],
+      vout: [{ scriptpubkey_address: BITCOIN_ADDRESS, value: 1000 }],
+    }]));
+    const refresh = async () => {
+      await store.fetchHistory({ assetId: 'BTC', networkName: 'Bitcoin' });
+      return store.history.BTC[SUBSTRATE_ADDRESS].bitcoin.nodes[0];
+    };
+    const global = {
+      mocks: { $n: String, $t: (key: string) => key, $route: { params: { selectedNetwork: 'Bitcoin' } } },
+      stubs: {
+        AboveForm: { template: '<div><slot /></div>' }, Scroll: { template: '<div><slot /></div>' },
+        Icon: true, ExternalLogo: true, FButton: true, Tooltip: true, Identicon: true,
+      },
+    };
+    const historyElement = await refresh();
+    const item = mount(HistoryItem, { global, props: { historyElement, network: 'Bitcoin', token: btcBalanceGroup() } });
+    const details = mount(HistoryDetailsForm, { global, props: { historyElement, assetId: 'BTC' } });
+    const status = () => details.get('[data-testid="statusValue"]');
+
+    expect(status().text()).toBe('assets.transactionUnconfirmed');
+    expect(details.find('f-button-stub').exists()).toBe(false);
+    expect(status().classes()).toEqual(['item-value']);
+    expect(item.text()).toContain('assets.transactionUnconfirmed');
+    expect(item.get('[data-testid="valueHistory"]').classes()).not.toContain('reject');
+
+    confirmed = true;
+    const updated = await refresh();
+    await item.setProps({ historyElement: updated });
+    await details.setProps({ historyElement: updated });
+    expect(status().text()).toBe('historyDetails.completed');
+    expect(status().classes()).toContain('status-success');
+    expect(item.text()).not.toContain('assets.transactionUnconfirmed');
+    item.unmount();
+    details.unmount();
+  });
+
+  it('does not undo a confirmation when an earlier refresh completes last', async () => {
+    const store = useNetworksStore();
+    const response = (confirmed: boolean) => Response.json([{
+      txid: TXID,
+      status: confirmed ? { confirmed, block_height: 100, block_time: 1710000000 } : { confirmed },
+      vin: [],
+      vout: [{ scriptpubkey_address: BITCOIN_ADDRESS, value: 1000 }],
+    }]);
+    let release!: (response: Response) => void;
+    const delayed = new Promise<Response>((resolve) => { release = resolve; });
+    vi.stubGlobal('fetch', vi.fn().mockReturnValueOnce(delayed).mockResolvedValueOnce(response(true)));
+    const older = store.fetchHistory({ assetId: 'BTC', networkName: 'Bitcoin' });
+    await store.fetchHistory({ assetId: 'BTC', networkName: 'bitcoin' });
+    expect(store.getHistory('BTC', 'bitcoin').nodes[0].success).toBe(true);
+    release(response(false));
+    await older;
+    expect(store.getHistory('BTC', 'bitcoin').nodes[0].success).toBe(true);
+  });
+
+  it('makes a refresh readable under the selected wallet’s original SS58 address', async () => {
+    const store = useNetworksStore();
+    const accounts = useAccountsStore();
+    accounts.selectedWallet.address = encodeAddress(new Uint8Array(32).fill(9), 0);
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([])));
+    await store.fetchHistory({ assetId: 'BTC', networkName: 'Bitcoin' });
+    expect(store.getHistory('BTC', 'Bitcoin')?.nodes).toEqual([]);
+  });
+
+  it.each([
+    ['another-wallet', BITCOIN_ADDRESS, false],
+    [SUBSTRATE_ADDRESS, 'another-branch', false],
+    [SUBSTRATE_ADDRESS, BITCOIN_ADDRESS, true],
+  ] as const)('only queries discovered addresses from this wallet and receive branch (%s, %s)', async (owner, first, matches) => {
+    const other = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+    const balance = useAccountsStore().balances[0].balances[0];
+    Object.assign(balance, {
+      address: owner,
+      bitcoinAddresses: [
+        { address: first === BITCOIN_ADDRESS ? first : other, change: 0, index: 0 },
+        { address: other, change: 1, index: 0 },
+      ],
+    });
+    const urls: string[] = [];
+    vi.stubGlobal('fetch', async (url: string) => {
+      urls.push(url);
+      return Response.json([]);
+    });
+    await useNetworksStore().fetchHistory({ networkName: 'Bitcoin', assetId: 'BTC' });
+    expect(urls).toContain(`https://blockstream.info/api/address/${BITCOIN_ADDRESS}/txs`);
+    expect(urls.some((url) => url.includes(other))).toBe(matches);
+  });
+
+  it('ignores a late response if the registry has replaced the chain under the same name', async () => {
+    const store = useNetworksStore();
+    vi.stubGlobal('fetch', vi.fn().mockResolvedValue(Response.json([])));
+    const pending = store.fetchHistory({ assetId: 'BTC', networkName: 'Bitcoin' });
+    store.allNetworks = [{ ...bitcoinNetwork(), chainId: 'bitcoin:testnet' }];
+    await pending;
+    expect(store.getHistory('BTC', 'Bitcoin')).toBeUndefined();
   });
 
   it('keeps cached Bitcoin history when Esplora history fetch fails', async () => {

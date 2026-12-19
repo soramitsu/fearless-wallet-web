@@ -79,13 +79,15 @@ describe('background token lookup with a shared registry id', () => {
 
   it('builds a Polkadot AssetHub DOT transfer from the AssetHub balance', async () => {
     const relayTransfer = vi.fn(() => 'polkadot-extrinsic');
-    const assetHubTransfer = vi.fn(() => 'assethub-extrinsic');
+    const assetHubExtrinsic = { paymentInfo: vi.fn(async () => ({ partialFee: '1234' })) };
+    const assetHubTransfer = vi.fn(() => assetHubExtrinsic);
     const service = serviceWith([group(DOT, 'Polkadot', 'polkadot', '2'), group(DOT, 'Polkadot AssetHub', 'polkadot', '0.5')]);
     const state = {
       balanceService: service,
       keyringService: { getSubstrateAddress: () => ADDRESS },
       networkService: {
         assetsMap: {},
+        networksGithub: [{ name: 'Polkadot AssetHub', assets: [{ precision: 10 }] }],
         getNetworkJson: (name: string) => (name === 'Polkadot AssetHub' ? { chainId: ASSET_HUB_CHAIN_ID } : undefined),
       },
       getSubstrateApiMap: {
@@ -98,6 +100,7 @@ describe('background token lookup with a shared registry id', () => {
 
     await makeTransfer({
       amount: '0.25',
+      approvedMaxFee: '0.0000001234',
       assetId: DOT,
       from: ADDRESS,
       isMobile: false,
@@ -109,7 +112,7 @@ describe('background token lookup with a shared registry id', () => {
     expect(assetHubTransfer).toHaveBeenCalledWith('recipient', '0.25');
     expect(relayTransfer).not.toHaveBeenCalled();
     expect(mocks.signAndSendExtrinsic).toHaveBeenCalledWith(
-      expect.objectContaining({ extrinsic: 'assethub-extrinsic', chainId: ASSET_HUB_CHAIN_ID }),
+      expect.objectContaining({ extrinsic: assetHubExtrinsic, chainId: ASSET_HUB_CHAIN_ID }),
       state
     );
   });

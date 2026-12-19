@@ -338,14 +338,23 @@ async function terminateProcessTree(child) {
   }
 }
 
+const args = process.argv.slice(2);
+if (args.length && (args.length !== 2 || args[0] !== '--upgrade-from')) {
+  throw new Error('Usage: node scripts/firefox-extension-smoke.mjs [--upgrade-from <3.0.9.zip>]');
+}
 const firefoxBinary = await resolveFirefoxBinary();
 const smokeEnvironment = createSmokeEnvironment(process.env);
 verifyFirefoxExecutableVersion(firefoxBinary, smokeEnvironment);
 const output = new BoundedOutput();
 let child;
 let client;
+let rehearsal;
 
 try {
+  if (args.length) {
+    const { prepareFirefoxUpgrade } = await import('./upgrade-e2e/firefox.mjs');
+    rehearsal = await prepareFirefoxUpgrade(args[1], rootDir, EXPECTED_EXTENSION_ID);
+  }
   child = spawn(
     process.execPath,
     [
@@ -353,9 +362,10 @@ try {
       '--no-config-discovery',
       'run',
       '--source-dir',
-      'dist/extension/firefox',
+      rehearsal?.sourceDir ?? 'dist/extension/firefox',
       '--firefox',
       firefoxBinary,
+      ...(rehearsal?.preferences ?? []),
       '--no-reload',
       '--no-input',
       '--arg=-headless',
@@ -401,6 +411,9 @@ try {
 
   const port = await portPromise;
   client = await connectRDP(port, child);
+  if (rehearsal) {
+    await rehearsal.verify(client, { requestRDP, waitForAddon, waitForRenderedPopup, evaluateJSON });
+  }
 
   await waitForAddon(client);
   // The descriptor is visible slightly before Firefox finishes activating the
@@ -454,8 +467,10 @@ try {
   );
 } catch (error) {
   const tail = output.toString().split(/\r?\n/u).slice(-120).join('\n');
-  console.error(`[firefox-extension-smoke] ${error instanceof Error ? error.stack : String(error)}`);
-  if (tail) console.error(`\nLast Firefox/web-ext output:\n${tail}`);
+  // The legacy popup can include fixture material in its diagnostics.
+  if (args.length) console.error('[firefox-extension-smoke] upgrade failed during', rehearsal?.phase ?? 'fixture validation');
+  else console.error(`[firefox-extension-smoke] ${error instanceof Error ? error.stack : String(error)}`);
+  if (!args.length && tail) console.error(`\nLast Firefox/web-ext output:\n${tail}`);
   process.exitCode = 1;
 } finally {
   client?.disconnect();
@@ -465,4 +480,5 @@ try {
     console.error(`[firefox-extension-smoke] cleanup failed: ${String(error)}`);
     process.exitCode = 1;
   }
+  await rehearsal?.dispose();
 }

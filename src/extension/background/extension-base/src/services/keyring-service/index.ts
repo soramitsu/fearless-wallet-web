@@ -131,16 +131,16 @@ export type WordCount = 12 | 15 | 18 | 21 | 24;
 
 const WORD_COUNTS: readonly number[] = [12, 15, 18, 21, 24];
 
-/** Compares the typed password with the session's in time that does not depend on where they differ. An empty
- * session password (locked) never matches. */
+/** Compare the exact JS strings without stopping at a mismatch. UTF-8 encoding
+ * would replace different unpaired surrogates with the same character. */
 function sameSessionPassword(typed: string, session: string): boolean {
   if (!session) return false;
-  const left = new TextEncoder().encode(typed);
-  const right = new TextEncoder().encode(session);
-  let difference = left.length ^ right.length;
+  let difference = typed.length === session.length ? 0 : 1;
 
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    difference |= (left[index] ?? 0) ^ (right[index] ?? 0);
+  for (let index = 0; index < Math.max(typed.length, session.length); index += 1) {
+    const left = index < typed.length ? typed.charCodeAt(index) : 0;
+    const right = index < session.length ? session.charCodeAt(index) : 0;
+    difference |= left ^ right;
   }
 
   return difference === 0;
@@ -344,8 +344,8 @@ export class KeyringService {
 
   get keyringIsLocked() {
     this.sessionExpiryCheck?.();
-    // isLocked - we check only for the state when the password is set
-    return this.hasMasterPassword && keyring.keyring.isLocked;
+    // A failed SDK lock can leave its own flag clear after local revocation.
+    return this.hasMasterPassword && (!this.password || keyring.keyring.isLocked);
   }
 
   getPassword(): string {
@@ -927,9 +927,24 @@ export class KeyringService {
   }
 
   backupAccount(address: string, password: string) {
+    // getPair can expire the session after its password was passed here.
+    // Read-only recovery uses the supplied password independently of the session.
+    const revision = this.authenticationRevision;
+    const sessionBackup = (IS_EXTENSION || !KeyringStoreWeb.readOnly) && password === this.password;
     const pair = this.getPair(address);
 
     if (!pair) return;
+
+    if (sessionBackup && (!password || this.authenticationRevision !== revision || this.password !== password)) {
+      // Expiry may have failed to lock this pair. Retry only while the
+      // session is still revoked, without decoding or exposing SDK errors.
+      try {
+        if (!pair.isLocked && this.password === '') pair.lock();
+      } catch {
+        // A failed cleanup still denies the backup.
+      }
+      return;
+    }
 
     try {
       return keyring.backupAccount(pair, password);
@@ -1465,32 +1480,46 @@ export class KeyringService {
     }
   }
 
-  public accountExportPrivateKey({ address }: RequestExportSeed): ResponseExportPrivateKey {
+  public accountExportPrivateKey({ address, password }: RequestExportSeed): ResponseExportPrivateKey {
+    // Read-only recovery can use the account's previous password. Both the
+    // backup and the decode must use this input even if a session is open.
+    let recoveryPassword: string | undefined;
+    if (!IS_EXTENSION && KeyringStoreWeb.readOnly) {
+      if (typeof password !== 'string' || !password) throw new TonKeyringError('wrong_password');
+      recoveryPassword = password;
+    }
     const pair = this.getPair(address);
 
     if (needsLegacyPasswordMigration(pair)) throw new Error(LEGACY_PASSWORD_REQUIRED);
 
-    let json: KeyringPair$Json | undefined;
+    const restoreLock = recoveryPassword !== undefined && pair?.isLocked;
 
     try {
-      json = this.backupAccount(address, this.password);
-    } catch (error) {
-      if (pair && this.flagIfPreviousMasterPassword(pair)) throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+      let json: KeyringPair$Json | undefined;
 
-      throw error;
+      try {
+        json = this.backupAccount(address, recoveryPassword ?? this.password);
+      } catch (error) {
+        if (pair && this.flagIfPreviousMasterPassword(pair, recoveryPassword)) {
+          throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+        }
+        throw error;
+      }
+
+      if (!json) throw new Error('Json was not exported');
+
+      const decoded = decodePair(recoveryPassword ?? this.password, base64Decode(json.encoded), json.encoding.type);
+      try {
+        const privateKey = u8aToHex(decoded.secretKey);
+        const publicKey = u8aToHex(decoded.publicKey);
+
+        return { privateKey, publicKey };
+      } finally {
+        decoded.secretKey.fill(0);
+      }
+    } finally {
+      if (restoreLock) pair.lock();
     }
-
-    if (!json) throw new Error('Json was not exported');
-
-    const decoded = decodePair(this.password, base64Decode(json.encoded), json.encoding.type);
-
-    const privateKey = u8aToHex(decoded.secretKey);
-    const publicKey = u8aToHex(decoded.publicKey);
-
-    return {
-      privateKey,
-      publicKey,
-    };
   }
 
   // `pri(keyring.export.rowSeed)`.
@@ -1589,10 +1618,10 @@ export class KeyringService {
 
     if (secretKey === null) throw new Error('Secret key is undefined');
 
-    const cosignerBytes = Object.fromEntries(Object.entries(cosigners).map(([key, value]) => [key, hexToU8a(value)]));
-
-    try { return encryptForCosigners(data, cosignerBytes, secretKey); }
-    finally { secretKey.fill(0); }
+    try {
+      const cosignerBytes = Object.fromEntries(Object.entries(cosigners).map(([key, value]) => [key, hexToU8a(value)]));
+      return encryptForCosigners(data, cosignerBytes, secretKey);
+    } finally { secretKey.fill(0); }
   }
 
   unlockKeyring({ password }: RequestUnlockExtension): boolean {
@@ -1635,23 +1664,30 @@ export class KeyringService {
   }
 
   lockKeyring(): boolean {
+    // Revoke local authority before calling anything that could fail or notify a subscriber.
+    const wasUnlocked = !!this.password;
+    this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
+    this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
+    this.password = '';
+    this.universalPassphraseCache?.clear();
+
+    let success = true;
     try {
-      const wasUnlocked = !!this.password;
       keyring.lockAll();
-      this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
-
-      this.password = '';
-      this.universalPassphraseCache?.clear();
-      this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
-      this.access.cancelScan();
-      if (wasUnlocked) this.lockSubject?.next();
-
-      return true;
-    } catch (e) {
-      console.error(e);
-
-      return false;
+    } catch {
+      success = false;
     }
+    try {
+      this.access.cancelScan();
+    } catch {
+      success = false;
+    }
+    try {
+      if (wasUnlocked) this.lockSubject?.next();
+    } catch {
+      success = false;
+    }
+    return success;
   }
 
   resetWallet(beforeReset?: () => Promise<void>): Promise<boolean> {
@@ -1934,9 +1970,14 @@ export class KeyringService {
         // reproduces the stored key.
         for (const { suri, rule } of substratePasswordRecoveryAttempts(typed, pair.type)) {
           const copy = createSubstratePairFromUri(suri, { ...pair.meta }, pair.type, rule);
-          const sameAddress = isEthereum ? isSameString(copy.address, pair.address) : copy.address === pair.address;
-
-          if (sameAddress) return copy;
+          let sameAddress = false;
+          try {
+            sameAddress = isEthereum ? isSameString(copy.address, pair.address) : copy.address === pair.address;
+            if (sameAddress) return copy;
+          } finally {
+            // Only a matching candidate passes to the caller, which locks it after use.
+            if (!sameAddress) copy.lock();
+          }
         }
       } catch {
         // Not a phrase or path for this key type.

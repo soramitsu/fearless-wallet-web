@@ -19,7 +19,7 @@
 
     <InfoRow
       text="assets.networkFee"
-      :value="fee ? `${$n(fee, 'price')} ${soraMainAsset}` : undefined"
+      :value="fee ? `${formatTransferAmount(fee, locale)} ${soraMainAsset}` : undefined"
       :price="feePrice"
       icon="info"
       :isLoading="isLoadingFee"
@@ -32,6 +32,8 @@
 
 <script lang="ts" setup>
 import { computed } from 'vue';
+import { formatTransferAmount } from '@/helpers/numbers';
+import { useI18n } from '@/locales/useI18n';
 import { firstCharToUp } from '@/helpers';
 import { SORA_UTILITY_ASSET } from '@/consts/sora';
 
@@ -71,6 +73,7 @@ const props = withDefaults(defineProps<Props>(), {
   showSwapInfo: true,
 });
 
+const { locale } = useI18n();
 const soraMainAsset = SORA_UTILITY_ASSET.toUpperCase();
 
 const minMaxLabel = computed(() => (props.isExchangeB ? 'assets.maxSales' : 'assets.minReceived'));

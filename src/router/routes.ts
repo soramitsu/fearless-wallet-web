@@ -646,6 +646,7 @@ const routes: Array<RouteRecordRaw> = [
           const network = (Array.isArray(to.params.network) ? to.params.network[0] : to.params.network) as NetworkName;
           const stakingStore = useStakingStore();
           const stakingParams = await getStakingNetwork(stakingStore, network);
+          if (!stakingParams) return next({ name: Components.Staking });
           const accountsStore = useAccountsStore();
           const recoveryOnly = IS_EXTENSION && isSelectedWalletRecoveryOnly(accountsStore.accounts, accountsStore.selectedWallet.address);
 

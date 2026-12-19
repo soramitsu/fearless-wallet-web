@@ -168,7 +168,7 @@ build/reports/bitcoin-broadcast-evidence-template.json`,
   (BTC to a Taproot or SegWit address with change; SOL to a new account; one
   SPL token to a recipient without a token account). Record the txids and
   signatures in the release notes before widening the rollout.
-- Run or confirm green CI for branch-flow audit, public artifact audit,
+- Record local results for the branch-flow audit, public artifact audit,
   TODO-debt audit, production dependency audit, typecheck, lint, unit tests,
   extension build, Solana extension e2e smoke, and Bitcoin broadcast smoke.
 - Confirm Universal Wallet migrations, preserved legacy signing/export access, and supported
@@ -179,9 +179,16 @@ build/reports/bitcoin-broadcast-evidence-template.json`,
   `yarn prepare:chrome-release` runs it as a gate; `--skip-upgrade-e2e` is recorded in the
   provenance and is refused with `--require-tag`. Attach `output/upgrade-e2e/<run>/report.json`
   to the PR.
-- Firefox (no automated in-place upgrade): in a new Firefox profile, install the AMO 3.0.x listing
+- Run `yarn lint:webext:firefox:keyless` on a Firefox build without provider
+  keys and `yarn lint:webext:firefox` on the provider-configured build.
+  Both run locally. Compare changed warning sites with the reviewed
+  expressions before updating the corresponding hashes.
+- For a local Firefox recovery rehearsal, follow the [temporary add-on instructions](../tests/upgrade/README.md#firefox-recovery).
+  The script covers the profile migration, unlock, recovery exports and popup CSP. Keep signed delivery and dApp
+  checks separate.
+- For the signed Firefox upgrade, in a new Firefox profile, install the AMO 3.0.x listing
   with the phrase-collection host blocked (a published 3.0.x may contain the unlock-time upload),
-  create wallets with public test phrases only (never a funded wallet), update to the signed 4.2.0
+  create wallets with public test phrases only (never a funded wallet), update to the signed candidate
   XPI and confirm unlock, phrase/JSON export and a dApp signature; or attach the owner's written
   risk acceptance for skipping it.
 - Confirm rollback owner, monitoring owner, and release communication channel.
@@ -190,8 +197,9 @@ build/reports/bitcoin-broadcast-evidence-template.json`,
 
 - Open the PR from `release/<version>` to `master`.
 - Include test evidence, migration notes, release notes, and rollback notes.
-- Confirm the `Branch Flow` workflow is green for the release PR.
-- Require review and green CI before merge.
+- Verify the release branch and merge target locally.
+- Require review and passing local checks before merge. Include the tested commit
+  and SHA-256 digests of the release artifacts.
 - Merge with a merge commit so the release boundary is visible.
 - Create the release tag only after the merge commit is on `master`.
 - Check the Chrome Web Store developer dashboard for a pending draft built from

@@ -13,7 +13,7 @@ import { isSameString, isSora } from '@/helpers';
 import { getSummaryTransferableBalance, isNetworkGroup } from '@/helpers/common';
 import { matchesNetworkSelection } from '@/helpers/networkSelection';
 import { formatDecimalString } from '@/helpers/numbers';
-import { getBalancePrice, getCanonicalAssetId } from '@/portfolio/assetIdentity';
+import { getBalancePrice, getCanonicalAssetId, holdingBalance } from '@/portfolio/assetIdentity';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 
@@ -384,39 +384,41 @@ export function getSummaryTransferableBalanceFilteredByActiveNetworks(
   );
 }
 
-// What the portfolio list counts for a balance: the total, staked and locked funds included.
-function heldAmount({ total, free, transferable }: BalanceItem): FPNumber {
-  try {
-    const amount = new FPNumber(String(total ?? free ?? transferable ?? '0').trim());
-
-    return amount.isFinity() && amount.isGteZero() ? amount : FPNumber.ZERO;
-  } catch {
-    return FPNumber.ZERO;
-  }
-}
-
-/** What the wallet holds of a token on the network on screen, counted exactly as the portfolio list counts it. */
-export function getSummaryHeldBalanceFilteredByActiveNetworks(token: TokenGroup, network: string = ALL_NETWORKS): string {
+/** Groups total only loaded members. A single network can also show its last confirmed amount after a failed refresh. */
+export function getAssetPageBalances(token: TokenGroup, network: string = ALL_NETWORKS) {
+  const balances = token?.balances ?? [];
   if (!isNetworkGroup(network)) {
-    const balance = token.balances?.find(({ name }) => isSameString(name, network));
+    const balance = balances.find(({ name }) => isSameString(name, network));
+    const selected = balance ? [balance] : [];
 
-    return balance ? heldAmount(balance).toString() : '0';
+    return { selected, counted: selected };
   }
 
   const networksStore = useNetworksStore();
   const address = useAccountsStore().selectedWallet.address;
+  const selected = balances.filter(({ name }) => {
+    const entry = networksStore.getNetwork(name);
+    return entry?.active && matchesNetworkSelection(entry, network, address);
+  });
 
-  return (token.balances ?? [])
-    .reduce((sum, balance) => {
-      const entry: NetworkJson = networksStore.getNetwork(balance.name);
+  return { selected, counted: selected.filter(({ state }) => state === APIItemState.READY) };
+}
 
-      if (balance.state !== APIItemState.READY || !entry?.active || !matchesNetworkSelection(entry, network, address)) {
-        return sum;
-      }
+/** Keep the header and the expanded breakdown on the same amounts, including fully locked holdings. */
+export function getAssetBalanceTotals(balances: BalanceItem[]) {
+  const sum = (read: (balance: BalanceItem) => string | undefined) =>
+    balances.reduce((result, balance) => {
+      const amount = new FPNumber(read(balance) ?? '0');
+      return amount.isFinity() && amount.isGteZero() ? result.add(amount) : result;
+    }, FPNumber.ZERO).toString();
 
-      return sum.add(heldAmount(balance));
-    }, FPNumber.ZERO)
-    .toString();
+  return {
+    reserved: sum(({ reserved }) => reserved),
+    frozen: sum(({ frozen }) => frozen),
+    transferable: sum(({ transferable }) => transferable),
+    totalLocked: sum(({ locked }) => locked),
+    total: sum(holdingBalance),
+  };
 }
 
 export {

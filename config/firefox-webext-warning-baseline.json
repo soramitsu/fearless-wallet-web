@@ -16,7 +16,7 @@
     "chunks/mountApp.js": 1,
     "chunks/nfts.js": 1
   },
-  "warningSetSha256": "89a91ad742d2c46a66e080dfed1c4ee67e4ce40aeeedbfce01799e9b491e3ec2",
+  "warningSetSha256": "ea6e13c4787aeef4172fea2f77077e62976a89753dff61adab5714f04cc7e47a",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
@@ -36,15 +36,15 @@
     },
     {
       "file": "chunks/dist.js",
-      "sha256": "cbce4c6ba0adbd70b3a578bfbb4f60c5f51c8de02d2c8f62da3ffbed23289524"
+      "sha256": "e5021aa9899509248fd7b2151b23ee1eb4182848c62080bdb3bfabc1420c0bf3"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "c0dd33c82e204028e786118dec0fc5df1b86bf67fd954830ff5428428dc94ed0"
+      "sha256": "d4b9b83daa6bc67f245c523ab4108c5c815af67c17bc853c36eca03f75642495"
     },
     {
       "file": "chunks/nfts.js",
-      "sha256": "e2b1423994062d30a35bec1df9f96ee0b65b8cf9412393ccc5b80c81960815c2"
+      "sha256": "3afc3bebd30044ce0e6228c5875cbb7121396945fc000454e9a9349df0be5d62"
     }
   ]
 }

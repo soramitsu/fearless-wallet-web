@@ -24,7 +24,7 @@
           </div>
 
           <template v-if="isTransfer">
-            <div class="item">
+            <div v-if="fromAddress" class="item">
               {{ $t('historyDetails.from') }}
 
               <div class="item-value item-icon">
@@ -36,7 +36,7 @@
               </div>
             </div>
 
-            <div class="item">
+            <div v-if="toAddress" class="item">
               {{ $t('historyDetails.to') }}
 
               <div class="item-value item-icon">
@@ -53,15 +53,15 @@
             {{ $t('historyDetails.validator') }}
 
             <div class="item-value item-icon">
-              <Identicon :address="validator" />
+              <Identicon v-if="validator" :address="validator" />
 
               {{ displayValidator }}
 
-              <Icon icon="copy" className="copy" @click="copy(validator)" />
+              <Icon v-if="validator" icon="copy" className="copy" @click="copy(validator)" />
             </div>
           </div>
 
-          <div class="item" data-testid="statusLabel">
+          <div v-if="statusIsSuccess !== undefined" class="item" data-testid="statusLabel">
             {{ $t('historyDetails.status') }}
 
             <div :class="statusClasses" data-testid="statusValue">{{ statusText }}</div>
@@ -111,7 +111,7 @@
         </div>
       </Scroll>
 
-      <FButton v-if="haveExplorers" size="big" :text="buttonText" @click="openExplorer" />
+      <FButton v-if="explorer" size="big" :text="$t(explorer.label)" @click="openExplorer" />
     </div>
 
     <Tooltip text="common.copied" target=".copy" placement="bottom" trigger="click" />
@@ -122,11 +122,20 @@
 import { defineComponent } from 'vue';
 
 import { type TonEvent, type SoraHistoryElement, TransactionType } from '@/interfaces';
-import { getType, getSignTransfer, getHistoryValue, getHumanTransferFee } from '@/helpers/history';
+import { getType, getSignTransfer, getHistorySuccess, getHistoryValue, getHumanTransferFee } from '@/helpers/history';
+import { TON_TESTNET } from '@/consts/networks';
 import { cut, getFormattedDate, setClipboard } from '@/helpers';
 import BaseApi from '@/util/BaseApi';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
+
+// TON API supplies a hex hash. TI uses the logical time followed by a base64 transaction hash.
+function tonTransactionHash(eventId?: string) {
+  if (!eventId) return;
+  if (/^[0-9a-f]{64}$/iu.test(eventId)) return eventId;
+  const encoded = /^\d+:([A-Za-z0-9+/]{43}=)$/u.exec(eventId)?.[1];
+  if (encoded) return Array.from(atob(encoded), (byte) => byte.charCodeAt(0).toString(16).padStart(2, '0')).join('');
+}
 
 export default defineComponent({
   name: 'HistoryDetailsForm',
@@ -169,42 +178,46 @@ export default defineComponent({
         );
       }
 
-      return BaseApi.encodeAddress(this.accountsStore.selectedWallet.address, this.networkProps.addressPrefix);
+      return BaseApi.encodeAddress(this.accountsStore.selectedWallet.address, this.networkProps?.addressPrefix);
     },
-    selectedNetworkJson() {
-      return this.networksStore.networks.find(
-        (network) => network.name.toLowerCase() === this.selectedNetwork.toLowerCase()
-      );
-    },
-    explorerType() {
-      return this.selectedNetworkJson?.externalApi?.explorers?.[0]?.type;
-    },
-    haveExplorers() {
-      return this.explorerUrl !== '';
-    },
-    explorerUrl() {
-      return this.networkProps?.externalApi?.explorers?.[0].url ?? '';
-    },
-    buttonText() {
-      const explorerType =
-        this.explorerType === 'etherscan'
-          ? 'accounts.etherscan'
-          : this.explorerType === 'tonviewer'
-            ? 'accounts.tonviewer'
-            : 'accounts.subscan';
+    explorer() {
+      const network = this.networkProps;
+      const hash = this.isTon ? tonTransactionHash(this.historyElementTonType.eventId) : this.extrinsicHash;
+      if (typeof hash !== 'string' || !hash.trim()) return null;
 
-      return this.$t(explorerType);
+      for (const explorer of network?.externalApi?.explorers ?? []) {
+        if (typeof explorer?.url !== 'string' || !explorer.url.includes('{value}') || !Array.isArray(explorer.types)) {
+          continue;
+        }
+        const type = this.isTon
+          ? explorer.types.find((value) => value === 'tonTransaction')
+          : explorer.types.find((value) => value === 'tx' || value === 'extrinsic');
+        if (!type) continue;
+
+        try {
+          const path = type === 'tonTransaction' ? 'transaction' : type;
+          const url = new URL(explorer.url.replace('{type}', path).replace('{value}', encodeURIComponent(hash)));
+          if (url.protocol !== 'https:') continue;
+          // The production catalog currently lists the mainnet host for both TON networks.
+          if (network.name.toLowerCase() === TON_TESTNET && url.hostname === 'tonviewer.com') {
+            url.hostname = 'testnet.tonviewer.com';
+          }
+          const label = ['etherscan', 'subscan', 'tonviewer'].includes(explorer.type)
+            ? `accounts.${explorer.type}`
+            : 'ux.openExplorer';
+          return { url: url.href, label };
+        } catch {
+          // Continue to the next configured transaction explorer.
+        }
+      }
+      return null;
     },
     showFee() {
-      if (this.isSora) return this.historyElementSoraType.method !== 'rewarded';
-
-      if (this.isTon) {
-        return this.signTransfer === '-' && getHumanTransferFee(this.historyElement, this.selectedNetwork) !== null;
-      }
-
+      if (!this.networkProps) return false;
+      const outgoing = this.isTon ? this.historyElementTonType.isOutEvent : this.signTransfer === '-';
       return (
-        this.isTransfer &&
-        this.signTransfer === '-' &&
+        (this.isTransfer || this.isSora) &&
+        outgoing &&
         getHumanTransferFee(this.historyElement, this.selectedNetwork) !== null
       );
     },
@@ -228,9 +241,9 @@ export default defineComponent({
     statusIsSuccess() {
       if (this.isSora) return this.historyElementSoraType.execution.success;
 
-      const { success } = this.historyElement!;
-
-      return success ?? true;
+      const success = getHistorySuccess(this.historyElement);
+      if (success !== undefined || this.type === TransactionType.extrinsic) return success;
+      return true;
     },
     validator() {
       return this.historyElement.reward?.validator;
@@ -244,9 +257,11 @@ export default defineComponent({
       return this.historyElement.reward?.era;
     },
     statusClasses() {
+      if (this.statusIsSuccess === null) return ['item-value'];
       return ['item-value', this.statusIsSuccess ? 'status-success' : 'status-reject'];
     },
     statusText() {
+      if (this.statusIsSuccess === null) return this.$t('assets.transactionUnconfirmed');
       return this.$t(this.statusIsSuccess ? 'historyDetails.completed' : 'historyDetails.rejected');
     },
     fromAddress() {
@@ -268,14 +283,14 @@ export default defineComponent({
     moduleType() {
       if (this.isSora) return this.historyElementSoraType.module;
 
-      return this.historyElement!.module;
+      return this.historyElement.module ?? this.historyElement.extrinsic?.module;
     },
     method() {
       if (this.isSora) return this.historyElementSoraType.method;
 
       if (this.isTon) return this.historyElementTonType.method;
 
-      return this.historyElement?.method;
+      return this.historyElement.method ?? this.historyElement.extrinsic?.method;
     },
     transferFee() {
       const fees = getHumanTransferFee(this.historyElement, this.selectedNetwork);
@@ -286,6 +301,7 @@ export default defineComponent({
       return getFormattedDate(this.historyElement.timestamp);
     },
     value() {
+      if (!this.networkProps) return '—';
       const { value, signTransfer } = getHistoryValue(
         this.historyElement,
         this.assetId,
@@ -293,9 +309,10 @@ export default defineComponent({
         this.address
       );
 
-      return `${signTransfer}${this.$n(value, 'decimalPrecise')}`;
+      return value === null ? '—' : `${signTransfer}${this.$n(value, 'decimalPrecise')}`;
     },
     targetValue() {
+      if (!this.networkProps) return '—';
       const { targetValue } = getHistoryValue(this.historyElement, this.assetId, this.selectedNetwork, this.address);
 
       return this.$n(targetValue!, 'decimalPrecise');
@@ -307,12 +324,19 @@ export default defineComponent({
       return getSignTransfer(this.historyElement, this.address, this.selectedNetwork);
     },
     extrinsicHash() {
-      return this.historyElement.extrinsicHash;
+      const { extrinsicHash, extrinsic, blockHash } = this.historyElement;
+      const transaction = extrinsicHash || extrinsic?.hash;
+      if (transaction) return transaction;
+      // These history adapters store the transaction ID in blockHash. Other providers use it for a block.
+      const provider = this.networkProps?.externalApi?.history?.type;
+      return ['etherscan', 'oklink', 'blockscout', 'vicscan', 'zeta'].includes(provider) ? blockHash : undefined;
     },
     displayExtrinsicHash() {
       return cut(this.extrinsicHash);
     },
     blockHash() {
+      // Solana history stores the transaction signature in both fields.
+      if (!this.isSora && this.historyElement.blockHash === this.extrinsicHash) return undefined;
       return this.historyElement.blockHash;
     },
     displayBlockHash() {
@@ -320,7 +344,7 @@ export default defineComponent({
     },
     selectedNetwork() {
       // TODO Переделать на одинаковое название параметра
-      return this.$route.params.network ?? this.$route.params.selectedNetwork;
+      return this.$route.params.network || this.$route.params.selectedNetwork || '';
     },
   },
   methods: {
@@ -330,33 +354,7 @@ export default defineComponent({
       setClipboard(value);
     },
     openExplorer() {
-      if (this.explorerType === 'etherscan' || this.explorerType === 'oklink') {
-        if (this.explorerUrl) {
-          const url = this.explorerUrl.replace('{type}', 'tx').replace('{value}', this.historyElement?.blockHash ?? '');
-
-          window.open(url);
-        }
-
-        return;
-      }
-
-      if (this.explorerType === 'tonviewer') {
-        if (this.explorerUrl) {
-          const url = this.explorerUrl
-            .replace('{type}', 'transaction')
-            .replace('{value}', this.historyElementTonType?.eventId ?? '');
-
-          window.open(url);
-        }
-
-        return;
-      }
-
-      const url = this.explorerUrl
-        .replace('{type}', 'extrinsic')
-        .replace('{value}', this.historyElement?.extrinsicHash ?? '');
-
-      window.open(url);
+      if (this.explorer) window.open(this.explorer.url, '_blank', 'noopener,noreferrer');
     },
   },
 });

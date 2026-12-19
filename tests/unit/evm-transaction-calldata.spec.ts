@@ -115,6 +115,22 @@ describe('JSON-RPC `input` calldata', () => {
     expect(evmTransaction({ to, data: '0xD0E30DB0', input: calldata }).data).toBe(calldata);
   });
 
+  it.each([
+    { data: null, input: calldata, gas: null, gasLimit: '0x186a0' },
+    { data: calldata, input: null, gas: '0x186a0', gasLimit: null },
+  ])('preserves the call and gas when an alternate field is null', async (fields) => {
+    expect(review(fields).blocked).toBe(false);
+    expect(await approve(fields)).toBe(true);
+    expect(sentTransaction().data).toBe(calldata);
+    expect(sentTransaction().gasLimit).toBe(100000n);
+    expect(provider.estimateGas).not.toHaveBeenCalled();
+  });
+
+  it.each([{ input: null, data: '0x123' }, { gas: null, gasLimit: 'invalid' }, { input: null, data: null }])(
+    'refuses malformed aliases alongside a null field',
+    (fields) => expect(() => evmTransaction(fields)).toThrow()
+  );
+
   it('refuses a request whose `input` and `data` differ, at review and at approval', async () => {
     expect(() => evmTransaction({ to, data: '0x', input: calldata })).toThrow('Conflicting EVM calldata');
     expect(review({ data: '0x', input: calldata }).blocked).toBe(true);

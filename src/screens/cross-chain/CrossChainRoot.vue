@@ -16,6 +16,15 @@
             <FButton type="secondary" width="100%" text="hashiBridge.open" data-testid="crossChainOpenHashi" @click="openHashi()" />
           </section>
 
+          <FButton
+            v-else-if="hasHashiHistory"
+            type="secondary"
+            width="100%"
+            text="hashiBridge.history"
+            data-testid="crossChainHashiHistory"
+            @click="openHashi()"
+          />
+
           <section v-if="crossChainPaused" class="paused-state" role="status" data-testid="crossChainPaused">
             <Icon icon="info" className="state-icon" :hover="false" />
             <strong>{{ t('crossChainPage.pausedTitle') }}</strong>
@@ -159,6 +168,7 @@ import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import type { NetworkJson } from '@extension-base/types';
 import { Components } from '@/router/routes';
+import { getHashiTransfers } from '@/extension/messaging';
 import {
   buildCrossChainProviderCapabilities,
   buildOwnedCrossChainAssets,
@@ -206,6 +216,26 @@ const actions = computed(() => extensionStore.features?.actions ?? {});
 const providerCapabilities = computed(() => buildCrossChainProviderCapabilities(actions.value));
 /** HASHI runs SORA ↔ Ethereum in its own screen (claim and recovery included), outside the one-transaction routes. */
 const hashiAvailable = computed(() => extensionStore.features?.actions?.hashiBridge === true);
+const hasHashiHistory = ref(false);
+
+// Only ask about local receipts here. Only a manual refresh checks the chains while paused.
+watch(
+  [() => accountsStore.selectedWallet.address, hashiAvailable],
+  async ([address, enabled], _, onCleanup) => {
+    hasHashiHistory.value = false;
+    if (!address || enabled) return;
+    let current = true;
+    onCleanup(() => { current = false; });
+    try {
+      const { records } = await getHashiTransfers(false);
+      if (current) hasHashiHistory.value = records.length > 0;
+    } catch {
+      // An unavailable ledger must not prevent normal route selection.
+    }
+  },
+  { immediate: true, flush: 'sync' }
+);
+
 const reviewedRoutes = computed(() => {
   if (!selectedAsset.value || !network.value) return [];
 

@@ -157,52 +157,59 @@ export const buildBitcoinP2wpkhTransaction = ({
     finalOutputs.push(normalizeChangeOutput({ address: changeAddress, value: change }, network));
   }
 
-  const signingInputs = normalizedInputs.map<SigningInput>((input) => {
-    const key = deriveBitcoinKey({
-      mnemonicOrSeed,
-      network,
-      passphrase,
-      path: input.derivationPath,
-    });
-    const witnessScript = getP2wpkhOutputScript(key.publicKey);
+  // Track each key immediately. A later input can throw before map returns.
+  const signingKeys: Uint8Array[] = [];
+  try {
+    const signingInputs = normalizedInputs.map<SigningInput>((input) => {
+      const key = deriveBitcoinKey({
+        mnemonicOrSeed,
+        network,
+        passphrase,
+        path: input.derivationPath,
+      });
+      signingKeys.push(key.privateKey);
+      const witnessScript = getP2wpkhOutputScript(key.publicKey);
 
-    const wrapped = isBip49Path(input.derivationPath, network);
-    const expectedScript = wrapped
-      ? concatBytes([Uint8Array.of(0xa9, 20), ripemd160(sha256(witnessScript)), Uint8Array.of(0x87)])
-      : witnessScript;
-    if ((wrapped && !input.address && !input.scriptPubKey) ||
-        (input.address && bitcoinAddressKey(input.address) !== key.address)) {
-      throw new BitcoinTransactionError('utxo_address_mismatch');
-    }
-    if (input.scriptPubKey && input.scriptPubKey.toLowerCase() !== bytesToHex(expectedScript)) {
-      throw new BitcoinTransactionError('utxo_script_mismatch');
-    }
+      const wrapped = isBip49Path(input.derivationPath, network);
+      const expectedScript = wrapped
+        ? concatBytes([Uint8Array.of(0xa9, 20), ripemd160(sha256(witnessScript)), Uint8Array.of(0x87)])
+        : witnessScript;
+      if ((wrapped && !input.address && !input.scriptPubKey) ||
+          (input.address && bitcoinAddressKey(input.address) !== key.address)) {
+        throw new BitcoinTransactionError('utxo_address_mismatch');
+      }
+      if (input.scriptPubKey && input.scriptPubKey.toLowerCase() !== bytesToHex(expectedScript)) {
+        throw new BitcoinTransactionError('utxo_script_mismatch');
+      }
+
+      return {
+        ...input,
+        privateKey: key.privateKey,
+        publicKey: key.publicKey,
+        scriptCode: getP2wpkhScriptCode(key.publicKey),
+        scriptSig: wrapped ? varSlice(witnessScript) : new Uint8Array(),
+      };
+    });
+    const serializedOutputs = finalOutputs.map<SerializedOutput>((output) => ({
+      script: output.script,
+      value: output.value,
+    }));
+    const witnesses = signingInputs.map((input) => signP2wpkhInput(signingInputs, serializedOutputs, input));
+    const baseTx = serializeTransaction(signingInputs, serializedOutputs);
+    const witnessTx = serializeTransaction(signingInputs, serializedOutputs, witnesses);
 
     return {
-      ...input,
-      privateKey: key.privateKey,
-      publicKey: key.publicKey,
-      scriptCode: getP2wpkhScriptCode(key.publicKey),
-      scriptSig: wrapped ? varSlice(witnessScript) : new Uint8Array(),
+      change,
+      fee,
+      inputTotal,
+      outputTotal: paymentOutputTotal,
+      txHex: bytesToHex(witnessTx),
+      txid: bytesToHex(reverseBytes(doubleSha256(baseTx))),
+      vsize: Math.ceil((baseTx.length * 3 + witnessTx.length) / 4),
     };
-  });
-  const serializedOutputs = finalOutputs.map<SerializedOutput>((output) => ({
-    script: output.script,
-    value: output.value,
-  }));
-  const witnesses = signingInputs.map((input) => signP2wpkhInput(signingInputs, serializedOutputs, input));
-  const baseTx = serializeTransaction(signingInputs, serializedOutputs);
-  const witnessTx = serializeTransaction(signingInputs, serializedOutputs, witnesses);
-
-  return {
-    change,
-    fee,
-    inputTotal,
-    outputTotal: paymentOutputTotal,
-    txHex: bytesToHex(witnessTx),
-    txid: bytesToHex(reverseBytes(doubleSha256(baseTx))),
-    vsize: Math.ceil((baseTx.length * 3 + witnessTx.length) / 4),
-  };
+  } finally {
+    for (const key of signingKeys) key.fill(0);
+  }
 };
 
 const normalizeInputs = (inputs: BitcoinUtxo[]): BitcoinUtxo[] => {

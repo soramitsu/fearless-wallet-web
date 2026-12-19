@@ -1,15 +1,13 @@
 {
   "schemaVersion": 2,
   "platform": "browser-extension",
-  "status": "blocked",
-  "releaseEnabled": false,
-  "blockers": [
-    "taira-transfer-evidence-missing"
-  ],
+  "status": "ready",
+  "releaseEnabled": true,
+  "blockers": [],
   "transport": "torii-rest",
   "networks": {
     "taira": {
-      "releaseEnabled": false,
+      "releaseEnabled": true,
       "toriiBaseUrl": "https://taira.sora.org",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
       "networkPrefix": 369,
@@ -63,7 +61,22 @@
       "src/util/releaseFeatures.ts"
     ]
   },
-  "evidence": [],
+  "evidence": [
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 22392,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1NﾐoaｳｼヱﾃﾆﾑﾄaAｻwmｼｴPﾜKｱｿﾗ2Kiｵﾗgｻ2ﾁ3zcﾗｳﾓY7YWWD",
+      "recordedAt": "2026-12-19T12:37:22.974Z",
+      "source": "testuﾛ1NﾆhUﾁzｦHﾖﾒnXJ2ALWMﾎfｾRi2kﾀ9SGﾀA4ｵMvHr6ｿRLWDTX",
+      "transactionHash": "8735b291b95661ff0e290a4630aa708064306875e043a0d2164fa9820f4dbce1",
+      "commit": "a102acd834bdd3e24cfe94c1a36d14636aee67e6",
+      "operator": "Claude (Fearless Wallet QA wallets, Taira live smoke over Torii REST)"
+    }
+  ],
   "historicalEvidence": [
     {
       "amount": "0.5",

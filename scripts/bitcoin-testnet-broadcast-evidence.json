@@ -3,7 +3,7 @@
   "scope": "web-bitcoin-testnet-broadcast-readiness",
   "status": "ready",
   "releaseEnabled": true,
-  "lastReviewed": "2026-12-13",
+  "lastReviewed": "2026-12-19",
   "blockers": [],
   "smokeCommand": "yarn test:smoke:bitcoin",
   "readyVerificationCommands": [
@@ -44,15 +44,15 @@
   ],
   "evidence": [
     {
-      "txid": "79409c9d7bb8f8fc7f6f5f8b055dddb2fa072a97ff540a8aa9dafedced00dba0",
-      "sourceAddress": "tb1qgvjkh5xkxg6639t8shzyaxfkxs0pjsm0j90hpj",
-      "recipientAddress": "tb1q3dka8ka5lmzmtr9cudk3z0s43e9lycxr7rzayz",
+      "txid": "4483ac1155c90facdf16f021742d110248c8b17a1cd93de4fac7305a387c89db",
+      "sourceAddress": "tb1q77es2gt0mkz32yxser2w3t78r2y20f7s3xqptf",
+      "recipientAddress": "tb1q9x084ta6myvtcy697px3axazyhm6hpkp2dxze9",
       "amountSat": "1000",
-      "outpoint": "50e46ad75614d7e09907ab37feb907e815255570e105f407538944da79847fa5:0",
+      "outpoint": "a48ef03f4ff7cc88787d4bf8b1940b1cf62b811f41af47b89f830358b63f81d9:1",
       "indexerUrl": "https://blockstream.info/testnet/api",
-      "timestamp": "2026-12-13T02:29:34Z",
-      "commit": "b2694f5ec7556e4b1b5dbad1f96d4afdb9d13783",
-      "operator": "Codex (disposable Bitcoin Testnet3 faucet accounts, extension transfer smoke)"
+      "timestamp": "2026-12-19T12:37:03Z",
+      "commit": "a102acd834bdd3e24cfe94c1a36d14636aee67e6",
+      "operator": "Claude (Fearless Wallet QA live smoke)"
     }
   ]
 }

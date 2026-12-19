@@ -80,6 +80,32 @@ describe('asset history lifecycle and filtering', () => {
     boundary.route.params.selectedNetwork = 'solana'; await flushPromises(); expect(wrapper.get('[data-testid="solanaExplorerHistory"]').attributes('href')).toBe('https://solscan.io/account/solana-address');
     boundary.accounts.selectedWallet.solanaAddress = ''; await flushPromises(); expect(wrapper.find('[data-testid="solanaExplorerHistory"]').exists()).toBe(false);
   });
+  it('offers the configured Subscan account page without promising indexed history', async () => {
+    const explorer = { type: 'subscan', types: ['account'], url: 'https://polkadot.subscan.io/{type}/{value}' };
+    registry.polkadot.externalApi = { explorers: [explorer] };
+    boundary.networks.history.nodes = [];
+    const { wrapper } = form();
+    const link = wrapper.get('[data-testid="subscanExplorerHistory"]');
+    expect(link.attributes('href')).toBe('https://polkadot.subscan.io/account/0%3Aalice');
+    expect(link.attributes('rel')).toBe('noopener noreferrer');
+    expect(wrapper.get('[data-testid="noHistory"]').text()).toBe('crossChainPage.unavailable');
+  });
+  it('does not put an account in a URL outside the reviewed Subscan template', () => {
+    registry.polkadot.externalApi = { explorers: [
+      { type: 'subscan', types: ['account'], url: 'https://polkadot.subscan.io.other.example/{type}/{value}' },
+    ] };
+    expect(form().wrapper.find('[data-testid="subscanExplorerHistory"]').exists()).toBe(false);
+  });
+  it('distinguishes a failed indexer from a confirmed empty page', async () => {
+    registry.polkadot.externalApi = { history: { type: 'subquery', url: 'https://indexer.example' } };
+    boundary.networks.history = undefined;
+    const { wrapper } = form();
+    await vi.advanceTimersByTimeAsync(300);
+    expect(wrapper.get('[data-testid="noHistory"]').text()).toBe('crossChainPage.unavailable');
+    boundary.networks.history = { nodes: [], timestamp: Date.now() };
+    await flushPromises();
+    expect(wrapper.get('[data-testid="noHistory"]').text()).toBe('assets.noHistory');
+  });
 });
 
 describe('asset network holdings', () => {

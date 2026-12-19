@@ -61,7 +61,7 @@
             </div>
           </div>
 
-          <div class="item" data-testid="statusLabel">
+          <div v-if="isSora || typeof historyElement.success === 'boolean'" class="item" data-testid="statusLabel">
             {{ $t('historyDetails.status') }}
 
             <div :class="statusClasses" data-testid="statusValue">{{ statusText }}</div>
@@ -178,10 +178,11 @@ export default defineComponent({
       return this.selectedNetworkJson?.externalApi?.explorers?.[0]?.type;
     },
     haveExplorers() {
+      if (this.explorerType === 'subscan' && !this.extrinsicHash) return false;
       return this.explorerUrl !== '';
     },
     explorerUrl() {
-      return this.networkProps?.externalApi?.explorers?.[0].url ?? '';
+      return this.networkProps?.externalApi?.explorers?.[0]?.url ?? '';
     },
     buttonText() {
       const explorerType =

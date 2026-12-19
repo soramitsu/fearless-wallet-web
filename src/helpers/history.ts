@@ -28,6 +28,7 @@ function getType(historyElement: HistoryElement, networkName?: NetworkName): Tra
   const { transfer } = historyElement;
 
   if (transfer) return TransactionType.transfer;
+  if (historyElement.extrinsic && !historyElement.reward) return TransactionType.extrinsic;
 
   return TransactionType.reward;
 }
@@ -78,7 +79,7 @@ function getTypeFormatted(historyElement: HistoryElement, address: string, netwo
     return signTransfer === '+' ? TransferType.Incoming : TransferType.Outgoing;
   }
 
-  // reward
+  if (historyElement.reward?.isReward === false) return 'Slash';
   return firstCharToUp(type);
 }
 
@@ -203,7 +204,7 @@ function getHistoryValue(
   if (type === TransactionType.reward && reward) {
     const value = getHumanValue(reward.amount, assetId, networkName);
 
-    return { signTransfer: '+', value };
+    return { signTransfer: reward.isReward === false ? '-' : '+', value };
   }
 
   return { signTransfer: '', value: 0 };

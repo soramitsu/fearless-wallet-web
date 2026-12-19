@@ -74,11 +74,17 @@ export const actions: Actions = {
 
   setHistory({ history, networkName, walletAddress, assetId, serviceType }) {
     const saveHistory = (assetId: AssetId, history: History) => {
-      const { nodes, pageInfo } = getFormattedHistory(history, serviceType);
+      const { nodes, pageInfo, partial } = getFormattedHistory(history, serviceType);
       const { startCursor: startCursorProp, endCursor: endCursorProp } = pageInfo;
       const oldHistory = this.history[assetId]?.[walletAddress]?.[networkName];
       const oldPageInfo = oldHistory?.pageInfo;
       const oldStartCursor = oldPageInfo?.startCursor;
+      // If only the recent query succeeded, keep older cached rows for this exact wallet and chain.
+      let visibleNodes = nodes;
+      if (serviceType === 'subquery' && partial && oldHistory?.nodes) {
+        const seen = new Set(nodes.map((row) => row.id));
+        visibleNodes = nodes.concat(oldHistory.nodes.filter((row) => !seen.has(row.id))).slice(0, 100);
+      }
 
       const historyForAssetId = {
         ...(this.history[assetId] ?? {}),
@@ -86,7 +92,7 @@ export const actions: Actions = {
           ...(this.history[assetId]?.[walletAddress] ?? {}),
           [networkName]: {
             timestamp: Date.now(),
-            nodes,
+            nodes: visibleNodes,
             pageInfo: {
               startCursor: oldStartCursor ?? startCursorProp,
               endCursor: endCursorProp,
@@ -250,6 +256,8 @@ export const actions: Actions = {
             .filter((item): item is string => typeof item === 'string' && item.length > 0)
         : undefined;
 
+    // Bind the cache key now, before a slow indexer or fallback overlaps a wallet switch.
+    const walletAddress = BaseApi.formatAddress(wallet);
     const history = await fetchHistory(
       url,
       formattedAddress,
@@ -264,7 +272,7 @@ export const actions: Actions = {
     if (history) {
       this.setHistory({
         networkName: networkName.toLowerCase(),
-        walletAddress: BaseApi.formatAddress(wallet),
+        walletAddress,
         history: history as History,
         assetId,
         serviceType: type,

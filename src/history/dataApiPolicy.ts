@@ -2,7 +2,9 @@ import type { AxiosRequestConfig } from 'axios';
 
 export function dataApiUrl(value: string): URL {
   const url = new URL(value);
-  if (url.protocol !== 'https:' || url.username || url.password || url.hash) {
+  // Offline startup can restore old registry rows. Never send an address to a retired Tachi indexer.
+  if (url.protocol !== 'https:' || url.username || url.password || url.hash ||
+      /(?:^|\.)tachi\.soramitsu\.co\.jp\.*$/i.test(url.hostname)) {
     throw new Error('unsafe_data_api_url');
   }
   return url;

@@ -69,19 +69,55 @@ const IROHA_MOVEMENT_FIELDS = [
 const TRANSIENT_HISTORY_RETRY_DELAYS_MS = [1_000, 3_000];
 const TRANSIENT_HISTORY_ERROR_MESSAGES = new Set(['iroha_request_timeout', 'iroha_network_error']);
 
-async function fetchSubqueryHistory(
+const RECENT_SUBQUERY = /^https:\/\/subquery-history-(?:kusama-ah|astar|hydra|bifrost-polkadot)-prod\.novasama-tech\.org\/?$/;
+
+export async function fetchSubqueryHistory(
   url: string,
   address: string,
   pageSize = 100,
   cursor: string | null = null
-): Promise<SubqueryHistory> {
-  const res = await axios
-    .post(url, { query: computedSubqueryRequest(cursor, pageSize, address) }, dataApiRequestConfig(url))
-    .catch((e) => console.info(e));
+): Promise<SubqueryHistory | undefined> {
+  const read = async (afterTime?: number) => {
+    const query = computedSubqueryRequest(cursor, pageSize, address, afterTime);
+    const { data } = await axios.post(url, { query }, dataApiRequestConfig(url));
+    return decodeSubqueryPage(data, address);
+  };
+  // These four indexes answer busy accounts much faster with a bounded time range. A short page
+  // cannot establish that the account has no older activity, so always try the original query too.
+  if (cursor !== null || !RECENT_SUBQUERY.test(url)) return read();
+  const recent = await read(Math.floor(Date.now() / 1000) - 86400).catch(() => undefined);
+  if (recent?.nodes.length === pageSize) return recent;
+  const full = await read().catch(() => undefined);
+  if (full && full.nodes.length >= (recent?.nodes.length ?? 0)) return full;
+  return recent?.nodes.length ? { ...recent, partial: true } : undefined;
+}
 
-  if (res && res.data) return res.data?.historyElements;
+function decodeSubqueryPage(data: Record<string, unknown>, address: string): SubqueryHistory | undefined {
+  // Standard GraphQL wraps the connection in data. Older gateways returned the connection directly.
+  const page = isRecord(data?.data) ? data.data.historyElements : data?.historyElements;
+  if ((Array.isArray(data?.errors) && data.errors.length) || !isRecord(page) ||
+      !Array.isArray(page.nodes) || !isRecord(page.pageInfo)) return undefined;
 
-  return { nodes: [], timestamp: Date.now(), pageInfo: { startCursor: '0', endCursor: '0' } };
+  const nodes: HistoryElement[] = [];
+  for (const row of page.nodes) {
+    if (row?.address !== address || typeof row.id !== 'string' || !/^\d+$/.test(row.timestamp)) return undefined;
+    const { transfer, reward, extrinsic } = row;
+    if (!transfer && !reward && !extrinsic) return undefined;
+    if (transfer && (typeof transfer.from !== 'string' || typeof transfer.to !== 'string' ||
+        typeof transfer.amount !== 'string' || !/^\d+$/.test(transfer.amount))) return undefined;
+    if (reward && (typeof reward.amount !== 'string' || !/^\d+$/.test(reward.amount))) return undefined;
+    if (extrinsic && (typeof extrinsic.hash !== 'string' || typeof extrinsic.call !== 'string' ||
+        typeof extrinsic.module !== 'string')) return undefined;
+    nodes.push({
+      ...row,
+      timestamp: String(row.timestamp),
+      success: transfer?.success ?? extrinsic?.success ?? row.success,
+      extrinsicHash: transfer?.extrinsicHash ?? extrinsic?.hash,
+      module: extrinsic?.module,
+      method: extrinsic?.call,
+    });
+  }
+  return { nodes, pageInfo: page.pageInfo as SubqueryHistory['pageInfo'], timestamp: Date.now() };
 }
 
 async function fetchGiantsquidHistory(url: string, address: string): Promise<GiantsquidHistoryItem[]> {
@@ -786,6 +822,8 @@ export async function fetchHistory(
 
     return [];
   } catch (error) {
+    // Preserve the last good page on a transport failure or a retired endpoint from an offline catalog.
+    if (type === 'subquery' || type === 'giantsquid') return undefined;
     console.info(
       `%c failed to load history for [[${networkName}]]-[[${address}]] `,
       'background:orange;color:#fff',

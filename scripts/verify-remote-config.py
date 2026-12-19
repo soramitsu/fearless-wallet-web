@@ -25,6 +25,8 @@ from urllib.parse import unquote, urlsplit
 REPOSITORY = "fearless-wallet-web"
 BASE = "https://raw.githubusercontent.com/soramitsu/" + REPOSITORY + "/master/remote-config/"
 RETIRED = ("/soramitsu/shared-features-utils/", "/soramitsu/fearless-utils/")
+RETIRED_ZONE = "tachi.soramitsu.co.jp"
+RETIRED_TON_BRIDGE = "fearless-ton-bridge.odachi.soramitsu.co.jp"
 
 # (origin chainId, destination chainId) of each route bundled in src/cross-chain/reviewedRoutes.ts. A remote xcm
 # block can switch such a route off but never add one, so any other pair is inert data a reviewer would have to rule
@@ -251,6 +253,10 @@ def validate(root):
         elif isinstance(value, str):
             if any(fragment in value for fragment in RETIRED):
                 failures.append(str(source) + ": retired config URL")
+            if "://" in value:
+                host = unquote(urlsplit(value).hostname or "").lower().rstrip(".")
+                if host in (RETIRED_ZONE, RETIRED_TON_BRIDGE) or host.endswith("." + RETIRED_ZONE):
+                    failures.append(str(source) + ": retired wallet endpoint " + host)
             if value.startswith(BASE):
                 counts["ownedReferences"] += 1
                 relative = unquote(urlsplit(value[len(BASE):]).path)

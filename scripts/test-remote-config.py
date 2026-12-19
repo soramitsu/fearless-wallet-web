@@ -48,6 +48,15 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "retired config URL"):
             check.validate(self.root)
 
+    def test_retired_wallet_endpoints_fail_in_nested_config(self):
+        for host in ("tachi.soramitsu.co.jp", "squid.TACHI.soramitsu.co.jp.", "fearless-ton-bridge.odachi.soramitsu.co.jp"):
+            with self.subTest(host=host):
+                self.document({"externalApi": {"history": {"url": "https://" + host + "/graphql"}}})
+                with self.assertRaisesRegex(ValueError, "retired wallet endpoint"):
+                    check.validate(self.root)
+        self.document({"tonBridgeUrl": "https://connect.ton.org/bridge", "url": "https://backend.soratopia.odachi.soramitsu.co.jp"})
+        check.validate(self.root)
+
     def test_escape_from_owned_directory_fails(self):
         (self.root / "outside.svg").write_text("<svg/>")
         self.document({"url": check.BASE + "../outside.svg"})

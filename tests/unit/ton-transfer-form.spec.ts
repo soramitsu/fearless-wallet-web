@@ -1,5 +1,7 @@
 import { Address } from '@ton/core';
-import { describe, expect, it, vi } from 'vitest';
+import { createPinia, setActivePinia } from 'pinia';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+import type { NetworkJson } from '@extension-base/types';
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
 import { WalletEcosystem } from '@/interfaces';
 import { getOwnWalletRecipient, getTransferWalletRecipient } from '@/helpers/transfers';
@@ -18,15 +20,25 @@ const wallet = {
 
 function form(syncedNetwork: string, syncedRecipient: string) {
   const context = {
-    isTransfer: true, isTonNetwork: true, syncedNetwork, syncedRecipient, transactionAddress: wallet.address,
-    accountsStore: { selectedWallet: wallet },
+    isTransfer: true, isTonNetwork: true, isTonTransfer: true, syncedNetwork, syncedRecipient, transactionAddress: wallet.address,
+    accountsStore: { selectedWallet: wallet, accounts: [wallet] },
   };
   const isSameAddress = computed.isSameAddress.call(context);
   const isValidRecipientAddress = computed.isValidRecipientAddress.call({ ...context, isSameAddress });
   return { ...context, isSameAddress, isValidRecipientAddress };
 }
 
+// Own-wallet recipients come from the network registry.
+const tonNetwork = (name: string, chainId: string) =>
+  ({ name, chainId, ecosystem: 'ton', disabled: false, active: true, assets: [], favorite: [], nodes: [] }) as unknown as NetworkJson;
+
 describe('TON recipient review', () => {
+  beforeEach(async () => {
+    setActivePinia(createPinia());
+    const { useNetworksStore } = await import('@/stores/networks');
+    useNetworksStore().allNetworks = [tonNetwork('TON Mainnet', '-239'), tonNetwork('TON Testnet', '-3')];
+  });
+
   const testnetAddress = recipient.toString({ testOnly: true, bounceable: false });
   it('keeps the primary account and the reviewed TON sender together', () => {
     const context = form('TON Testnet', testnetAddress);

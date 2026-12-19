@@ -727,7 +727,8 @@ export default defineComponent({
         try {
           const primary = this.accountsStore.selectedWallet.address;
           const account = this.accountsStore.accounts?.find(({ address }) => address === primary);
-          return TonAddress.parse(account?.tonAddress || primary).equals(TonAddress.parse(this.syncedRecipient));
+          const own = account?.tonAddress || this.accountsStore.selectedWallet.tonAddress || primary;
+          return TonAddress.parse(own).equals(TonAddress.parse(this.syncedRecipient));
         } catch {
           return false;
         }
@@ -1060,7 +1061,7 @@ export default defineComponent({
             },
           } : {}),
           // A universal wallet sends from its TON account. The background checks the address shown here.
-          ...(this.isTonTransfer && !this.accountsStore.selectedWallet.isTon ? {
+          ...(this.isTonNetwork && !this.accountsStore.selectedWallet.isTon ? {
             tonSender: this.accountsStore.selectedWallet.tonAddress,
           } : {}),
           // The send pays the fee rate and priority fee the user reviewed.

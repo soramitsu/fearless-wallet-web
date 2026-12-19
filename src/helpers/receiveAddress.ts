@@ -82,7 +82,8 @@ export function receiveAddressForNetwork(
           const friendly = Address.parseFriendly(ton);
           if (friendly.isTestOnly && !testnet) return '';
           if (friendly.isTestOnly === testnet) return ton;
-          return friendly.address.toString({ bounceable: friendly.isBounceable, testOnly: testnet });
+          // Only a mainnet address is converted here. Wallet addresses on testnet are shown non-bounceable.
+          return friendly.address.toString({ bounceable: false, testOnly: true });
         }
         // The raw parser accepts trailing junk and friendly encoding stores only one byte for the workchain.
         const friendly = Address.parse(ton).toString({ bounceable: false, testOnly: testnet });

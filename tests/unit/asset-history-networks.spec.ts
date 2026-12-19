@@ -90,6 +90,14 @@ describe('asset history lifecycle and filtering', () => {
     expect(link.attributes('rel')).toBe('noopener noreferrer');
     expect(wrapper.get('[data-testid="noHistory"]').text()).toBe('crossChainPage.unavailable');
   });
+  it.each(['acala', 'karura', 'spiritnet', 'calamari', 'picasso', 'robonomics', 'composable'])(
+    'does not offer the unavailable %s Subscan account route', (slug) => {
+      registry.polkadot.externalApi = { explorers: [
+        { type: 'subscan', types: ['account'], url: 'https://' + slug + '.subscan.io/{type}/{value}' },
+      ] };
+      expect(form().wrapper.find('[data-testid="subscanExplorerHistory"]').exists()).toBe(false);
+    }
+  );
   it('does not put an account in a URL outside the reviewed Subscan template', () => {
     registry.polkadot.externalApi = { explorers: [
       { type: 'subscan', types: ['account'], url: 'https://polkadot.subscan.io.other.example/{type}/{value}' },

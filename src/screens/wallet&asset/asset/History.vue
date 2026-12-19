@@ -129,6 +129,9 @@ export default defineComponent({ name: 'History', components: { HistoryItem } ,
       );
       // A remote template may select an existing Subscan account page only.
       if (!explorer || !/^https:\/\/[a-z0-9-]+\.subscan\.io\/\{type\}\/\{value\}$/.test(explorer.url) || !this.address) return '';
+      // These legacy account routes return 404 even though the catalog still lists them.
+      const host = new URL(explorer.url).hostname;
+      if (/^(acala|karura|spiritnet|calamari|picasso|robonomics|composable)\.subscan\.io$/.test(host)) return '';
       return explorer.url.replace('{type}', 'account').replace('{value}', encodeURIComponent(this.address));
     },
     historyContainerClasses() {

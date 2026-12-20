@@ -32,4 +32,19 @@ describe('Substrate payment amount units', () => {
   it.each(['-1', '-0.000001', '-0', 'Infinity', '-Infinity'])('refuses %s, which is not an amount that can be paid', (amount) => {
     expect(() => getPrecisionValue(amount, 6)).toThrow();
   });
+
+  // BigNumber reads these as 16, 7, 1 and 1; none is decimal text a person typed and reviewed.
+  it.each(['0x10', '0o7', '0b1', '+1', ' 1', '1 ', 'NaN', '1e', '1e2.5', '.'])('refuses %j, which is not a decimal amount', (amount) => {
+    expect(() => getPrecisionValue(amount, 6)).toThrow('amount_not_payable');
+  });
+
+  it.each([
+    ['1e2', 0, '100'],
+    ['1E+2', 0, '100'],
+    ['.5', 1, '5'],
+    ['5.', 0, '5'],
+    ['00.10', 2, '10'],
+  ])('reads decimal notation %s at precision %i', (amount, precision, units) => {
+    expect(getPrecisionValue(amount, precision)).toBe(units);
+  });
 });

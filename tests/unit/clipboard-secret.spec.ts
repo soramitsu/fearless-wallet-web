@@ -135,3 +135,53 @@ describe('secret clipboard', () => {
     await vi.waitFor(() => expect(clipboard).toBe(''));
   });
 });
+
+describe('secret clipboard on the web wallet', () => {
+  // The web wallet has no extension session storage; its page reloads, on every lock for one.
+  const reload = async () => {
+    vi.resetModules();
+    return import('@/util/clipboardSecret');
+  };
+  const tabEntries = () => Array.from({ length: window.sessionStorage.length }, (_, index) => {
+    const key = window.sessionStorage.key(index) ?? '';
+
+    return `${key}=${window.sessionStorage.getItem(key) ?? ''}`;
+  });
+
+  beforeEach(() => {
+    delete (globalThis as { chrome?: unknown }).chrome;
+    window.sessionStorage.clear();
+  });
+  afterEach(() => {
+    window.sessionStorage.clear();
+  });
+
+  it('clears a phrase copied before a reload when the wallet opens again, keeping only its SHA-256 in the tab', async () => {
+    await copySecretToClipboard(PHRASE);
+    expect(window.sessionStorage.getItem(SECRET_CLIPBOARD_MARKER)).toMatch(/^[0-9a-f]{64}$/u);
+    expect(tabEntries().join('\n')).not.toContain('bottom');
+    const reloaded = await reload();
+
+    await reloaded.clearCopiedSecret();
+    expect(clipboard).toBe('');
+    expect(window.sessionStorage.getItem(SECRET_CLIPBOARD_MARKER)).toBeNull();
+  });
+
+  it('leaves what the user copied before the reload', async () => {
+    await copySecretToClipboard(KEY);
+    clipboard = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
+    const reloaded = await reload();
+
+    await reloaded.clearCopiedSecret();
+    expect(clipboard).toBe('5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty');
+    expect(window.sessionStorage.getItem(SECRET_CLIPBOARD_MARKER)).toBeNull();
+  });
+
+  it('still clears the copy after a minute when the tab refuses storage', async () => {
+    vi.spyOn(window.sessionStorage, 'setItem').mockImplementation(() => { throw new Error('SecurityError'); });
+    await copySecretToClipboard(PHRASE);
+    expect(clipboard).toBe(PHRASE);
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    await vi.waitFor(() => expect(clipboard).toBe(''));
+  });
+});

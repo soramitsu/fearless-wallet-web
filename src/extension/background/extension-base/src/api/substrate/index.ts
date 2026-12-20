@@ -32,6 +32,8 @@ export function getAssetOptions(assetId: string, assetsMap: Asset[]) {
 export function getPrecisionValue(_amount: string | undefined, precision: number): string {
   const amount = _amount === '' || _amount === undefined ? '0' : _amount;
   const amountFP = new FPNumber(amount, precision);
+  // A payment amount is a finite number of at least 0. A negative one would encode as an unrelated compact integer.
+  if (!amountFP.value.isFinite() || amountFP.value.isNegative()) throw new Error('amount_not_payable');
   const units = amountFP.toCodecString();
 
   // FPNumber rounds down to the asset's precision. A payment must carry the amount that was typed and reviewed, so

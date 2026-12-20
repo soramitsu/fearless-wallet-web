@@ -168,6 +168,20 @@ describe('wallet-owned staking adapter', () => {
     expect(client.submit).not.toHaveBeenCalled();
   });
 
+  it('refuses amounts with more than 18 decimals instead of submitting less than was typed', async () => {
+    const { adapter, client } = setup();
+    const value = '1.0000000000000000019';
+    await expect(adapter.bondExtra({ value })).rejects.toThrow('more decimals than XOR');
+    await expect(adapter.unbond({ value })).rejects.toThrow('more decimals than XOR');
+    await expect(adapter.rebond({ value })).rejects.toThrow('more decimals than XOR');
+    await expect(adapter.getBondAndNominateNetworkFee({ value, controller: 'controller', payee: 'Stash', validators: ['val'] }))
+      .rejects.toThrow('more decimals than XOR');
+    expect(client.submit).not.toHaveBeenCalled();
+    expect(client.fee).not.toHaveBeenCalled();
+    await adapter.unbond({ value: '1.000000000000000001' });
+    expect(client.submit).toHaveBeenCalledOnce();
+  });
+
   it('separates matured and pending unlocking without rounding token amounts', async () => {
     const { adapter, staking } = setup();
     staking.ledger = storage({

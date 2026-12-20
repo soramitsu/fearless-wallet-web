@@ -18,6 +18,8 @@ const human = (value: Runtime): string => FPNumber.fromCodecValue(raw(value)).to
 const positive = (value: string): string => {
   const number = new FPNumber(value);
   if (!number.isFinity() || !number.gt(0)) throw new Error('Stake amount must be positive');
+  // FPNumber floors to XOR's 18 decimals. Dropping further digits would bond, unbond or rebond less than was typed.
+  if (!number.value.isEqualTo(value)) throw new Error('Stake amount has more decimals than XOR');
   const encoded = number.toCodecString();
   if (BigInt(encoded) === 0n) throw new Error('Stake amount is below the asset precision');
   return encoded;

@@ -33,7 +33,7 @@ export function rememberWebClient(id: unknown, client: unknown): void {
 }
 
 /** Posts a reply or subscription update to the window whose session sent its id. Anything else is dropped. */
-export function postWebReply(message: { id?: unknown }): void {
+export function postWebReply(message: { id?: unknown; [field: string]: unknown }): void {
   const session = sessionOf(message.id);
 
   (session ? windows.get(session) : undefined)?.postMessage(message);

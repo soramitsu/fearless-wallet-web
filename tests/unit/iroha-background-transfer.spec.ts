@@ -65,6 +65,8 @@ const TAIRA_FEES = {
 
 type ToriiScript = {
   balances?: ReadonlyArray<{ asset: string; quantity: string }>;
+  /** Account asset pages in order; every page but the last returns a cursor to the next one. */
+  balancePages?: ReadonlyArray<ReadonlyArray<{ asset: string; quantity: string; scope?: string }>>;
   capabilities?: Record<string, unknown>;
   definitions?: Record<string, number>;
   fees?: Record<string, unknown>;
@@ -179,11 +181,18 @@ function scriptedTorii(script: ToriiScript = {}) {
         : jsonResponse({ id, spec: { scale } });
     }
     if (path === `/v1/accounts/${TAIRA_ACCOUNT_ID}/assets`) {
-      const balances = script.balances ?? [{ asset: TAIRA_XOR_ASSET_ID, quantity: '100' }];
+      const pages = script.balancePages ?? [script.balances ?? [{ asset: TAIRA_XOR_ASSET_ID, quantity: '100' }]];
+      const cursor = url.searchParams.get('cursor');
+      const index = cursor === null ? 0 : Number(cursor.slice('page'.length));
 
       return jsonResponse({
-        items: balances.map(({ asset, quantity }) => ({ account_id: TAIRA_ACCOUNT_ID, asset, quantity, scope: 'global' })),
-        next_cursor: null,
+        items: pages[index].map(({ asset, quantity, scope = 'global' }) => ({
+          account_id: TAIRA_ACCOUNT_ID,
+          asset,
+          quantity,
+          scope,
+        })),
+        next_cursor: index + 1 < pages.length ? `page${index + 1}` : null,
       });
     }
     if (path === '/v1/pipeline/transactions' && init.method === 'POST') {
@@ -524,6 +533,64 @@ describe('background Iroha transfer', () => {
     ).rejects.toThrow(message);
     expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
     expect(submitted).toHaveLength(0);
+  });
+
+  const countingCodec = () => {
+    const signed: IrohaTransferCodecInput[] = [];
+    const codec: IrohaTransferCodec = {
+      async buildAndSignTransfer(input) {
+        signed.push(input);
+
+        return browserIrohaTransferCodec.buildAndSignTransfer(input);
+      },
+    };
+
+    return { codec, signed };
+  };
+  const xor = (quantity: string, scope?: string) => ({ asset: TAIRA_XOR_ASSET_ID, quantity, scope });
+
+  it.each([
+    ['a repeated asset row', { balances: [xor('60'), xor('60')] }, 'iroha_duplicate_account_asset_scope'],
+    ['an asset row repeated on the next page', { balancePages: [[xor('60')], [xor('60')]] }, 'iroha_duplicate_account_asset_scope'],
+    [
+      'a cursor past the tenth page',
+      { balancePages: [[xor('1000')], ...Array.from({ length: 10 }, () => [])] },
+      'iroha_incomplete_account_asset_snapshot',
+    ],
+  ] as const)('refuses to sign from a balance walk with %s', async (_label, script, message) => {
+    const { client, submitted } = scriptedTorii(script);
+    const { codec, signed } = countingCodec();
+    const params = transferParams(createState(), { amount: '100' });
+    const outcome = await makeIrohaTransfer(params, codec, getIrohaTransferFrameBytes, client).then(
+      () => 'sent',
+      (error: Error) => error.message
+    );
+
+    expect(signed).toHaveLength(0);
+    expect(submitted).toHaveLength(0);
+    expect(outcome).toBe(message);
+  });
+
+  it.each([
+    ['sends from a walk that ends on the tenth page', '50', 'sent'],
+    ['pays only from the global row, not a row of another scope', '100', 'iroha_insufficient_balance'],
+  ])('%s', async (_label, amount, expected) => {
+    const { client, submitted } = scriptedTorii({
+      balancePages: [
+        ...Array.from({ length: 9 }, () => []),
+        [xor('60'), xor('60', 'dataspace:1'), { asset: KINA_ASSET_ID, quantity: '60' }],
+      ],
+    });
+    const { codec, signed } = countingCodec();
+    const params = transferParams(createState(), { amount });
+    const outcome = await makeIrohaTransfer(params, codec, getIrohaTransferFrameBytes, client).then(
+      () => 'sent',
+      (error: Error) => error.message
+    );
+
+    expect(outcome).toBe(expected);
+    expect(signed).toHaveLength(expected === 'sent' ? 1 : 0);
+    expect(submitted).toHaveLength(expected === 'sent' ? 1 : 0);
   });
 
   it('signs with the bundled browser codec and submits the exact bytes to Torii', async () => {

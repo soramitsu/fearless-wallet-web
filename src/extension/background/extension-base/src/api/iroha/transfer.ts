@@ -353,14 +353,26 @@ async function assertIrohaTransferFunded(
   quote: IrohaTransferQuote
 ): Promise<void> {
   const balances = new Map<string, string>();
+  const seenScopes = new Set<string>();
   let cursor: string | undefined;
 
-  for (let page = 0; page < MAX_BALANCE_PAGES; page += 1) {
+  // The same walk as IrohaBalanceService.fetchAllAccountAssets: a walk that has not ended by the last page, or that
+  // lists an asset's scope twice, is not a balance, so the send stops instead of trusting part of it or a sum of
+  // repeated rows.
+  for (let page = 0; ; page += 1) {
+    if (page >= MAX_BALANCE_PAGES) throw new Error('iroha_incomplete_account_asset_snapshot');
+
     const { body } = await client.getAccountAssets<Record<string, unknown>>(prepared.source.irohaAddress, { cursor });
 
     for (const item of body.items) {
-      if (item.account_id !== prepared.source.irohaAddress || item.scope !== 'global') continue;
+      if (item.account_id !== prepared.source.irohaAddress) continue;
       if (typeof item.asset !== 'string' || typeof item.quantity !== 'string') continue;
+
+      const scopeKey = `${item.asset}\u0000${String(item.scope)}`;
+
+      if (seenScopes.has(scopeKey)) throw new Error('iroha_duplicate_account_asset_scope');
+      seenScopes.add(scopeKey);
+      if (item.scope !== 'global') continue;
 
       balances.set(item.asset, addIrohaQuantities(balances.get(item.asset) ?? '0', item.quantity));
     }

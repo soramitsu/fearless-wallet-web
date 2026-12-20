@@ -6,7 +6,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { TokenGroup } from '@extension-base/background/types/types';
 
 vi.mock('@extension-base/api/substrate/shared/signAndSendExtrinsic', () => ({ signAndSendExtrinsic: vi.fn() }));
-vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(), set: vi.fn() } }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } }));
 
 const network = 'Relay';
 const balance = { name: network, id: 'token', symbol: 'TEST', type: 'normal', precision: 6 };

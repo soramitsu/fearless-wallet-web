@@ -1,9 +1,12 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { currentEvmAsset } from '@extension-base/api/evm/assetReview';
 import Extension from '@extension-base/background/handlers/Extension';
+import { TransferErrorCode, type BasicTxResponse, type RequestTypes } from '@extension-base/background/types/types';
 import registry from '../../remote-config/production/chains/v13/chains.json';
 import type State from '@extension-base/background/handlers/State';
-import type { BasicTxResponse, RequestTypes } from '@extension-base/background/types/types';
+import { CrossChainPreviousSendUnresolvedError } from '@/cross-chain/sendLedger';
+import { getTransactionFailurePresentation, getUnknownTransactionHash } from '@/helpers/transactionFailure';
+import { getTransferErrorLocaleKey } from '@/helpers/transferErrors';
 
 const evm = vi.hoisted(() => ({
   makeEVMTransfer: vi.fn(async (params: Record<string, unknown>, _state: unknown) => {
@@ -12,6 +15,7 @@ const evm = vi.hoisted(() => ({
   quoteEVMTransfer: vi.fn(async (_params: Record<string, unknown>, _state: unknown) => ({ fee: 210000000000000n, tx: {} })),
 }));
 const substrate = vi.hoisted(() => ({ estimateFee: vi.fn(), makeTransfer: vi.fn() }));
+const sendsInDoubt = vi.hoisted(() => ({ assertSubstrateSendAvailable: vi.fn(async () => undefined) }));
 vi.mock('@/consts/global', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/consts/global')>(), IS_EXTENSION: true, IS_EXTENSION_SMOKE: false,
 }));
@@ -22,6 +26,7 @@ vi.mock('@extension-base/api/iroha/transfer', () => ({ isIrohaTransferNetwork: (
 vi.mock('@extension-base/api/iroha/productionTransferCodec', () => ({}));
 vi.mock('@extension-base/api/solana/transfer', () => ({ isSolanaTransferNetwork: () => false, SolanaTransactionStatusUnknownError: class extends Error {} }));
 vi.mock('@extension-base/api/substrate/transfer', () => substrate);
+vi.mock('@extension-base/api/substrate/shared/sendsInDoubt', () => sendsInDoubt);
 vi.mock('@extension-base/api/substrate/sora', () => ({}));
 vi.mock('@extension-base/api/substrate/crossChain', () => ({}));
 vi.mock('@extension-base/api/substrate/typeRegistry', () => ({}));
@@ -305,6 +310,40 @@ describe('background transfer results and fee approval', () => {
     );
     await expect(extension.makeTransfer('id', transfer)).resolves.toEqual({ status: true });
     expect(substrate.makeTransfer).toHaveBeenCalledWith(expect.objectContaining({ approvedMaxFee: '0.01' }));
+  });
+
+  it('quotes no Substrate send while an earlier one from the account on that network may still be included', async () => {
+    sendsInDoubt.assertSubstrateSendAvailable.mockRejectedValueOnce(new Error('substrate_previous_send_unresolved'));
+    substrate.estimateFee.mockClear();
+    const extension = extensionWith(vi.fn(), vi.fn());
+
+    await expect(extension.checkTransfer(request({ from: 'sender', networkKey: 'Relay' }))).resolves.toMatchObject({
+      errors: [{ message: 'substrate_previous_send_unresolved' }],
+    });
+    expect(sendsInDoubt.assertSubstrateSendAvailable).toHaveBeenLastCalledWith('sender', undefined, undefined);
+    expect(substrate.estimateFee).not.toHaveBeenCalled();
+    expect(getTransferErrorLocaleKey('substrate_previous_send_unresolved')).toBe('assets.transactionStatusUnknown');
+  });
+
+  it('answers a refused Substrate resend with the earlier send\'s hash, as an unknown outcome', async () => {
+    vi.useFakeTimers();
+    const hash = 'cd'.repeat(32);
+    substrate.makeTransfer.mockRejectedValueOnce(new CrossChainPreviousSendUnresolvedError(hash, 'substrate_previous_send_unresolved'));
+    const callback = vi.fn();
+    const extension = extensionWith(vi.fn(), callback);
+
+    const response = await extension.makeTransfer('id', request({ from: 'sender', networkKey: 'Relay', approvedMaxFee: '0.01' }));
+
+    expect(response).toEqual({
+      status: false,
+      outcome: 'unknown',
+      transactionHash: hash,
+      errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'substrate_previous_send_unresolved' }],
+    });
+    expect(callback).toHaveBeenCalledExactlyOnceWith(response);
+    // The result screen shows the earlier hash and says the funds may already have moved.
+    expect(getUnknownTransactionHash(response)).toBe(hash);
+    expect(getTransactionFailurePresentation(response)).toEqual({ key: 'assets.transactionStatusUnknownDetails' });
   });
 
   it('returns the actual callback outcome and releases the one-shot subscription after settlement', async () => {

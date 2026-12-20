@@ -1,5 +1,6 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
+import { assertNoUnresolvedSubstrateSend } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { getAssetOptions, getPrecisionValue } from '@extension-base/api/substrate';
 import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import type { BasicTxResponse, TokenGroup } from '@extension-base/background/types/types';
@@ -124,6 +125,12 @@ export async function makeTransfer({
     throw new Error('transfer_fee_approval_required');
   }
 
+  const chainId = state.networkService.getNetworkJson(networkKey)?.chainId;
+  // No key opens while an earlier send from this account on this network may still be included. signAndSendExtrinsic
+  // checks again before it signs, one send at a time.
+  await assertNoUnresolvedSubstrateSend(from, chainId, state.getSubstrateApiMap[networkKey.toLowerCase()]?.api);
+  finalGuard();
+
   const address = state.keyringService.getSubstrateAddress(from);
   const tokenBalance = state.balanceService.getTokenBalance(address, assetId, undefined, networkKey);
   const { apiProps, extrinsic, fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey, assetId }, address, state);
@@ -137,7 +144,7 @@ export async function makeTransfer({
       isMobile,
       apiProps,
       // Signing refuses a node whose genesis is not this network's.
-      chainId: state.networkService.getNetworkJson(networkKey)?.chainId,
+      chainId,
       callback,
       extrinsic,
       address: from,

@@ -49,6 +49,11 @@ describe('transfer error locale mapping', () => {
     expect(getTransferErrorLocaleKey('evm_previous_send_confirmed')).toBe('assets.evmPreviousSendConfirmed');
   });
 
+  it('offers no direct Substrate send while an earlier one from the account on that network is unresolved or running', () => {
+    expect(getTransferErrorLocaleKey('substrate_previous_send_unresolved')).toBe('assets.transactionStatusUnknown');
+    expect(getTransferErrorLocaleKey('substrate_send_in_progress')).toBe('assets.transactionPending');
+  });
+
   it('explains a route refused because its runtime is not a reviewed one', () => {
     expect(getTransferErrorLocaleKey('cross_chain_runtime_not_reviewed')).toBe('assets.crossChainRouteUnavailable');
     expect(getTransferErrorLocaleKey('cross_chain_runtime_call_index_mismatch')).toBe('assets.crossChainRouteUnavailable');

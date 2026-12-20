@@ -42,6 +42,12 @@ const KNOWN_MESSAGE_KEYS = new Map<string, string>([
   ['iroha_node_protocol_unsupported', 'assets.irohaTransfersDisabled'],
   ['unsupported_solana_asset', 'assets.unsupportedSolanaTokenTransfer'],
   ['cross_chain_send_in_progress', 'assets.transactionPending'],
+  // Nothing was sent: an earlier Substrate send from this account on this network may still be included. The reply
+  // carries that send's hash, shown as an unknown outcome.
+  ['substrate_previous_send_unresolved', 'assets.transactionStatusUnknownDetails'],
+  ['substrate_send_in_progress', 'assets.transactionPending'],
+  // Nothing was sent: the node could not report its head, so the send could not be recorded.
+  ['substrate_send_record_unavailable', 'wallet.networkUnavailable'],
   // Nothing was sent: the origin node could not report its head, so the send could not be recorded.
   ['cross_chain_send_record_unavailable', 'assets.crossChainRuntimeUnavailable'],
   // Nothing was sent; the quote must be confirmed again.

@@ -33,6 +33,7 @@ import {
   SolanaTransactionStatusUnknownError,
 } from '@extension-base/api/solana/transfer';
 import { estimateFee, makeTransfer } from '@extension-base/api/substrate/transfer';
+import { assertSubstrateSendAvailable } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import { createSwap, prepareSwapExecution } from '@extension-base/api/substrate/sora';
 import FWExtensionBase from '@extension-base/background/handlers/ExtensionBase';
@@ -2002,9 +2003,22 @@ export default class Extension extends FWExtensionBase {
       }
     } else {
       try {
+        // As for a cross-chain route, no send is offered while an earlier one from this account on this network may
+        // still be included.
+        await assertSubstrateSendAvailable(
+          from,
+          network?.chainId,
+          this.state.getSubstrateApiMap?.[networkKey.toLowerCase()]?.api
+        );
         fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state, substrateAddress, assetId);
-      } catch {
-        errors.push({ message: 'common.estimateFeeError', code: TransferErrorCode.TRANSFER_ERROR });
+      } catch (error) {
+        const message = error instanceof Error ? error.message : undefined;
+        errors.push({
+          message: message === 'substrate_previous_send_unresolved' || message === 'substrate_send_in_progress'
+            ? message
+            : 'common.estimateFeeError',
+          code: TransferErrorCode.TRANSFER_ERROR,
+        });
       }
     }
 
@@ -2082,10 +2096,13 @@ export default class Extension extends FWExtensionBase {
       } else {
         callback({
           status: false,
+          // An earlier Substrate send from this account on this network that may still be included, or that was
+          // included since it was reported unknown: its own hash, so that it can be checked before sending again.
           ...(ex instanceof IrohaTransactionStatusUnknownError ||
           ex instanceof BitcoinTransactionStatusUnknownError ||
           ex instanceof SolanaTransactionStatusUnknownError ||
-          ex instanceof TonTransactionStatusUnknownError
+          ex instanceof TonTransactionStatusUnknownError ||
+          ex instanceof CrossChainPreviousSendUnresolvedError
             ? { outcome: 'unknown' as const, transactionHash: ex.transactionHash }
             : {}),
           errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: ex instanceof Error ? ex.message : String(ex) }],

@@ -1,11 +1,30 @@
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SUBSTRATE_SEND_TIMEOUT_MS, sendExtrinsic } from '@extension-base/api/substrate/shared/sendExtrinsic';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
+import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
+import { makeTransfer } from '@extension-base/api/substrate/transfer';
 import { BasicTxErrorCode, TransferErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import { getTransactionOutcome, getUnknownTransactionHash } from '@/helpers/transactionFailure';
+import {
+  CrossChainPreviousSendUnresolvedError,
+  CrossChainSendLedger,
+  crossChainSendRecordKey,
+  type CrossChainSendRecords,
+} from '@/cross-chain/sendLedger';
+
+const storage = vi.hoisted(() => ({ items: {} as Record<string, unknown> }));
 
 vi.mock('@extension-base/api/substrate/shared/signExtrinsic', () => ({ signExtrinsic: vi.fn(async () => undefined) }));
+// Wallet storage, which outlives a restart of the background worker.
+vi.mock('@extension-base/stores/Storage', () => ({
+  storage: {
+    get: async (keys: string[]) => Object.fromEntries(keys.filter((key) => key in storage.items).map((key) => [key, storage.items[key]])),
+    set: async (value: Record<string, unknown>) => {
+      storage.items = { ...storage.items, ...structuredClone(value) };
+    },
+  },
+}));
 
 const HASH = 'cd'.repeat(32);
 
@@ -27,6 +46,9 @@ function fakeExtrinsic(rejectWith?: unknown) {
   let push: ((result: unknown) => void) | undefined;
   const extrinsic = {
     hash: { toHex: () => `0x${HASH.toUpperCase()}` },
+    // Signed with nonce 7 and mortal for 64 blocks.
+    nonce: { toNumber: () => 7 },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
     registry: { findMetaError: vi.fn(() => ({ section: 'balances', name: 'InsufficientBalance' })) },
     send: vi.fn(async (callback: (result: unknown) => void) => {
       if (rejectWith !== undefined) throw rejectWith;
@@ -177,22 +199,286 @@ describe('Substrate send outcome', () => {
     const message = '1010: Invalid Transaction: Inability to pay some fees , e.g. account balance too low';
     const { extrinsic } = fakeExtrinsic(Object.assign(new Error(message), { code: 1010 }));
     const callback = vi.fn();
-    const state = { keyringService: { isResetting: false, walletResetRevision: 0 } } as unknown as State;
+    const { api } = node();
+    const { ledger, stored } = memoryLedger();
 
     await signAndSendExtrinsic(
       {
-        address: 'sender',
-        apiProps: {} as never,
+        address: ALICE,
+        apiProps: { api } as never,
         callback,
-        chainId: HASH,
+        chainId: POLKADOT,
         errorMessage: 'error transfer',
         extrinsic: extrinsic as never,
         isMobile: false,
       },
-      state
+      wallet(),
+      ledger
     );
 
     expect(callback).toHaveBeenCalledOnce();
     expect(callback).toHaveBeenCalledWith({ status: false, errors: [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message }] });
+    // Nothing was sent, so nothing holds back the next send.
+    expect(stored()).toEqual({});
+  });
+});
+
+// Alice's and Bob's accounts in the generic format, and Alice's in Polkadot's.
+const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
+const ALICE_POLKADOT = '15oF4uVJwmo4TdGW7VfQxNLavjCXviqxT9S1MgbjMNHr6Sp5';
+const BOB = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
+const POLKADOT = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
+const KUSAMA = 'b0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe';
+const RECORD_KEY = crossChainSendRecordKey(ALICE, `substrate:${POLKADOT}`);
+
+const wallet = () => ({ keyringService: { isResetting: false, walletResetRevision: 0 } }) as unknown as State;
+
+function memoryLedger() {
+  let stored: CrossChainSendRecords | undefined;
+  const store = {
+    load: vi.fn(async () => stored),
+    save: vi.fn(async (records: CrossChainSendRecords) => {
+      stored = structuredClone(records);
+    }),
+  };
+
+  return { ledger: new CrossChainSendLedger(store), store, stored: () => stored ?? {} };
+}
+
+/** A node at block `head` that reports the account nonce `nonce`, or fails every read. */
+function node({ head = 1_000, nonce = 7 } = {}) {
+  const chain = { head, nonce, fail: false };
+  const read = <T>(value: () => T) => async () => {
+    if (chain.fail) throw new Error('No response received from RPC endpoint in 60s');
+
+    return value();
+  };
+  const api = {
+    rpc: { chain: { getHeader: vi.fn(read(() => ({ number: { toNumber: () => chain.head } }))) } },
+    query: { system: { account: vi.fn(read(() => ({ nonce: { toNumber: () => chain.nonce } }))) } },
+  };
+
+  return { chain, api };
+}
+
+/** A signed transfer the node answers as `answer`: lost on the way (unknown) or finalized with success. */
+function transfer(answer: 'lost' | 'finalized') {
+  const { extrinsic } = fakeExtrinsic(answer === 'lost' ? new Error('disconnected from wss://node: 1006:: Abnormal Closure') : undefined);
+  if (answer === 'finalized') {
+    extrinsic.send.mockImplementation(async (callback: (result: unknown) => void) => {
+      callback({ status: status('Finalized'), events: [{ event: { section: 'system', method: 'ExtrinsicSuccess', data: [] } }] });
+
+      return vi.fn();
+    });
+  }
+
+  return extrinsic;
+}
+
+describe('a Substrate send whose outcome is unknown holds back the next send from that account on that network', () => {
+  let chain: ReturnType<typeof node>;
+  let ledger: ReturnType<typeof memoryLedger>;
+
+  beforeEach(() => {
+    vi.mocked(signExtrinsic).mockClear();
+    chain = node();
+    ledger = memoryLedger();
+  });
+
+  const send = (
+    extrinsic: unknown,
+    { address = ALICE, chainId = POLKADOT, sendsInDoubt = ledger.ledger, callback = vi.fn() } = {}
+  ) =>
+    signAndSendExtrinsic(
+      {
+        address,
+        apiProps: { api: chain.api } as never,
+        callback,
+        chainId,
+        errorMessage: 'error transfer',
+        extrinsic: extrinsic as never,
+        isMobile: false,
+      },
+      wallet(),
+      sendsInDoubt
+    ).then(() => callback.mock.calls[0]?.[0] as BasicTxResponse | undefined);
+
+  async function lostSend() {
+    const recordedBeforeReport = vi.fn((_response: BasicTxResponse) => ledger.stored()[RECORD_KEY]);
+    const response = await send(transfer('lost'), { callback: vi.fn((response) => recordedBeforeReport(response)) });
+
+    // The Send screen keeps showing the hash, and the record was written before it was told.
+    expect(getUnknownTransactionHash(response)).toBe(HASH);
+    expect(recordedBeforeReport).toHaveReturnedWith(expect.objectContaining({ hash: HASH }));
+    expect(ledger.stored()[RECORD_KEY]).toEqual({
+      address: ALICE,
+      routeId: `substrate:${POLKADOT}`,
+      originNet: POLKADOT,
+      nonce: 7,
+      hash: HASH,
+      expiresAtBlock: 1_064,
+      recordedAt: expect.any(Number),
+    });
+    vi.mocked(signExtrinsic).mockClear();
+  }
+
+  it('refuses a retry while the first send may still be included, and signs nothing', async () => {
+    await lostSend();
+    const retry = transfer('finalized');
+
+    const refused = send(retry);
+    await expect(refused).rejects.toBeInstanceOf(CrossChainPreviousSendUnresolvedError);
+    await expect(refused).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+    expect(retry.send).not.toHaveBeenCalled();
+    expect(ledger.stored()[RECORD_KEY]).toMatchObject({ hash: HASH });
+
+    // The same account written with another network's prefix is the same account.
+    await expect(send(retry, { address: ALICE_POLKADOT })).rejects.toMatchObject({ transactionHash: HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('reports a first send whose nonce was used once, with its hash, then lets the next send go', async () => {
+    await lostSend();
+    chain.chain.nonce = 8;
+
+    const retry = transfer('finalized');
+    await expect(send(retry)).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+    expect(ledger.stored()).toEqual({});
+
+    await expect(send(retry)).resolves.toEqual({ status: true });
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+    expect(retry.send).toHaveBeenCalledOnce();
+    // A settled send leaves no record behind.
+    expect(ledger.stored()).toEqual({});
+  });
+
+  it('lets the next send go once the first send expired without using its nonce', async () => {
+    await lostSend();
+    const retry = transfer('finalized');
+
+    chain.chain.head = 1_063;
+    await expect(send(retry)).rejects.toMatchObject({ transactionHash: HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+
+    chain.chain.head = 1_064;
+    await expect(send(retry)).resolves.toEqual({ status: true });
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+    expect(ledger.stored()).toEqual({});
+  });
+
+  it('refuses and keeps the record while the chain cannot be read', async () => {
+    await lostSend();
+    chain.chain.fail = true;
+    chain.chain.nonce = 8;
+    chain.chain.head = 2_000;
+
+    await expect(send(transfer('finalized'))).rejects.toMatchObject({
+      message: 'substrate_previous_send_unresolved',
+      transactionHash: HASH,
+    });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+    expect(ledger.stored()[RECORD_KEY]).toMatchObject({ hash: HASH, nonce: 7 });
+  });
+
+  it('still refuses the retry after the background restarts', async () => {
+    await lostSend();
+    const restarted = new CrossChainSendLedger(ledger.store);
+
+    await expect(send(transfer('finalized'), { sendsInDoubt: restarted })).rejects.toMatchObject({ transactionHash: HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('does not hold back another account, or the same account on another network', async () => {
+    await lostSend();
+
+    await expect(send(transfer('finalized'), { address: BOB })).resolves.toEqual({ status: true });
+    await expect(send(transfer('finalized'), { chainId: KUSAMA })).resolves.toEqual({ status: true });
+    expect(signExtrinsic).toHaveBeenCalledTimes(2);
+
+    // Neither settled send cleared a record it did not write.
+    expect(ledger.stored()).toEqual({ [RECORD_KEY]: expect.objectContaining({ hash: HASH }) });
+    await expect(send(transfer('finalized'))).rejects.toMatchObject({ transactionHash: HASH });
+  });
+
+  it('runs one send at a time from an account', async () => {
+    const first = transfer('finalized');
+    let answer: () => void = () => undefined;
+    first.send.mockImplementation(async (callback: (result: unknown) => void) => {
+      answer = () => callback({ status: status('Finalized'), events: [{ event: { section: 'system', method: 'ExtrinsicSuccess', data: [] } }] });
+
+      return vi.fn();
+    });
+
+    const sending = send(first);
+    await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
+    await expect(send(transfer('finalized'), { chainId: KUSAMA })).rejects.toThrow('substrate_send_in_progress');
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+
+    answer();
+    await expect(sending).resolves.toEqual({ status: true });
+    await expect(send(transfer('finalized'), { chainId: KUSAMA })).resolves.toEqual({ status: true });
+  });
+
+  it('does not send a transfer whose expiry cannot be recorded', async () => {
+    chain.api.rpc.chain.getHeader.mockRejectedValue(new Error('WebSocket is not connected'));
+    const extrinsic = transfer('finalized');
+
+    await expect(send(extrinsic)).rejects.toThrow('substrate_send_record_unavailable');
+    expect(chain.api.rpc.chain.getHeader).toHaveBeenCalledTimes(2);
+    expect(extrinsic.send).not.toHaveBeenCalled();
+    expect(ledger.store.save).not.toHaveBeenCalled();
+  });
+});
+
+describe('the Substrate transfer route', () => {
+  beforeEach(() => {
+    storage.items = {};
+    vi.mocked(signExtrinsic).mockClear();
+  });
+
+  /** Polkadot, whose node answers each transfer as `answers` says, in turn. */
+  function polkadot(answers: ('lost' | 'finalized')[]) {
+    const { chain, api } = node();
+    const extrinsics = answers.map((answer) => Object.assign(transfer(answer), { paymentInfo: async () => ({ partialFee: '1000000' }) }));
+    const transferAllowDeath = vi.fn(() => extrinsics[transferAllowDeath.mock.calls.length - 1]);
+    const state = {
+      keyringService: { isResetting: false, walletResetRevision: 0, walletAuthenticationRevision: 0, getSubstrateAddress: (address: string) => address },
+      balanceService: { getTokenBalance: () => ({ balances: [{ name: 'Polkadot', id: 'dot', precision: 10, type: 'normal' }] }) },
+      networkService: {
+        assetsMap: [{ id: 'dot', symbol: 'DOT', type: 'normal' }],
+        networksGithub: [{ name: 'Polkadot', assets: [{ precision: 10 }] }],
+        getNetworkJson: () => ({ name: 'Polkadot', chainId: POLKADOT }),
+      },
+      getSubstrateApiMap: { polkadot: { api: { ...api, isReady: Promise.resolve(), tx: { balances: { transferAllowDeath } } } } },
+    } as unknown as State;
+
+    return { chain, extrinsics, state };
+  }
+
+  const sendOneDot = (state: State, callback = vi.fn()) =>
+    makeTransfer({
+      amount: '1', approvedMaxFee: '0.001', assetId: 'dot', callback, from: ALICE,
+      isMobile: false, networkKey: 'Polkadot', state, to: BOB,
+    }).then(() => callback.mock.calls[0]?.[0] as BasicTxResponse | undefined);
+
+  it('refuses a second transfer while the first may still be included, and reports the first hash', async () => {
+    const { chain, extrinsics, state } = polkadot(['lost', 'finalized', 'finalized']);
+
+    expect(getUnknownTransactionHash(await sendOneDot(state))).toBe(HASH);
+    // Kept in wallet storage, where a restarted background finds it.
+    expect(storage.items.crossChainSendsInDoubt).toEqual({ [RECORD_KEY]: expect.objectContaining({ nonce: 7, hash: HASH }) });
+
+    await expect(sendOneDot(state)).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: HASH });
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+    expect(extrinsics[1].send).not.toHaveBeenCalled();
+
+    chain.nonce = 8;
+    await expect(sendOneDot(state)).rejects.toMatchObject({ transactionHash: HASH });
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+    await expect(sendOneDot(state)).resolves.toEqual({ status: true });
+    expect(signExtrinsic).toHaveBeenCalledTimes(2);
+    expect(storage.items.crossChainSendsInDoubt).toEqual({});
   });
 });

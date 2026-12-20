@@ -10,7 +10,7 @@ import type State from '@extension-base/background/handlers/State';
 
 const mocks = vi.hoisted(() => ({ signAndSendExtrinsic: vi.fn() }));
 
-vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(), set: vi.fn() } }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } }));
 vi.mock('@extension-base/api/substrate/shared/signAndSendExtrinsic', () => ({
   signAndSendExtrinsic: mocks.signAndSendExtrinsic,
 }));

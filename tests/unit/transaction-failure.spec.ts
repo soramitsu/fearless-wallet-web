@@ -41,6 +41,17 @@ describe('transaction failure presentation', () => {
   });
 
   it.each([
+    ['substrate_previous_send_unresolved', 'assets.transactionStatusUnknownDetails'],
+    ['substrate_send_in_progress', 'assets.transactionPending'],
+    ['substrate_send_record_unavailable', 'wallet.networkUnavailable'],
+  ])('explains the Substrate send refusal %s, where nothing was sent', (message, key) => {
+    const response = { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message }] };
+
+    expect(getTransactionFailurePresentation(response)).toEqual({ key });
+    expect(getTransactionOutcome(response)).toBe('failed');
+  });
+
+  it.each([
     ['transfer_fee_changed', 'assets.transferFeeChanged'],
     ['transfer_fee_approval_required', 'assets.transferFeeApprovalRequired'],
     ['transfer_fee_unavailable', 'assets.transferFeeApprovalRequired'],

@@ -136,6 +136,9 @@ const TRANSFER_ERROR_LOCALE_KEYS: Record<string, string> = {
   // An earlier send of this route may still be included; sending again could move the funds twice.
   cross_chain_previous_send_unresolved: 'assets.transactionStatusUnknown',
   cross_chain_send_in_progress: 'assets.transactionPending',
+  // The same for an earlier direct send from this account on this network.
+  substrate_previous_send_unresolved: 'assets.transactionStatusUnknown',
+  substrate_send_in_progress: 'assets.transactionPending',
 };
 
 // The generic message; a fee quote that fails with it can simply be asked again.

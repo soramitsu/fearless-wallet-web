@@ -6,6 +6,7 @@ import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { makeEVMTransfer } from '@extension-base/api/evm/transfer';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
 import type State from '@extension-base/background/handlers/State';
+import { CrossChainSendLedger } from '@/cross-chain/sendLedger';
 
 const fixture = vi.hoisted(() => ({ state: {} }));
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
@@ -13,6 +14,9 @@ vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosig
 vi.mock('@extension-base/services', () => ({}));
 // No EVM send of these tests is in doubt: an empty journal, and records are not kept.
 vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
+
+// No earlier Substrate send of the fixture account is in doubt.
+const noSendsInDoubt = () => new CrossChainSendLedger({ load: async () => undefined, save: async () => undefined });
 
 // Polkadot's genesis, which the fixture nodes report.
 const CHAIN_ID = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
@@ -178,7 +182,7 @@ describe('local transfer reset ownership', () => {
     const api = { genesisHash, registry: {}, rpc: { system: { accountNextIndex: async () => { nonceRead = true; return 0; } } } };
     const extrinsic = { registry: api.registry, signAsync: vi.fn(), send: vi.fn() };
     await expect(signAndSendExtrinsic({ address: 'public address', apiProps: { api } as never, chainId: CHAIN_ID,
-      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture', finalGuard }, state))
+      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture', finalGuard }, state, noSendsInDoubt()))
       .rejects.toThrow('Public changed reviewed route');
     expect(extrinsic.signAsync).not.toHaveBeenCalled();
     expect(extrinsic.send).not.toHaveBeenCalled();
@@ -239,7 +243,7 @@ describe('local transfer reset ownership', () => {
       return 0;
     } } } };
     await expect(signAndSendExtrinsic({ address: 'public address', apiProps: { api } as never, chainId: CHAIN_ID,
-      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture' }, state))
+      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture' }, state, noSendsInDoubt()))
       .rejects.toThrow('Wallet changed during transfer');
     expect(extrinsic.send).not.toHaveBeenCalled();
     if (boundary !== 'signature completion') expect(sign).not.toHaveBeenCalled();

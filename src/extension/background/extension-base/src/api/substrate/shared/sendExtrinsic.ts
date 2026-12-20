@@ -1,7 +1,12 @@
 import { TransferErrorCode, type BasicTxResponse, type ApiProps } from '@extension-base/background/types/types';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { HandleBasicTx } from '@extension-base/api/evm/transfer';
-import { CROSS_CHAIN_EXTRINSIC_INVALID, sendAndTrackExtrinsic, type TrackableExtrinsic } from '@/cross-chain/trackedSend';
+import {
+  CROSS_CHAIN_EXTRINSIC_INVALID,
+  sendAndTrackExtrinsic,
+  type TrackableExtrinsic,
+  type TrackedSendOutcome,
+} from '@/cross-chain/trackedSend';
 
 interface SendExtrinsicProps {
   extrinsic: SubmittableExtrinsic<'promise'>;
@@ -9,6 +14,8 @@ interface SendExtrinsicProps {
   txState: BasicTxResponse;
   isSavePass?: boolean;
   apiProps: ApiProps;
+  /** Runs once the outcome is known and before anyone is told of it: the send's record is settled or kept here. */
+  onOutcome?: (outcome: TrackedSendOutcome) => Promise<void>;
 }
 
 /** Long enough for finality on a slow parachain; after it the send is reported unknown, never failed. */
@@ -21,12 +28,17 @@ export const SUBSTRATE_SEND_TIMEOUT_MS = 120_000;
  * included: a lost subscription, a timeout, missing events or a pool verdict is unknown, with the hash. Only an
  * explicit refusal at submission throws, as before.
  */
-export const sendExtrinsic = async ({ callback, extrinsic, txState }: SendExtrinsicProps) => {
+export const sendExtrinsic = async ({ callback, extrinsic, txState, onOutcome }: SendExtrinsicProps) => {
   const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic, {
     timeoutMs: SUBSTRATE_SEND_TIMEOUT_MS,
     finalizedOnly: true,
     requireSuccessEvent: true,
   });
+  try {
+    await onOutcome?.(outcome);
+  } catch {
+    // A record that could not be settled stays, and the chain settles it before the next send.
+  }
 
   // The node refused it outright: nothing was sent.
   if (outcome.kind === 'failed' && !outcome.included && outcome.reason !== CROSS_CHAIN_EXTRINSIC_INVALID)
@@ -37,8 +49,8 @@ export const sendExtrinsic = async ({ callback, extrinsic, txState }: SendExtrin
     txState.status = false;
     txState.errors = [{ code: TransferErrorCode.TRANSFER_ERROR, message: outcome.reason }];
   } else {
-    // A pool Invalid proves nothing either (see CROSS_CHAIN_EXTRINSIC_INVALID), and unlike the cross-chain send nothing
-    // here holds back a second send while the first may still land.
+    // A pool Invalid proves nothing either (see CROSS_CHAIN_EXTRINSIC_INVALID). signAndSendExtrinsic recorded the send
+    // before it left the wallet, and that record holds back a second send while this one may still land.
     txState.status = false;
     txState.outcome = 'unknown';
     txState.transactionHash = outcome.hash;

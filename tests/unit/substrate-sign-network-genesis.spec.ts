@@ -6,7 +6,7 @@ import type State from '@extension-base/background/handlers/State';
 
 const mocks = vi.hoisted(() => ({ sendExtrinsic: vi.fn() }));
 
-vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(), set: vi.fn() } }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } }));
 vi.mock('@extension-base/signers/KeyringSigner', () => ({
   default: class {
     constructor(readonly options: unknown) {}
@@ -23,7 +23,15 @@ const RECIPIENT = 'HNZata7iMYWmk5RvZRTiAsSDhV8366zq2YGb3tLH5Upf74F';
 /** Kusama, whose saved node answers with `nodeGenesis`; a null chain id leaves it out of the registry. */
 function kusama(nodeGenesis: string, registryChainId: string | null = KUSAMA) {
   const registry = {};
-  const extrinsic = { registry, paymentInfo: async () => ({ partialFee: '1000000' }), signAsync: vi.fn(async () => undefined) };
+  const extrinsic = {
+    registry,
+    paymentInfo: async () => ({ partialFee: '1000000' }),
+    signAsync: vi.fn(async () => undefined),
+    // What signing sets: the nonce, an immortal era and the hash.
+    nonce: { toNumber: () => 3 },
+    era: { isMortalEra: false },
+    hash: { toHex: () => `0x${'ef'.repeat(32)}` },
+  };
   const transferAllowDeath = vi.fn(() => extrinsic);
   const accountNextIndex = vi.fn(async () => 3);
   const api = {

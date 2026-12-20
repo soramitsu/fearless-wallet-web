@@ -60,6 +60,8 @@ type Chain = {
   fail?: 'nonce' | 'receipt';
   /** The gas price and priority fee the nodes quote, in wei. */
   fee: bigint;
+  /** The gas the nodes estimate for a call; a rollup counts its L1 data in it. */
+  gas?: bigint;
   reads: string[];
   broadcasts: Transaction[];
 };
@@ -119,7 +121,7 @@ class FakeNode extends JsonRpcProvider {
 
           return { id, result: status ? { transactionHash: hash, status, blockNumber: '0x10' } : null };
         }
-        case 'eth_estimateGas': return { id, result: '0x5208' };
+        case 'eth_estimateGas': return { id, result: '0x' + (chain.gas ?? 21_000n).toString(16) };
         case 'eth_gasPrice': case 'eth_maxPriorityFeePerGas': return { id, result: '0x' + chain.fee.toString(16) };
         case 'eth_getBlockByNumber': return { id, result: block };
         case 'eth_blockNumber': return { id, error: { code: -32005, message: 'rate limited' } };
@@ -726,13 +728,13 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     return { result: value, error, acquireKey } as Cancelled & { acquireKey: typeof acquireKey };
   }
 
-  /** The signed cancel: nothing to the account itself, at the first send's nonce, with 21000 gas. */
-  function expectCancel(tx: Transaction, nonce = 7) {
+  /** The signed cancel: nothing to the account itself, at the first send's nonce, with 21000 gas unless given. */
+  function expectCancel(tx: Transaction, nonce = 7, gasLimit = 21_000n) {
     expect(tx.from).toBe(sender.address);
     expect(tx.to).toBe(sender.address);
     expect(tx.value).toBe(0n);
     expect(tx.data).toBe('0x');
-    expect(tx.gasLimit).toBe(21_000n);
+    expect(tx.gasLimit).toBe(gasLimit);
     expect(tx.nonce).toBe(nonce);
     expect(tx.chainId).toBe(1n);
   }
@@ -822,6 +824,46 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     expect([cancelTx.maxFeePerGas, cancelTx.maxPriorityFeePerGas]).toEqual([maxFee, tip]);
     expect(result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
     expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+  });
+
+  it('gives the cancel the gas a rollup needs, 20% above the node\'s estimate, within the approved fee', async () => {
+    const first = await stuckFirst();
+    const node = new FakeNode(new Set([first.hash!]));
+
+    // Arbitrum counts the L1 data of a transfer in its gas: a cancel with 21000 would be refused.
+    chain.gas = 400_001n;
+    background(node);
+    // 480002 gas at 3.3 gwei.
+    expect(await settle(quoteEvmCancel({ api: node, networkKey: 'Ethereum', owner: sender.address, chainId: 1n })))
+      .toEqual({ value: 480_002n * 3_300_000_000n });
+    expect((await cancel(node, '0.0015840065')).error).toHaveProperty('message', 'transfer_fee_changed');
+    expect(chain.broadcasts).toHaveLength(1);
+
+    const { result } = await cancel(node, '0.0015840066');
+    const cancelTx = chain.broadcasts[1];
+
+    expectCancel(cancelTx, 7, 480_002n);
+    expect(result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+  });
+
+  it('signs no cancel when the node cannot estimate its gas', async () => {
+    const first = await stuckFirst();
+    const node = new FakeNode(new Set([first.hash!]));
+    const rpc = node.send.bind(node);
+
+    vi.spyOn(node, 'send').mockImplementation(async (method, params) => {
+      if (method === 'eth_estimateGas') throw makeError('synthetic lookup detail', 'SERVER_ERROR');
+      return rpc(method, params);
+    });
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const { error, acquireKey } = await cancel(node);
+
+    expect(error).toBeDefined();
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
   });
 
   it('quotes the most the cancel pays, and refuses before opening a key when that is above the approved fee', async () => {

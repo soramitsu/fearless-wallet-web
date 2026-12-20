@@ -359,8 +359,19 @@ export async function signAndSendEvmTransaction({
   });
 }
 
-/** A cancel's gas: a plain transfer of nothing to the sender. */
+/** The least gas a cancel gets: a plain transfer of nothing to the sender on a chain that prices only execution. */
 export const EVM_CANCEL_GAS_LIMIT = 21_000n;
+
+/**
+ * A cancel's gas. A rollup such as Arbitrum counts its L1 data in gas, so a transfer there needs more than 21000 and a
+ * node refuses one with 21000. The node's estimate for the self-send is taken, 20% above it, rounded up, when it is
+ * more than 21000; unused gas is not paid for, and the approved fee still bounds the most the cancel can pay.
+ */
+async function evmCancelGasLimit(api: EvmProvider, owner: string): Promise<bigint> {
+  const estimate = await prepareWithin(api.estimateGas({ from: owner, to: owner, value: 0n, data: '0x' }));
+
+  return estimate > EVM_CANCEL_GAS_LIMIT ? (estimate * 12n + 9n) / 10n : EVM_CANCEL_GAS_LIMIT;
+}
 
 /** At least 10% above a price, rounded up: what nodes take as a replacement at the same nonce. */
 export const bumpedEvmFee = (price: bigint): bigint => (price * 110n + 99n) / 100n;
@@ -406,7 +417,8 @@ interface EvmCancelParams {
 }
 
 /**
- * The cancel of the account's earlier send on the chain, unsigned: 0 to the account itself, empty data, 21000 gas,
+ * The cancel of the account's earlier send on the chain, unsigned: 0 to the account itself, empty data, the gas of
+ * `evmCancelGasLimit`,
  * with the record's nonce, so that the network includes at most one of the call and the cancel. Each fee is at least
  * the current estimate and, for each earlier transaction the node still has, at least 10% above it, so that the node
  * takes the cancel as their replacement. Read under the account's lock (`withLocalTransferLock`).
@@ -429,7 +441,8 @@ async function prepareEvmCancel(
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
   }
   const estimate = await prepareWithin(api.getFeeData());
-  const fields = { type: 2, chainId, nonce: record.nonce, to: owner, value: 0n, data: '0x', gasLimit: EVM_CANCEL_GAS_LIMIT };
+  const gasLimit = await evmCancelGasLimit(api, owner);
+  const fields = { type: 2, chainId, nonce: record.nonce, to: owner, value: 0n, data: '0x', gasLimit };
 
   if (estimate.maxFeePerGas != null && estimate.maxPriorityFeePerGas != null) {
     const tip = atLeast(estimate.maxPriorityFeePerGas, known && bumpedEvmFee(known.tip));
@@ -446,7 +459,7 @@ async function prepareEvmCancel(
 /** Whether the unsigned transaction is a cancel of this record: nothing to the account itself, at its nonce. */
 function isEvmCancel(owner: string, chainId: bigint, nonce: number, transaction: Transaction): boolean {
   return chainId > 0n && transaction.chainId === chainId && transaction.nonce === nonce && transaction.to === owner &&
-    transaction.value === 0n && transaction.data === '0x' && transaction.gasLimit === EVM_CANCEL_GAS_LIMIT &&
+    transaction.value === 0n && transaction.data === '0x' && transaction.gasLimit >= EVM_CANCEL_GAS_LIMIT &&
     (transaction.type === 0 || transaction.type === 2) && (transaction.accessList?.length ?? 0) === 0 &&
     transaction.authorizationList == null && transaction.signature == null;
 }

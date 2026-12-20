@@ -171,57 +171,81 @@ export class EipService {
     let currentAccountList = await this.getEvmCurrentAccount(url);
     let latest: symbol;
 
+    // Detect network chain
+    let currentChainId = (await this.getEvmState(url)).chainId;
+    let chainLookup: symbol | undefined;
+    let chainSettled: Promise<unknown> = Promise.resolve();
+
+    /**
+     * Reads the site's chain and announces a change. Only the latest lookup announces. A failed lookup is tried again
+     * by the next network check, so a change it missed still reaches the site.
+     */
+    const refreshChain = (): Promise<EvmAppState> => {
+      const ticket = Symbol();
+      chainLookup = ticket;
+      const lookup = this.getEvmState(url).then((evmState) => {
+        if (ticket === chainLookup && evmState.chainId !== currentChainId) {
+          emitEvent('chainChanged', evmState.chainId);
+          currentChainId = evmState.chainId;
+        }
+
+        return evmState;
+      });
+
+      chainSettled = lookup.catch(() => undefined);
+
+      return lookup;
+    };
+
     const onCurrentAccountChanged = async () => {
       const ticket = Symbol();
       latest = ticket;
       const newAccountList = await this.getEvmCurrentAccount(url);
       if (ticket !== latest) return;
-      if (!newAccountList.every((address) =>
+      const publishable = () => newAccountList.every((address) =>
         this.state.requestService.authRequestHandler.mayPublishAccount(url, 'evmAuthorizedAccount', address)
-      )) return;
+      );
+      if (!publishable()) return;
 
       // Compare to void looping reload
-      if (JSON.stringify(currentAccountList) !== JSON.stringify(newAccountList)) {
-        emitEvent('accountsChanged', newAccountList);
+      if (JSON.stringify(currentAccountList) === JSON.stringify(newAccountList)) return;
 
-        currentAccountList = newAccountList;
+      // A removal goes out at once: a slow or failed chain lookup must not delay a revocation. A newly published
+      // account waits for the chain lookups in flight, so the site hears chainChanged first and never sends for the
+      // new account on the chain it is leaving.
+      if (!newAccountList.every((address) => currentAccountList.includes(address))) {
+        let settled: Promise<unknown>;
+        do {
+          settled = chainSettled;
+          await settled;
+        } while (settled !== chainSettled);
+        if (ticket !== latest || !publishable()) return;
       }
+
+      emitEvent('accountsChanged', newAccountList);
+      currentAccountList = newAccountList;
     };
 
-    const refreshAccounts = () => { void onCurrentAccountChanged().catch(console.error); };
+    const refreshAccounts = () => {
+      void onCurrentAccountChanged().catch(() => console.error('[EVM events] Could not read the site accounts'));
+    };
     const accountListSubscription = this.state.keyringService.currentAccountSubject.subscribe(refreshAccounts);
 
-    // Detect network chain
-    const evmState = await this.getEvmState(url);
-    let currentChainId = evmState.chainId;
-
-    const _onAuthChanged = async () => {
-      // Detect network
-      const { chainId } = await this.getEvmState(url);
-
-      if (chainId !== currentChainId) {
-        emitEvent('chainChanged', chainId);
-
-        currentChainId = chainId;
-      }
-    };
-
     const authUrlSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      // A slow or failed chain lookup must not delay an account revocation.
+      refreshChain().catch(() => console.error('[EVM events] Could not read the site network'));
       refreshAccounts();
-      _onAuthChanged().catch(console.error);
     });
 
-    // Detect network connection
+    // Detect network connection; also the retry of a chain lookup that failed.
     const networkCheck = () => {
-      this.getEvmState(url)
+      refreshChain()
         .then((evmState) => {
           evmState.web3
             ?.getBlock('latest')
             .then(() => emitEvent('connect', { chainId: evmState?.chainId }))
             .catch(() => emitEvent('disconnect', 'Chain disconnectied'));
         })
-        .catch(console.error);
+        .catch(() => console.error('[EVM events] Could not read the site network'));
     };
 
     const networkCheckEntry: NetworkCheck = {

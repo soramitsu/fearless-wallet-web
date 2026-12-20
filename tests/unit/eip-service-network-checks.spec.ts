@@ -72,6 +72,52 @@ describe("a site's EVM event subscription checking its network", () => {
     expect(sent).toEqual([{ type: 'accountsChanged', payload: ['0x5678'] }]);
   });
 
+  it('tells the site about a new chain before a new account granted with it', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    await subscribe('events');
+    await vi.advanceTimersByTimeAsync(0);
+    grant.evmAuthorizedAccount = '0x5678';
+    state.requestService.getEvmNetworkInfo.mockReturnValue({ name: 'Ethereum', chainId: 56 });
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([
+      { type: 'chainChanged', payload: '0x38' },
+      { type: 'accountsChanged', payload: ['0x5678'] },
+    ]);
+  });
+
+  it('does not hold a revocation behind a chain lookup that has not answered', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    await subscribe('events');
+    await vi.advanceTimersByTimeAsync(0);
+    // The chain lookup starts first and never answers.
+    state.getAuthInfo.mockReturnValueOnce(new Promise(() => undefined));
+    grant.isAllowed = false;
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([{ type: 'accountsChanged', payload: [] }]);
+  });
+
+  it('tries a failed chain lookup again and still tells the site the chain changed', async () => {
+    const { subscribe, sent, state } = fixture();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await subscribe('events');
+    await vi.advanceTimersByTimeAsync(0);
+    state.requestService.getEvmNetworkInfo.mockReturnValue({ name: 'Ethereum', chainId: 56 });
+    state.requestService.getEvmNetworkInfo.mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(CRON_GET_API_MAP_STATUS);
+    expect(sent).toEqual([
+      { type: 'chainChanged', payload: '0x38' },
+      { type: 'connect', payload: { chainId: '0x38' } },
+    ]);
+    expect(error).toHaveBeenCalledWith('[EVM events] Could not read the site network');
+    error.mockRestore();
+  });
+
   it('checks every few seconds while the wallet is connected', async () => {
     const { subscribe, getBlock, sent } = fixture();
     await subscribe('events');

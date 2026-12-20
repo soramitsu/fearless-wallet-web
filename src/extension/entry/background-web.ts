@@ -3,6 +3,7 @@ import { initStorage } from '@extension-base/stores/Storage';
 import { tonStore } from '@extension-base/stores/TonStore';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { handlers, state } from '@extension-base/background/handlers';
+import { postWebReply, rememberWebClient } from '@extension-base/utils/webReplies';
 import MigrationService from '@extension-base/services/migration-service';
 import axios from 'axios';
 import { keyring } from '@subwallet/ui-keyring';
@@ -41,15 +42,13 @@ const initialize = retryableInitialization(async () => {
 
 addEventListener('message', (event) => {
   const request = event as MessageEvent & { waitUntil: (work: Promise<unknown>) => void };
+  // Replies and subscription updates for this request go back to this window only.
+  rememberWebClient(request.data?.id, request.source);
   request.waitUntil(
     initialize()
       .then(async () => {
         await handlers(request.data);
       })
-      .catch(() => {
-        const channel = new BroadcastChannel('sw-messages');
-        channel.postMessage({ id: request.data?.id, error: 'Wallet services could not start.' });
-        channel.close();
-      })
+      .catch(() => postWebReply({ id: request.data?.id, error: 'Wallet services could not start.' }))
   );
 });

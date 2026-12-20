@@ -90,10 +90,16 @@ function connectExtension() {
   });
 }
 
+// The web worker answers this window alone (webReplies.ts), on the service worker container rather than on a
+// channel every same-origin window can read.
 function connectWeb() {
-  const channel = new BroadcastChannel('sw-messages');
+  const container = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
 
-  channel.addEventListener('message', ({ data }: { data: Message['data'] }) => connectCallback(data));
+  container?.addEventListener('message', ({ data }: MessageEvent<Message['data']>) => {
+    // The same container carries the password storage bridge, whose messages have no request id.
+    if (data && typeof data === 'object' && typeof data.id === 'string') connectCallback(data);
+  });
+  container?.startMessages?.();
 }
 
 function connect() {

@@ -397,15 +397,21 @@ export class TonSeedVault {
       const replacement = protectTonRecoveryRecord(legacy, password, { address, publicKey });
       const saved = await tonStore.updateAndWait(
         address,
-        (current) =>
-          current?.cipherSeed === cipherSeed && current.pendingCipherSeed === pendingCipherSeed
+        (current) => {
+          // A lock after the password was read refuses the write.
+          if (currentPassword() !== password) throw new TonKeyringError('keyring_locked');
+
+          return current?.cipherSeed === cipherSeed && current.pendingCipherSeed === pendingCipherSeed
             ? { ...current, cipherSeed: replacement }
-            : undefined,
+            : undefined;
+        },
         (record) => this.owner.setAccounts({ ...record, address }),
         false // Recovery awaits and reports this write directly.
       );
 
       if (!saved) throw new TonKeyringError('not_found');
+      // A write that committed while the wallet locked is kept, but is not reported as progress.
+      if (currentPassword() !== password) throw new TonKeyringError('keyring_locked');
 
       return 'previous_password_required';
     });
@@ -536,6 +542,8 @@ export class TonSeedVault {
     const saved = await tonStore.updateAndWait(
       address,
       (current) => {
+        // A lock after the password was read refuses the write, as import does.
+        if (currentPassword() !== password) throw new TonKeyringError('keyring_locked');
         if (current?.publicKeyHex?.toLowerCase() !== publicKeyHex) return undefined;
 
         const { pendingCipherSeed: _replaced, ...record } = current;
@@ -549,5 +557,9 @@ export class TonSeedVault {
     if (!saved) throw new TonKeyringError('not_found');
 
     this.needsPreviousPassword.delete(address);
+
+    // A write that committed while the wallet locked holds the same phrase under the same password and is
+    // kept, but recovery is not reported as done: the person unlocks and retries.
+    if (currentPassword() !== password) throw new TonKeyringError('keyring_locked');
   }
 }

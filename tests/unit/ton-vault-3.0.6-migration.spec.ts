@@ -28,6 +28,7 @@ const mocks = vi.hoisted(() => ({
   other: {} as Record<string, unknown>,
   failWrites: false,
   beforeWrite: undefined as undefined | (() => Promise<void>),
+  beforeTransform: undefined as undefined | (() => Promise<void>),
   keyring: { hash: '', master: '' },
   passwordRecord: undefined as KeyringPasswordJson | undefined,
   prompt: new Map<string, unknown>(),
@@ -47,6 +48,8 @@ vi.mock('@extension-base/stores/TonStore', () => {
       },
       getAndWait: vi.fn(async (address: string) => copy(mocks.records.get(address))),
       updateAndWait: vi.fn(async (address: string, transform, publish?: (record: TonStoreAccount) => void) => {
+        // Stands for the storage read, which the transform waits for.
+        await mocks.beforeTransform?.();
         const next = transform(copy(mocks.records.get(address)));
         if (next === undefined) return undefined;
         await mocks.beforeWrite?.();
@@ -178,6 +181,7 @@ beforeEach(() => {
   mocks.other = {};
   mocks.failWrites = false;
   mocks.beforeWrite = undefined;
+  mocks.beforeTransform = undefined;
   mocks.prompt.clear();
 });
 
@@ -518,5 +522,58 @@ describe('TON storage encryption and the move from the 3.0.5 format', PBKDF2_SUI
     })).toEqual({ ok: true });
     expect((await exportTon(service, second.stored.address, NEXT)) === second.phrase).toBe(true);
     expect(await issues(service)).toEqual([]);
+  });
+
+  // A lock while recovery waits for storage refuses its write; a lock that lands while the write commits keeps
+  // that record, which holds the same phrase under the same password, but recovery is not reported as done.
+  it('writes nothing after a lock and does not report a recovery the lock interrupted', async () => {
+    const records = records305();
+    const unknown = { ...records[0], cipherSeed: 'not a record this wallet wrote' };
+    const service = await unlocked(P305, [unknown, records[1]]);
+    const byPhrase = () =>
+      service.recoverAccountWithPhrase({ address: unknown.address, walletEcosystem: WalletEcosystem.Ton, phrase: NATIVE.phrase });
+
+    mocks.beforeTransform = async () => {
+      service.lockKeyring();
+    };
+    expect(await byPhrase()).toEqual({ ok: false, code: 'locked' });
+    expect(stored(unknown.address)).toEqual(unknown);
+
+    mocks.beforeTransform = undefined;
+    expect(service.unlockKeyring({ password: P305 })).toBe(true);
+    await service.waitForAccessScan();
+    mocks.beforeWrite = async () => {
+      service.lockKeyring();
+    };
+    expect(await byPhrase()).toEqual({ ok: false, code: 'locked' });
+    expect(version(stored(unknown.address).cipherSeed)).toBe(2);
+
+    mocks.beforeWrite = undefined;
+    expect(service.unlockKeyring({ password: P305 })).toBe(true);
+    await service.waitForAccessScan();
+    expect(await issues(service)).toEqual([]);
+    expect((await exportTon(service, unknown.address, P305)) === NATIVE.phrase).toBe(true);
+  });
+
+  it('refuses the earlier-password recovery write after a lock', async () => {
+    const service = await unlocked(LATER, records305());
+
+    expect(await service.resetWallet()).toBe(true);
+    expect(await service.changeMasterPassword({ newPassword: NEXT })).toBe(true);
+    await service.waitForAccessScan();
+
+    const [first] = fixture.accounts;
+    const kept = snapshot();
+
+    mocks.beforeTransform = async () => {
+      service.lockKeyring();
+    };
+    expect(await recover(service, first.stored.address, LATER)).toEqual({ ok: false, code: 'locked' });
+    expect(snapshot() === kept).toBe(true);
+
+    mocks.beforeTransform = undefined;
+    expect(service.unlockKeyring({ password: NEXT })).toBe(true);
+    await service.waitForAccessScan();
+    expect(await recover(service, first.stored.address, LATER)).toEqual({ ok: false, code: 'previous_password_required' });
   });
 });

@@ -1857,7 +1857,9 @@ export class KeyringService {
         const result = await this.tonKeyring.vault.recoverWithPassword(address, password, () => this.password);
 
         return result === 'recovered' ? { ok: true } : { ok: false, code: result };
-      } catch {
+      } catch (error) {
+        // The wallet locked while recovery ran: the person unlocks and retries.
+        if (error instanceof TonKeyringError && error.code === 'keyring_locked') return { ok: false, code: 'locked' };
         console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };
@@ -1918,7 +1920,8 @@ export class KeyringService {
         const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, () => this.password);
 
         return recovered ? { ok: true } : { ok: false, code: 'phrase_mismatch' };
-      } catch {
+      } catch (error) {
+        if (error instanceof TonKeyringError && error.code === 'keyring_locked') return { ok: false, code: 'locked' };
         console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };

@@ -67,6 +67,14 @@ const UNCONFIRMED_MESSAGES: ReadonlySet<string> = new Set([
   'solana_broadcast_ambiguous',
   'solana_broadcast_signature_mismatch',
   'sora_broadcast_ambiguous',
+  'ton_broadcast_ambiguous',
+]);
+
+// An unknown outcome these sends report says more than the generic text: the wallet refuses a new TON send until the
+// earlier message is settled, and reports once that it was processed.
+const UNKNOWN_OUTCOME_MESSAGE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
+  ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
 ]);
 
 const SAFE_ASSET_SYMBOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/u;
@@ -225,7 +233,10 @@ function getTransactionFailurePresentation(value: unknown, assetSymbol?: unknown
     const previous = ownDataProperty(response, 'previousSwap');
     if (previous.kind === 'value' && previous.value === 'pending') return { key: 'swapProgress.previousPending' };
     if (previous.kind === 'value' && previous.value === 'review') return { key: 'swapProgress.reviewPrevious' };
-    return { key: 'assets.transactionStatusUnknownDetails' };
+    const errors = errorsFrom(response);
+    const specific = errors?.length === 1 && typeof errors[0].message === 'string'
+      ? UNKNOWN_OUTCOME_MESSAGE_KEYS.get(errors[0].message) : undefined;
+    return { key: specific ?? 'assets.transactionStatusUnknownDetails' };
   }
 
   const errors = errorsFrom(response);

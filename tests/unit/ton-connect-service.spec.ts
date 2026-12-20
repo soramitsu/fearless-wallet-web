@@ -4,12 +4,18 @@ const phishing = vi.hoisted(() => ({ denied: vi.fn(async () => false) }));
 
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: phishing.denied }));
 
-import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRelaxed, loadStateInit } from '@ton/core';
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
+
+import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRelaxed, loadStateInit, storeMessage } from '@ton/core';
 import { keyPairFromSeed, signVerify } from '@ton/crypto';
 import { WalletContractV4 } from '@ton/ton';
 import { TonConnectService, type TonConnectEvent } from '@extension-base/services/ton-connect-service';
 import { sendTonConnectTransaction, signTonData, signTonProof } from '@extension-base/services/ton-connect-service/signer';
 import TonRequestHandler from '@extension-base/services/request-service/handlers/TonRequestHandler';
+import { createStorageTonPendingSendStore, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import { TonProviderError } from '@extension-base/services/ton-provider';
+import { memoryStorageBackend } from './helpers/tonPendingSends';
 import type { TonConnectSessionsRecord } from '@extension-base/services/ton-connect-service/store';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -631,5 +637,80 @@ describe('TON Connect key cleanup', () => {
     await expect(send()).rejects.toThrow('TON account changed');
     expect(raw.every(x => x === 0)).toBe(true);
     expect(beforeSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('TON Connect send whose broadcast may have reached the network', () => {
+  function inDoubt(backend = memoryStorageBackend()) {
+    const ctx = setup({ deployed: true });
+    const store = createStorageTonPendingSendStore(backend as never);
+    let clock = NOW;
+    const tx = { validUntil: NOW + 60, messages: [
+      { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
+    ] };
+    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, () => undefined, () => clock, '-239', store);
+    const sentHash = (call: number) => {
+      const sent = loadMessage((ctx.provider.sendMessage.mock.calls[call][0] as Cell).beginParse());
+      if (sent.info.type !== 'external-in') throw new Error('Expected an external message');
+      return beginCell().store(storeMessage({ ...sent, info: { ...sent.info, importFee: 0n }, init: null }, { forceRef: true }))
+        .endCell().hash().toString('hex');
+    };
+    const keyOpenings = () => ctx.state.keyringService.tonKeyring.mnemonicToKeyPair.mock.calls.length;
+
+    return { ...ctx, store, send, sentHash, keyOpenings, at: (seconds: number) => { clock = seconds; },
+      recorded: () => store.get('mainnet', wallet.address.toRawString()) };
+  }
+
+  async function firstInDoubt(ctx: ReturnType<typeof inDoubt>) {
+    ctx.provider.sendMessage.mockRejectedValueOnce(new TonProviderError('ton_provider_request_failed', 'The operation was aborted'));
+    const error = await ctx.send().then(() => undefined, (e: unknown) => e);
+    return { error, hash: ctx.sentHash(0) };
+  }
+
+  it('reports a timed-out broadcast as an unknown outcome with the message hash, recorded until its valid_until', async () => {
+    const ctx = inDoubt();
+    const { error, hash } = await firstInDoubt(ctx);
+    expect(error).toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(error).toMatchObject({ message: 'ton_broadcast_ambiguous', transactionHash: hash });
+    expect(await ctx.recorded()).toEqual({
+      address: wallet.address.toRawString(), network: 'mainnet', seqno: 7, validUntil: NOW + 60, hash, recordedAt: NOW * 1000,
+    });
+  });
+
+  it('refuses the dApp\'s retry and opens no key while the seqno has not moved and the message has not expired', async () => {
+    const ctx = inDoubt();
+    await firstInDoubt(ctx);
+    ctx.at(NOW + 119);
+    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    expect(ctx.keyOpenings()).toBe(1);
+    expect(ctx.provider.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('reports once that the message in doubt was processed, then lets the next request go', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.provider.getWalletState.mockResolvedValue({ seqno: 8, deployed: true });
+    await expect(ctx.send()).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+    expect(ctx.keyOpenings()).toBe(1);
+    expect(await ctx.recorded()).toBeUndefined();
+    await ctx.send();
+    expect(ctx.provider.sendMessage).toHaveBeenCalledTimes(2);
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('lets a request go once the message in doubt has expired unprocessed', async () => {
+    const ctx = inDoubt();
+    await firstInDoubt(ctx);
+    ctx.at(NOW + 120);
+    await expect(ctx.send()).rejects.toThrow('The request has expired');
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('keeps no record when the provider refused the request outright', async () => {
+    const ctx = inDoubt();
+    const refusal = new TonProviderError('ton_provider_request_failed', 'HTTP 429', 429);
+    ctx.provider.sendMessage.mockRejectedValueOnce(refusal);
+    await expect(ctx.send()).rejects.toBe(refusal);
+    expect(await ctx.recorded()).toBeUndefined();
   });
 });

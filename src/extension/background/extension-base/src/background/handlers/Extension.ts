@@ -114,6 +114,7 @@ import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceipt
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
+import { TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
@@ -2083,7 +2084,8 @@ export default class Extension extends FWExtensionBase {
           status: false,
           ...(ex instanceof IrohaTransactionStatusUnknownError ||
           ex instanceof BitcoinTransactionStatusUnknownError ||
-          ex instanceof SolanaTransactionStatusUnknownError
+          ex instanceof SolanaTransactionStatusUnknownError ||
+          ex instanceof TonTransactionStatusUnknownError
             ? { outcome: 'unknown' as const, transactionHash: ex.transactionHash }
             : {}),
           errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: ex instanceof Error ? ex.message : String(ex) }],

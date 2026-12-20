@@ -1,12 +1,23 @@
 import { describe, expect, it, vi } from 'vitest';
-import { Address, beginCell, type MessageRelaxed } from '@ton/core';
+import { Address, beginCell, loadMessage, storeMessage, type Cell, type MessageRelaxed } from '@ton/core';
 import { makeTonTransfer, quoteTonTransfer } from '@extension-base/api/ton/transfer';
+import {
+  createStorageTonPendingSendStore,
+  isDefiniteTonBroadcastRefusal,
+  TonTransactionStatusUnknownError,
+} from '@extension-base/api/ton/pendingSends';
+import { RegistryNodeTonProvider, TiTonProvider, TonProviderError } from '@extension-base/services/ton-provider';
+import tiResponses from '../fixtures/ton/ti-responses-20261011.json';
+import { memoryStorageBackend } from './helpers/tonPendingSends';
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
 
 function setup(precision = 6, jetton = true, { recipientStatus = 'nonexist', to }: { recipientStatus?: string | Error; to?: string } = {}) {
   const owner = new Address(0, Buffer.alloc(32, 1));
   const recipient = new Address(0, Buffer.alloc(32, 2));
   const jettonWallet = new Address(0, Buffer.alloc(32, 3));
-  const createTransfer = vi.fn((_params: { messages: MessageRelaxed[]; secretKey: Buffer }) => beginCell().endCell());
+  const createTransfer = vi.fn((_params: { messages: MessageRelaxed[]; secretKey: Buffer; seqno: number; timeout?: number }) =>
+    beginCell().endCell());
   const broadcast = vi.fn().mockResolvedValue(undefined);
   const decodeMnemonicVerified = vi.fn().mockResolvedValue('fixture mnemonic');
   const getAccountStatus = vi.fn(async () => {
@@ -473,5 +484,261 @@ describe('universal TON payments', () => {
     await expect(send()).rejects.toThrow('ton_transfer_review_required');
     expect(broadcast).toHaveBeenCalledOnce();
     expect(exportMnemonic).toHaveBeenCalledOnce();
+  });
+});
+
+describe('TON send whose broadcast may have reached the network', () => {
+  // Unix seconds at the first send. The wallet signs each message valid for 60 s.
+  const T = 1_800_000_000;
+  const timeout = () => new TonProviderError('ton_provider_request_failed', 'The operation was aborted');
+
+  function inDoubt(backend = memoryStorageBackend()) {
+    const ctx = setup(9, false);
+    const store = createStorageTonPendingSendStore(backend as never);
+    let clock = T * 1000;
+    // Each signed body names its seqno and expiry, so every message has its own hash.
+    ctx.createTransfer.mockImplementation(({ seqno, timeout: validUntil }) =>
+      beginCell().storeUint(seqno, 32).storeUint(validUntil ?? 0, 32).endCell());
+    const sendWith = (pendingStore = store, amount = '1') => makeTonTransfer(
+      { ...ctx.request, amount, tonTransferPlan: ctx.quote(amount).tonTransferPlan }, ctx.state as never,
+      { pendingStore, now: () => clock });
+    const address = ctx.owner.toRawString();
+    // TEP-467: what explorers find the sent external message by, computed here from the bytes that were sent.
+    const sentHash = (call: number) => {
+      const sent = loadMessage((ctx.broadcast.mock.calls[call][0] as Cell).beginParse());
+      if (sent.info.type !== 'external-in') throw new Error('Expected an external message');
+      return beginCell().store(storeMessage({ ...sent, info: { ...sent.info, importFee: 0n }, init: null }, { forceRef: true }))
+        .endCell().hash().toString('hex');
+    };
+
+    return {
+      ...ctx, backend, store, address, sentHash, sendWith,
+      send: () => sendWith(),
+      at: (seconds: number) => { clock = seconds * 1000; },
+      recorded: () => store.get('mainnet', address),
+    };
+  }
+
+  // The first send times out after it may have reached the network.
+  async function firstInDoubt(ctx: ReturnType<typeof inDoubt>) {
+    ctx.broadcast.mockRejectedValueOnce(timeout());
+    const error = await ctx.send().then(() => undefined, (e: unknown) => e);
+    return { error, hash: ctx.sentHash(0) };
+  }
+
+  it.each([
+    ['a request timeout', timeout()],
+    ['a dropped connection', new TonProviderError('ton_provider_request_failed', 'fetch failed')],
+    ['a 502 from the gateway', new TonProviderError('ton_provider_request_failed', 'HTTP 502', 502)],
+    ['a 500 from the node', new TonProviderError('ton_provider_request_failed', 'sendBoc: rejected', 500)],
+    ['a 408', new TonProviderError('ton_provider_request_failed', 'HTTP 408', 408)],
+    ['an unreadable answer', new TonProviderError('ton_provider_invalid_response', '/api/v2/jsonRPC: not JSON')],
+    ['an error from the client library', new Error('socket hang up')],
+  ])('reports %s as an unknown outcome with the message hash and records it', async (_name, failure) => {
+    const ctx = inDoubt();
+    ctx.broadcast.mockRejectedValueOnce(failure);
+    const error = await ctx.send().then(() => undefined, (e: unknown) => e);
+    const hash = ctx.sentHash(0);
+    expect(hash).toMatch(/^[0-9a-f]{64}$/);
+    expect(error).toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(error).toMatchObject({ message: 'ton_broadcast_ambiguous', transactionHash: hash });
+    expect(ctx.createTransfer.mock.calls[0][0]).toMatchObject({ seqno: 1, timeout: T + 60 });
+    expect(await ctx.recorded()).toEqual({
+      address: ctx.address, network: 'mainnet', seqno: 1, validUntil: T + 60, hash, recordedAt: T * 1000,
+    });
+  });
+
+  it('writes the record before the message leaves the wallet, and removes it once the send succeeds', async () => {
+    const ctx = inDoubt();
+    ctx.broadcast.mockImplementationOnce(async () => {
+      expect(await ctx.recorded()).toMatchObject({ seqno: 1, validUntil: T + 60, hash: ctx.sentHash(0) });
+    });
+    await ctx.send();
+    expect(ctx.broadcast).toHaveBeenCalledOnce();
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('refuses a retry and signs nothing while the seqno has not moved and the message has not expired', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    for (const seconds of [T + 1, T + 60, T + 119]) {
+      ctx.at(seconds);
+      await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    }
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect(ctx.mnemonicToKeyPair).toHaveBeenCalledOnce();
+    expect(ctx.broadcast).toHaveBeenCalledOnce();
+    expect((await ctx.recorded())?.hash).toBe(hash);
+  });
+
+  it('reports once, with the earlier hash, that a message in doubt was processed, then lets the next send go', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    // The network processed the first message: the wallet's seqno moved on. A retry signed now would pay again.
+    ctx.getWalletState.mockResolvedValue({ seqno: 2, deployed: true });
+    ctx.at(T + 5);
+    const reported = await ctx.send().then(() => undefined, (e: unknown) => e);
+    expect(reported).toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(reported).toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect(ctx.broadcast).toHaveBeenCalledOnce();
+    expect(await ctx.recorded()).toBeUndefined();
+
+    await ctx.send();
+    expect(ctx.createTransfer).toHaveBeenCalledTimes(2);
+    expect(ctx.createTransfer.mock.calls[1][0].seqno).toBe(2);
+    expect(ctx.broadcast).toHaveBeenCalledTimes(2);
+  });
+
+  it('lets a send go with the same seqno once the message in doubt has expired unprocessed', async () => {
+    const ctx = inDoubt();
+    await firstInDoubt(ctx);
+    // valid_until is T + 60; with the 60 s margin the message is past doubt from T + 120.
+    ctx.at(T + 120);
+    await ctx.send();
+    expect(ctx.createTransfer).toHaveBeenCalledTimes(2);
+    expect(ctx.createTransfer.mock.calls[1][0]).toMatchObject({ seqno: 1, timeout: T + 180 });
+    expect(ctx.broadcast).toHaveBeenCalledTimes(2);
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('refuses a retry and keeps the record when the seqno cannot be read', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.getWalletState.mockRejectedValueOnce(new Error('provider offline'));
+    ctx.at(T + 600);
+    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect((await ctx.recorded())?.hash).toBe(hash);
+  });
+
+  it('refuses a retry when the provider reports a seqno below the recorded one', async () => {
+    const ctx = inDoubt();
+    await firstInDoubt(ctx);
+    ctx.getWalletState.mockResolvedValue({ seqno: 0, deployed: true });
+    ctx.at(T + 600);
+    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the record for a new store object over the same storage, as after a worker restart', async () => {
+    const backend = memoryStorageBackend();
+    const ctx = inDoubt(backend);
+    const { hash } = await firstInDoubt(ctx);
+    const restarted = createStorageTonPendingSendStore(backend as never);
+    expect(await restarted.get('mainnet', ctx.address)).toMatchObject({ seqno: 1, validUntil: T + 60, hash });
+    const retry = inDoubt(backend);
+    await expect(retry.send()).rejects.toThrow('ton_previous_send_pending');
+    expect(retry.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it('is gated by a record a TON Connect send left for the same wallet and network', async () => {
+    const ctx = inDoubt();
+    await ctx.store.save({ address: ctx.address, network: 'mainnet', seqno: 1, validUntil: T + 300, hash: 'ab'.repeat(32), recordedAt: 0 });
+    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    // The other network's journal entry is separate.
+    expect(await ctx.store.get('testnet', ctx.address)).toBeUndefined();
+    expect(ctx.createTransfer).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['an unverified provider', new TonProviderError('ton_provider_unverified', 'service-info not checked')],
+    ['a read-only provider', new TonProviderError('ton_broadcast_unavailable', 'TI is read-only')],
+    ['a 429', new TonProviderError('ton_provider_request_failed', 'HTTP 429', 429)],
+    ['a 400', new TonProviderError('ton_provider_request_failed', 'HTTP 400', 400)],
+    ['a refused API key', new TonProviderError('ton_provider_request_failed', 'HTTP 401', 401)],
+  ])('reports a definite refusal by %s as a plain failure and keeps no record', async (_name, refusal) => {
+    const ctx = inDoubt();
+    ctx.broadcast.mockRejectedValueOnce(refusal);
+    const error = await ctx.send().then(() => undefined, (e: unknown) => e);
+    expect(error).toBe(refusal);
+    expect(error).not.toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(await ctx.recorded()).toBeUndefined();
+    await ctx.send();
+    expect(ctx.broadcast).toHaveBeenCalledTimes(2);
+  });
+
+  it('sends nothing when the record cannot be written first, or the journal cannot be read', async () => {
+    const ctx = inDoubt();
+    const failing = { ...ctx.store, save: vi.fn(async () => { throw new Error('quota exceeded'); }) };
+    await expect(ctx.sendWith(failing)).rejects.toThrow('ton_send_record_unavailable');
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect(ctx.broadcast).not.toHaveBeenCalled();
+
+    const damaged = inDoubt(memoryStorageBackend({ tonSendsInDoubt: 'damaged' }));
+    await expect(damaged.send()).rejects.toThrow('ton_previous_send_pending');
+    expect(damaged.createTransfer).not.toHaveBeenCalled();
+    expect(damaged.backend.snapshot()).toEqual({ tonSendsInDoubt: 'damaged' });
+  });
+
+  it('refuses a second send from the wallet while the first is still running', async () => {
+    const ctx = inDoubt();
+    let release!: () => void;
+    ctx.broadcast.mockImplementationOnce(() => new Promise<void>((resolve) => { release = resolve; }));
+    const first = ctx.send();
+    await vi.waitFor(() => expect(ctx.broadcast).toHaveBeenCalledOnce());
+    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    release();
+    await first;
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+  });
+});
+
+describe('TON broadcast failures that prove nothing was sent', () => {
+  const boc = beginCell().endCell();
+
+  async function writableTi(answer: () => Promise<Response>) {
+    const fetchFn = vi.fn(async (input: string) => new URL(input).pathname === '/api/indexer/v1/service-info'
+      ? new Response(JSON.stringify({ ...tiResponses.sourceMainnetServiceInfo, readOnly: false }), { status: 200 })
+      : answer());
+    const provider = new TiTonProvider('https://ti.soramitsu.io', 'mainnet', fetchFn);
+    await provider.verify();
+    return provider;
+  }
+
+  it.each([
+    ['HTTP 429', () => Promise.resolve(new Response('{}', { status: 429 })), true],
+    ['HTTP 400', () => Promise.resolve(new Response('{}', { status: 400 })), true],
+    ['a JSON-RPC refusal with code 429', () => Promise.resolve(new Response(JSON.stringify({ ok: false, code: 429 }), { status: 200 })), true],
+    ['HTTP 502', () => Promise.resolve(new Response('{}', { status: 502 })), false],
+    ['a JSON-RPC answer with code 500', () => Promise.resolve(new Response(JSON.stringify({ ok: false, code: 500 }), { status: 200 })), false],
+    ['a JSON-RPC answer without a code', () => Promise.resolve(new Response(JSON.stringify({ ok: false }), { status: 200 })), false],
+    ['an answer that is not JSON', () => Promise.resolve(new Response('<html>', { status: 200 })), false],
+    ['a network failure or timeout', () => Promise.reject(new TypeError('fetch failed')), false],
+  ])('TI: %s is a definite refusal: %s', async (_name, answer, definite) => {
+    const provider = await writableTi(answer);
+    const error = await provider.sendMessage(boc).then(() => undefined, (e: unknown) => e);
+    expect(error).toBeInstanceOf(TonProviderError);
+    expect(isDefiniteTonBroadcastRefusal(error)).toBe(definite);
+  });
+
+  it('TI: a read-only or unverified provider refuses before any request', async () => {
+    const readOnly = new TiTonProvider('https://ti.soramitsu.io', 'mainnet', vi.fn(async () =>
+      new Response(JSON.stringify({ ...tiResponses.sourceMainnetServiceInfo, readOnly: true }), { status: 200 })));
+    await readOnly.verify();
+    expect(isDefiniteTonBroadcastRefusal(await readOnly.sendMessage(boc).catch((e: unknown) => e))).toBe(true);
+    const unverified = new TiTonProvider('https://ti.soramitsu.io', 'mainnet', vi.fn());
+    expect(isDefiniteTonBroadcastRefusal(await unverified.sendMessage(boc).catch((e: unknown) => e))).toBe(true);
+  });
+
+  it.each([
+    ['HTTP 429', new Error('rate limit, node detail', { cause: { status: 429 } }), 429, true],
+    ['HTTP 400', new Error('bad boc, node detail', { cause: { status: 400 } }), 400, true],
+    ['HTTP 500', new Error('node detail', { cause: { status: 500 } }), 500, false],
+    ['a network failure', new Error('node detail', { cause: new TypeError('fetch failed') }), undefined, false],
+    ['an error without a cause', new Error('node detail'), undefined, false],
+  ])('registry node: %s keeps only its status and is a definite refusal: %s', async (_name, failure, status, definite) => {
+    const client = {
+      blockchain: {
+        getBlockchainMasterchainHead: vi.fn(async () => ({ globalId: -239 })),
+        sendBlockchainMessage: vi.fn(async () => { throw failure; }),
+      },
+    };
+    const provider = new RegistryNodeTonProvider('https://tonapi.io', 'mainnet', client as never);
+    await provider.verify();
+    const error = await provider.sendMessage(boc).then(() => undefined, (e: unknown) => e);
+    expect(error).toMatchObject({ code: 'ton_provider_request_failed', status });
+    expect(String((error as Error).message)).not.toContain('node detail');
+    expect(isDefiniteTonBroadcastRefusal(error)).toBe(definite);
   });
 });

@@ -46,6 +46,7 @@ import type { UniversalWalletFunds, UniversalWalletPasswordNetwork } from '@/uti
 import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSends';
 import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 import type { EvmInDoubtSend } from '@extension-base/api/evm/inDoubtSends';
+import type { TonPendingSends } from '@extension-base/api/ton/pendingSends';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type {
   SubstrateNetworkSnapshot,
@@ -1108,6 +1109,8 @@ export type IState = {
   evmInDoubtSends: EvmInDoubtSend[];
   pendingSoraSwaps?: Record<string, import('@extension-base/stores/SoraSwapJournal').SoraSwapRecord>;
   crossChainSendsInDoubt: CrossChainSendRecords;
+  /** TON wallet messages whose broadcast may have reached the network, by network and wallet. */
+  tonSendsInDoubt: TonPendingSends;
   /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */
   hashiTransfers: HashiTransferRecords;
   soraDisclaimerAcceptance: SoraDisclaimerAcceptance;

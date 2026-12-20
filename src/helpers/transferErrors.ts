@@ -46,6 +46,10 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   solana_transaction_failed: 'assets.solanaTransactionFailed',
   solana_transfer_disabled: 'common.featureOff',
   ton_transfer_review_required: 'assets.solanaPlanChanged',
+  ton_broadcast_ambiguous: 'assets.tonBroadcastUnconfirmed',
+  ton_previous_send_pending: 'assets.tonPreviousSendPending',
+  ton_previous_send_processed: 'assets.tonPreviousSendProcessed',
+  ton_send_record_unavailable: 'assets.tonSendRecordUnavailable',
 });
 
 // The account is in the wallet but its key waits for a password or phrase (Account access). Every screen

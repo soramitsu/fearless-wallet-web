@@ -14,6 +14,8 @@ const mocks = vi.hoisted(() => ({
   beforeWrite: undefined as undefined | (() => Promise<void>),
 }));
 
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
 // An in-memory chrome.storage double for `fw:ton:*` that, like BaseExtensionStore.updateAndWait,
 // hands the transform a copy of the stored record and publishes only after the write.
 vi.mock('@extension-base/stores/TonStore', () => {

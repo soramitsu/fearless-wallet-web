@@ -1,7 +1,15 @@
 import { Address, type Cell, SendMode, beginCell, external, internal, storeMessage } from '@ton/core';
 import { sign } from '@ton/crypto';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
-import { TonProviderError, type TonDataProvider } from '@extension-base/services/ton-provider';
+import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import {
+  admitTonSend,
+  broadcastTonSend,
+  getDefaultTonPendingSendStore,
+  tonExternalMessageHash,
+  type TonPendingSendStore,
+} from '@extension-base/api/ton/pendingSends';
+import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
@@ -171,6 +179,9 @@ async function tonBroadcaster(state: State, approved: TonConnectNetwork): Promis
  * sends them. The wallet message expires at the request's `valid_until`, so a message held back by the network can
  * never land later than the dApp allowed. `beforeSend` runs right before the message leaves: from then on a cancel
  * cannot stop it. Returns the base64 BoC of the external message, which TON Connect hands back to the dApp.
+ *
+ * The wallet's Send screen and this path share one record per wallet and network: a message whose broadcast may have
+ * reached the network stops every new send from the wallet until its seqno settles it (see `admitTonSend`).
  */
 export async function sendTonConnectTransaction(
   state: State,
@@ -178,53 +189,75 @@ export async function sendTonConnectTransaction(
   transaction: TonConnectTransaction,
   beforeSend: () => void,
   now: () => number = () => Math.floor(Date.now() / 1000),
-  approved: TonConnectNetwork = '-239'
+  approved: TonConnectNetwork = '-239',
+  pendingStore: TonPendingSendStore = getDefaultTonPendingSendStore()
 ): Promise<string> {
   const signer = captureTonSigner(state, address);
   const { walletContract, assertSender } = signer;
   if (transaction.network !== undefined && transaction.network !== approved) throw new Error('TON network changed');
   const broadcaster = await tonBroadcaster(state, approved);
-  assertSender();
-  const { seqno, deployed } = await broadcaster.getWalletState(walletContract.address);
-  assertSender();
+  const network: TonNetworkKind = approved === '-3' ? 'testnet' : 'mainnet';
+  const sender = walletContract.address.toRawString();
 
-  const body = await withTonSecretKey(signer, (secretKey) => {
-    const timeout = transaction.validUntil ?? now() + 5 * 60;
-
-    if (timeout <= now()) throw new Error('The request has expired');
-
-    return walletContract.createTransfer({
-      seqno,
-      secretKey,
-      timeout,
-      sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
-      messages: transaction.messages.map((message) =>
-        internal({
-          to: message.destination,
-          value: message.amount,
-          bounce: message.bounce,
-          body: message.payload,
-          init: message.stateInit,
-        })
-      ),
+  return withLocalTransferLock(`ton:${network}:${sender}`, 'ton_previous_send_pending', async () => {
+    assertSender();
+    const { seqno, deployed } = await admitTonSend({
+      store: pendingStore,
+      network,
+      address: sender,
+      lookup: () => broadcaster.getWalletState(walletContract.address),
+      afterLookup: assertSender,
+      nowSeconds: now,
     });
-  });
+    assertSender();
 
-  const externalMessage = beginCell()
-    .store(
-      storeMessage(
-        external({
-          to: walletContract.address,
-          init: deployed ? undefined : walletContract.init,
-          body,
-        })
+    let validUntil = 0;
+    const body = await withTonSecretKey(signer, (secretKey) => {
+      const timeout = transaction.validUntil ?? now() + 5 * 60;
+
+      if (timeout <= now()) throw new Error('The request has expired');
+      validUntil = timeout;
+
+      return walletContract.createTransfer({
+        seqno,
+        secretKey,
+        timeout,
+        sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+        messages: transaction.messages.map((message) =>
+          internal({
+            to: message.destination,
+            value: message.amount,
+            bounce: message.bounce,
+            body: message.payload,
+            init: message.stateInit,
+          })
+        ),
+      });
+    });
+
+    const externalMessage = beginCell()
+      .store(
+        storeMessage(
+          external({
+            to: walletContract.address,
+            init: deployed ? undefined : walletContract.init,
+            body,
+          })
+        )
       )
-    )
-    .endCell();
+      .endCell();
 
-  assertSender();
-  beforeSend();
-  await broadcaster.sendMessage(externalMessage);
+    assertSender();
+    await broadcastTonSend({
+      store: pendingStore,
+      record: { address: sender, network, seqno, validUntil, hash: tonExternalMessageHash(walletContract.address, body), recordedAt: now() * 1000 },
+      beforeSend: () => {
+        assertSender();
+        beforeSend();
+      },
+      send: () => broadcaster.sendMessage(externalMessage),
+    });
 
-  return externalMessage.toBoc().toString('base64');
+    return externalMessage.toBoc().toString('base64');
+  });
 }

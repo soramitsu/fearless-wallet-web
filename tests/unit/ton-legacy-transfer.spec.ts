@@ -15,6 +15,8 @@ import type { NetworkJson } from '@extension-base/types';
 import type { TonStoreAccount } from '@extension-base/stores/TonStore';
 
 const mocks = vi.hoisted(() => ({ records: [] as TonStoreAccount[] }));
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
 // Like chrome.storage, the stored TON records arrive after the keyring service is constructed.
 vi.mock('@extension-base/stores/TonStore', () => ({
   tonStore: {

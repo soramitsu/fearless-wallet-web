@@ -1973,7 +1973,7 @@ export default class Extension extends FWExtensionBase {
 
     const substrateAddress = this.state.keyringService.getSubstrateAddress(from);
     const tokenBalance = this.state.balanceService.getTokenBalance(substrateAddress, assetId, relayChain, networkKey);
-    const balance = getBalanceItem(tokenBalance.balances, networkKey)!;
+    const balance = getBalanceItem(tokenBalance.balances, networkKey, assetId)!;
 
     // Estimate with EVM API
     if (isNativeEVMNetwork(networkKey)) {
@@ -2001,7 +2001,7 @@ export default class Extension extends FWExtensionBase {
       }
     } else {
       try {
-        fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state, substrateAddress);
+        fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state, substrateAddress, assetId);
       } catch {
         errors.push({ message: 'common.estimateFeeError', code: TransferErrorCode.TRANSFER_ERROR });
       }
@@ -2027,7 +2027,7 @@ export default class Extension extends FWExtensionBase {
         const network = this.state.networkService.networkMap[networkKey];
         const address = this.state.keyringService.getSubstrateAddress(from);
         const group = this.state.balanceService.getTokenBalance(address, assetId, relayChain, networkKey);
-        const item = getBalanceItem(group.balances, networkKey);
+        const item = getBalanceItem(group.balances, networkKey, assetId);
 
         if (item && reviewedEvmAsset(network, assetId, item, request.approvedEvmAsset) &&
           /^(\d+|0x[\da-f]+)$/i.test(network.chainId.trim()) && BigInt(network.chainId) > 0n &&
@@ -2111,7 +2111,7 @@ export default class Extension extends FWExtensionBase {
       const substrateAddress = this.state.keyringService.getSubstrateAddress(from);
       const tokenBalance = this.state.balanceService.getTokenBalance(substrateAddress, assetId, relayChain, networkKey);
 
-      balance = getBalanceItem(tokenBalance.balances, networkKey)!;
+      balance = getBalanceItem(tokenBalance.balances, networkKey, assetId)!;
     }
 
     let transferProm: Promise<void>;

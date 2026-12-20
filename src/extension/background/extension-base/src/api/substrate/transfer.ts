@@ -12,14 +12,16 @@ import { isSameString } from '@/helpers';
 import { withTimeout } from '@/util/endpointFailover';
 
 export function createExtrinsicTransfer(props: ExtrinsicTransferProps, state: State): Extrinsic {
-  const { amount, tokenBalance, to, networkKey } = props;
+  const { amount, tokenBalance, to, networkKey, assetId } = props;
   const networkKeyLCase = networkKey.toLowerCase();
 
   const api = state.getSubstrateApiMap[networkKeyLCase].api;
 
   if (!api) return null;
 
-  const { precision, type, id } = tokenBalance.balances.find(({ name }) => isSameString(name, networkKey))!;
+  const { precision, type, id } = tokenBalance.balances.find(({ id, name }) =>
+    isSameString(name, networkKey) && (assetId === undefined || id === assetId)
+  )!;
   const ormlOptions = getAssetOptions(id, state.networkService.assetsMap);
   const precisionAmount = getPrecisionValue(amount, precision) as string;
 
@@ -84,9 +86,10 @@ export async function estimateFee(
   amount: string | undefined,
   tokenBalance: TokenGroup,
   state: State,
-  sender: string
+  sender: string,
+  assetId?: string
 ): Promise<string> {
-  const { fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey }, sender, state);
+  const { fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey, assetId }, sender, state);
   return fee.toString();
 }
 
@@ -123,7 +126,7 @@ export async function makeTransfer({
 
   const address = state.keyringService.getSubstrateAddress(from);
   const tokenBalance = state.balanceService.getTokenBalance(address, assetId, undefined, networkKey);
-  const { apiProps, extrinsic, fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey }, address, state);
+  const { apiProps, extrinsic, fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey, assetId }, address, state);
   finalGuard();
   if (fee.gt(approvedMaxFee)) throw new Error('transfer_fee_changed');
   unlockKey?.();

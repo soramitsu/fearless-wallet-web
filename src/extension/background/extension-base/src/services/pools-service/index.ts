@@ -864,8 +864,8 @@ export class PoolsService {
 
       const group1 = this.state.balanceService.getTokenBalance(address, asset1.id, network, network);
       const group2 = this.state.balanceService.getTokenBalance(address, asset2.id, network, network);
-      if (!group1?.balances.some(item => isSameString(item.name, network)) ||
-          !group2?.balances.some(item => isSameString(item.name, network))) return;
+      if (!group1?.balances.some(item => item.id === asset1.id && isSameString(item.name, network)) ||
+          !group2?.balances.some(item => item.id === asset2.id && isSameString(item.name, network))) return;
 
       const accountLiquidityPool = this.getAccountLiquidityPool(asset1.currencyId!, asset2.currencyId!);
 

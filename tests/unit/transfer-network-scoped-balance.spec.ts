@@ -1,6 +1,8 @@
 import { APIItemState } from '@extension-base/api/types/networks';
 import BalanceService from '@extension-base/services/balance-service';
 import { makeTransfer } from '@extension-base/api/substrate/transfer';
+import { getSoraAsset } from '@extension-base/api/substrate/sora';
+import { getBalanceItem } from '@extension-base/background/handlers/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { TokenGroup } from '@extension-base/background/types/types';
@@ -75,6 +77,34 @@ describe('background token lookup with a shared registry id', () => {
     expect(service.getTokenBalance(ADDRESS, DOT, 'polkadot').balances[0].name).toBe('polkadot');
     // An unknown network falls back instead of failing.
     expect(service.getTokenBalance(ADDRESS, DAI, 'ethereum', 'Optimism').balances[0].name).toBe('arbitrum one');
+  });
+
+  // local-selection supplement: the group search and the row search must agree on the asset.
+  it('returns the requested asset\'s row, never a shadowing or other-network row', () => {
+    const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
+    const bridged = '0x0000000000000000000000000000000000000bad';
+    const shadowed = group(USDT, 'Ethereum', 'ethereum', '5');
+    shadowed.balances.unshift({ ...shadowed.balances[0], id: bridged, precision: 18, transferable: '900' });
+    const elsewhere = group(DAI, 'Arbitrum One', 'ethereum', '1');
+    elsewhere.balances.push({ ...elsewhere.balances[0], id: bridged, name: 'op mainnet', precision: 6 });
+    const service = serviceWith([shadowed, elsewhere]);
+
+    const usdt = service.getTokenBalance(ADDRESS, USDT, 'ethereum', 'Ethereum');
+    expect(getBalanceItem(usdt.balances, 'Ethereum', USDT)).toMatchObject({ id: USDT, precision: 10, transferable: '5' });
+
+    // No group holds DAI on OP Mainnet. The fallback group's OP Mainnet row is another asset and is not used.
+    const dai = service.getTokenBalance(ADDRESS, DAI, 'ethereum', 'OP Mainnet');
+    expect(getBalanceItem(dai.balances, 'OP Mainnet', DAI)).toBeUndefined();
+  });
+
+  it('builds a SORA asset from the requested asset\'s row', () => {
+    const xor = { name: 'SORA Mainnet', id: 'xor', currencyId: '0x0200000000', symbol: 'XOR', precision: 18 } as BalanceItem;
+    const other = { ...xor, id: 'other', currencyId: '0x02bad', precision: 6 } as BalanceItem;
+    const tokenBalance = { balances: [other, xor] } as unknown as TokenGroup;
+
+    expect(getSoraAsset({ assetId: 'xor', network: 'SORA Mainnet', tokenBalance })).toMatchObject({
+      address: '0x0200000000', decimals: 18,
+    });
   });
 
   it('builds a Polkadot AssetHub DOT transfer from the AssetHub balance', async () => {

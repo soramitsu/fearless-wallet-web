@@ -299,7 +299,10 @@ describe('background transfer results and fee approval', () => {
     const extension = extensionWith(vi.fn(), vi.fn());
     const transfer = request({ from: 'sender', networkKey: 'Relay', approvedMaxFee: '0.01' });
     await expect(extension.checkTransfer(transfer)).resolves.toMatchObject({ errors: [{ message: 'common.estimateFeeError' }] });
-    expect(substrate.estimateFee).toHaveBeenCalledWith('Relay', transfer.to, transfer.amount, expect.anything(), expect.anything(), 'from');
+    // The asset id selects the requested asset's row in its symbol group.
+    expect(substrate.estimateFee).toHaveBeenCalledWith(
+      'Relay', transfer.to, transfer.amount, expect.anything(), expect.anything(), 'from', transfer.assetId
+    );
     await expect(extension.makeTransfer('id', transfer)).resolves.toEqual({ status: true });
     expect(substrate.makeTransfer).toHaveBeenCalledWith(expect.objectContaining({ approvedMaxFee: '0.01' }));
   });

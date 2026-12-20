@@ -38,6 +38,8 @@ type ExtrinsicTransferProps = {
   amount: string | undefined;
   networkKey: NetworkName;
   tokenBalance: TokenGroup;
+  // The asset being sent. A symbol group can hold other assets' rows on the same network.
+  assetId?: string;
 };
 
 type Extrinsic = Nullable<SubmittableExtrinsic<'promise'>>;

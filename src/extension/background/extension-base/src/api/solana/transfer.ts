@@ -1127,7 +1127,8 @@ function findSolanaTokenBalanceItem(
   try {
     const tokenGroup = state.balanceService.getTokenBalance(accountAddress, assetId, 'solana');
 
-    return tokenGroup?.balances?.find(({ name }) => isSameString(name, networkKey));
+    // The requested mint's own row: the group can hold another token's row on this network.
+    return tokenGroup?.balances?.find(({ id, name }) => id === assetId && isSameString(name, networkKey));
   } catch {
     return undefined;
   }

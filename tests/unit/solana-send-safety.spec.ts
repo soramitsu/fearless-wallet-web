@@ -324,6 +324,20 @@ describe('Solana rent and balance checks', () => {
     ).rejects.toThrow('solana_insufficient_token_balance');
   });
 
+  // local-selection supplement: a symbol group can hold another token's row on the same network before this one.
+  it('reads the requested mint\'s own row when another token\'s row on the network comes first', async () => {
+    const other = { ...tokenBalance(), id: otherMint, solanaTokenMint: otherMint, precision: 9 };
+    const state = createState();
+    vi.mocked(state.balanceService.getTokenBalance).mockReturnValue(
+      { balances: [other, tokenBalance()], groupId: tokenMint, relayChain: 'solana' } as never
+    );
+
+    const quote = await quoteSolanaTransfer(tokenParams({ state }), createClient());
+
+    expect(quote.unavailableReason).toBeUndefined();
+    expect(quote.maxSendable).toBe('100');
+  });
+
   it('reports problems in a quote instead of throwing', async () => {
     const quote = await quoteSolanaTransfer(
       solParams({ to: recipientTokenAccount }),

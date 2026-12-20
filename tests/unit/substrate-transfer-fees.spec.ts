@@ -12,7 +12,7 @@ const network = 'Relay';
 const balance = { name: network, id: 'token', symbol: 'TEST', type: 'normal', precision: 6 };
 const token = { balances: [balance] } as unknown as TokenGroup;
 
-function setup() {
+function setup(group: TokenGroup = token) {
   const paymentInfo = vi.fn().mockResolvedValue({ partialFee: '9007199254740993' });
   const extrinsic = { paymentInfo };
   const transfer = vi.fn(() => extrinsic);
@@ -21,15 +21,16 @@ function setup() {
   const keyringService = { getSubstrateAddress: () => 'sender', walletResetRevision: 0 };
   const state = {
     keyringService,
-    balanceService: { getTokenBalance: () => token },
+    balanceService: { getTokenBalance: () => group },
     getSubstrateApiMap: { relay: connection },
     networkService: {
       networksGithub: [{ name: network, assets: [{ precision: 18 }] }],
       getNetworkJson: () => ({ chainId: 'chain' }),
-      assetsMap: [balance],
+      // Every row of the group is a registered asset.
+      assetsMap: group.balances,
     },
   } as unknown as State;
-  const quote = () => estimateFee(network, 'recipient', '2', token, state, 'sender');
+  const quote = () => estimateFee(network, 'recipient', '2', group, state, 'sender', balance.id);
   const send = (approvedMaxFee: string, unlockKey?: () => void) => makeTransfer({
     state, isMobile: false, networkKey: network, from: 'sender', to: 'recipient', assetId: balance.id,
     amount: '2', approvedMaxFee, unlockKey,
@@ -39,6 +40,27 @@ function setup() {
 
 describe('Substrate transfer pricing and confirmation', () => {
   afterEach(() => { vi.clearAllMocks(); vi.useRealTimers(); });
+
+  // local-selection supplement: a symbol group can hold rows of other assets on the same network, and a group found
+  // by id on another network can hold an unrelated row on this one. The send must use the requested asset's row.
+  it('prices and sends the requested asset when another asset\'s row on the network comes first', async () => {
+    const shadow = { name: network, id: 'other-token', symbol: 'TEST', type: 'normal', precision: 12 };
+    const { quote, send, transfer } = setup({ balances: [shadow, balance] } as unknown as TokenGroup);
+    expect(await quote()).toBe('0.009007199254740993');
+    await send('1');
+    expect(transfer.mock.calls).toEqual([['recipient', '2000000'], ['recipient', '2000000']]);
+    expect(signAndSendExtrinsic).toHaveBeenCalledOnce();
+  });
+
+  it('sends nothing when the group holds only another asset\'s row on the network', async () => {
+    const unrelated = { name: network, id: 'other-token', symbol: 'TEST', type: 'normal', precision: 12 };
+    const elsewhere = { ...balance, name: 'Other network' };
+    const { quote, send, transfer } = setup({ balances: [elsewhere, unrelated] } as unknown as TokenGroup);
+    await expect(quote()).rejects.toThrow('transfer_fee_unavailable');
+    await expect(send('1')).rejects.toThrow('transfer_fee_unavailable');
+    expect(transfer).not.toHaveBeenCalled();
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
 
   it('asks for the sender’s fee and keeps each native unit, including above the safe integer limit', async () => {
     const { paymentInfo, quote } = setup();

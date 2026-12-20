@@ -210,6 +210,30 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     expect(service.getPair(address)).toBeNull();
   });
 
+  it('clears the master password and live pair when the protocol session clear throws after the reset is stored', async () => {
+    const address = await native();
+    service.clearProtocolSession = vi.fn((): Promise<void> => { throw new Error('Public clear failure'); });
+    const result = track(service.resetWallet());
+    await drain();
+    expect(await result).toEqual({ value: true });
+    expect(service.clearProtocolSession).toHaveBeenCalledOnce();
+    expect(service.getPassword()).toBe('');
+    expect(service.hasMasterPassword).toBe(false);
+    expect(service.getPair(address)).toBeNull();
+    expect(fixture.data['fw:keyring']).toBeUndefined();
+  });
+
+  it('reports a stored reset as done when the protocol session clear rejects', async () => {
+    const address = await native();
+    service.clearProtocolSession = vi.fn(async () => { throw new Error('Public clear failure'); });
+    const result = track(service.resetWallet());
+    await drain();
+    expect(await result).toEqual({ value: true });
+    expect(service.getPassword()).toBe('');
+    expect(service.getPair(address)).toBeNull();
+    expect(fixture.data['fw:keyring']).toBeUndefined();
+  });
+
   it.each(['sr25519', 'ed25519', 'ecdsa', 'ethereum'] as const)('keeps exact %s encrypted records in recoverable archives after reset', async (type) => {
     const address = await native(type);
     const storageKey = accountStoreKey(service.getPair(address)!);

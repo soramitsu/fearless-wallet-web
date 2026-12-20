@@ -163,6 +163,17 @@ export class KeyringService {
   clearProtocolSession?: () => Promise<void>;
   private sessionExpiryCheck?: () => void;
 
+  // Runs only after storage has committed a password change or a reset. A throw or rejection here must not stop
+  // memory from following that commit or turn it into a reported failure, so this never throws or rejects. It
+  // resolves false when the clear failed.
+  private startProtocolSessionClear(): Promise<boolean> {
+    try {
+      return Promise.resolve(this.clearProtocolSession?.()).then(() => true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
+
   setSessionExpiryCheck(check: () => void): void {
     this.sessionExpiryCheck = check;
   }
@@ -1697,7 +1708,7 @@ export class KeyringService {
       this.resetRevision = (this.resetRevision ?? 0) + 1;
       this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
       let committed = false;
-      let clearing: Promise<void> | undefined;
+      let clearing: Promise<boolean> | undefined;
       try {
         await beforeReset?.();
         // The handler clears State/Sora too. Direct callers still acknowledge
@@ -1716,7 +1727,7 @@ export class KeyringService {
           return mutation;
         }, () => {
           committed = true;
-          clearing = this.clearProtocolSession?.();
+          clearing = this.startProtocolSessionClear();
           // Memory changes only after storage acknowledges every archive/removal.
           try {
             for (const pair of pairs) { pair.lock(); keyring.keyring.removePair(pair.address); }
@@ -1741,7 +1752,8 @@ export class KeyringService {
         return committed;
       } finally {
         this.resetting = false;
-        await clearing;
+        // The wallet is erased whatever happens to the protocol sessions, so a failed clear is only logged.
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
       }
     });
     this.resetWork = work;

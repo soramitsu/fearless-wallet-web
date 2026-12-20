@@ -1,4 +1,5 @@
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
+import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { getPrecisionValue } from '@extension-base/api/substrate';
 import { BasicTxErrorCode, TransferErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
 import { storage } from '@extension-base/stores/Storage';
@@ -365,6 +366,8 @@ async function signAndTrackCrossChain(
   ledger: CrossChainSendLedger
 ): Promise<BasicTxResponse> {
   const { isMobile, callback } = props;
+  // Captured before the first await: a reset, lock or new authentication from here on stops the send.
+  const sessionGuard = captureWalletResetGuard(state);
 
   await refreshCrossChainOriginBalance(props, state);
   const initial = assertReviewedRouteAndAccount(props, state);
@@ -413,6 +416,14 @@ async function signAndTrackCrossChain(
   // Written before the extrinsic leaves the wallet; without it the send does not happen.
   const record = await sendRecordFor(props, address, extrinsic, initial.apiProps.api as unknown as CrossChainSendResolutionApi);
   await ledger.record(record);
+  try {
+    // The journal write can outlast a lock or reset. The signed extrinsic leaves only from the session that signed it.
+    sessionGuard();
+  } catch (error) {
+    // It never left the wallet, so its record would only block this route until it expires.
+    await ledger.clear(address, props.routeId, record.hash).catch(() => undefined);
+    throw error;
+  }
 
   const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic);
   if (settlesCrossChainSendRecord(outcome)) {

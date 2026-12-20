@@ -402,6 +402,26 @@ describe('makeCrossChain', () => {
     expect(h.extrinsic.send).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['locks', { keyringIsLocked: true }],
+    ['locks and unlocks again', { walletAuthenticationRevision: 1 }],
+    ['is reset', { walletResetRevision: 1 }],
+  ])('does not send the signed extrinsic when the wallet %s while the send is recorded', async (_, change) => {
+    const { ledger, store, stored } = memoryLedger();
+    const h = harness();
+    const save = store.save.getMockImplementation()!;
+    store.save.mockImplementationOnce(async (records: CrossChainSendRecords) => {
+      await save(records);
+      Object.assign(h.state.keyringService, change);
+    });
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toThrow('Wallet changed during transfer');
+    expect(h.extrinsic.send).not.toHaveBeenCalled();
+    expect(h.callback).not.toHaveBeenCalled();
+    // It never left, so the route is not blocked by its record.
+    expect(stored()).toEqual({});
+  });
+
   it('does not sign when the fee changed after the user confirmed it', async () => {
     const { ledger } = memoryLedger();
     const h = harness();

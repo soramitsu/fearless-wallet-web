@@ -301,7 +301,7 @@ export class KeyringService {
 
   constructor(eventService: EventService) {
     this.currentAccountReady = eventService.waitCryptoReady.then(() => this.restoreCurrentAccount());
-    void this.currentAccountReady.catch(console.error);
+    void this.currentAccountReady.catch(() => console.error('Could not restore the selected account'));
   }
 
   // A failed read rejects instead of leaving start-up waiting; start-up calls this again.
@@ -316,10 +316,10 @@ export class KeyringService {
         // A cancelled mobile selection whose compensation failed cannot regain
         // authority after worker restart, even if the SDK retains its old session.
         retired = !sessionIsApproved(await new WalletConnectRetiredSessions().readPolicy(), currentAccount.wcTopic);
-      } catch (error) {
+      } catch {
         // A retirement record that cannot be read or parsed leaves this mobile wallet unselected,
         // without writing, instead of keeping every start from opening the wallet.
-        console.error(error);
+        console.error('Could not read the WalletConnect retirement record');
         unconfirmed = true;
       }
     }
@@ -1110,8 +1110,8 @@ export class KeyringService {
     return this.tonKeyring.vault.exclusive(async () => {
       try {
         return await this.writeBackDeletedWallet(id);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('Could not restore the deleted wallet');
         return { ok: false, code: 'storage_failed' };
       }
     });
@@ -1664,8 +1664,8 @@ export class KeyringService {
       this.access.scheduleScan(password);
 
       return true;
-    } catch (e) {
-      console.info(e);
+    } catch {
+      console.info('Could not unlock the wallet');
 
       return false;
     }
@@ -1762,8 +1762,8 @@ export class KeyringService {
           }
         });
         return true;
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('Could not finish the wallet reset');
         // Once storage has archived and removed the wallet the reset is done, whatever failed in memory after it.
         // Reported with the wallet locked, as in 3.0.6: a retry would find no stored record for the keys still in
         // memory, and a restart reads the stored state.
@@ -1856,9 +1856,9 @@ export class KeyringService {
 
     try {
       for (const candidate of opened) await upgradeLegacyAccountPassword(candidate, password);
-    } catch (e) {
+    } catch {
       // Each pair commits on its own. One that failed stays pending and can be retried.
-      console.error(e);
+      console.error('Could not move an account to the master password');
     }
 
     if (needsLegacyPasswordMigration(this.getPair(address))) return 'storage_failed';
@@ -1917,8 +1917,8 @@ export class KeyringService {
       try {
         // The same verified copy-and-commit as the legacy upgrade; the record stays a master-password one.
         await upgradeLegacyAccountPassword(pair, password);
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not move the account to the master password');
 
         return { ok: false, code: 'storage_failed' };
       }
@@ -1973,8 +1973,8 @@ export class KeyringService {
 
       try {
         await commitMasterEncryptedCopy(pair, copy);
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not save the account copy from its phrase');
 
         return { ok: false, code: 'storage_failed' };
       }

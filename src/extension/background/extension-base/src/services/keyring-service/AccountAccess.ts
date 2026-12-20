@@ -133,8 +133,8 @@ export class AccountAccessService {
       await this.promptStore.setAndWait(LEGACY_PASSWORD_PROMPT_KEY, { deferredAt: Date.now() });
       this.deferred = true;
       return true;
-    } catch (error) {
-      console.error(error);
+    } catch {
+      console.error('Could not save the deferred password prompt');
       return false;
     }
   }

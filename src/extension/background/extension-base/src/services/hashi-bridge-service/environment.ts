@@ -57,7 +57,13 @@ export function createHashiEnvironment(state: State): HashiEnvironment {
     const current = await ledger.getAndWait('hashiTransfers');
     const previous = legacy ? await legacy.getAndWait('hashiTransfers') : (await storage.get(['hashiTransfers'])).hashiTransfers;
     if (!previous || !Object.keys(previous).length) return current;
-    const records = { ...parseTransferRecords(previous), ...current };
+    // A current entry wins over the legacy row with its ID only when it can be read. An unreadable one would be
+    // dropped by the reader after the legacy store is cleared, losing a transfer that may still be open.
+    const valid = parseTransferRecords(current);
+    const records: HashiTransferRecords = { ...current };
+    for (const [id, row] of Object.entries(parseTransferRecords(previous))) {
+      if (!(id in valid)) records[id] = row;
+    }
     await ledger.setAndWait('hashiTransfers', records);
     if (legacy) await legacy.replaceAndWait({}, ['hashiTransfers']);
     else await storage.set({ hashiTransfers: {} });

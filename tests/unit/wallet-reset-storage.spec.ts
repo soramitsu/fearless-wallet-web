@@ -143,6 +143,19 @@ describe('acknowledged whole-wallet reset with retained keys', { timeout: 60_000
     expect(await reopened).toEqual({ value: undefined });
   });
 
+  it('keeps a legacy HASHI transfer whose ID holds an unreadable current entry', async () => {
+    const [id] = Object.keys(legacyTransfers);
+    const unrelated = { id: 'hashi-new-0002', status: 'future-status' };
+    Object.assign(fixture.data, { hashiTransfers: legacyTransfers, 'fw:hashiTransfers': { [id]: { id }, [unrelated.id]: unrelated } });
+    const state = { keyringService: service } as unknown as State;
+    const migrated = track(createHashiEnvironment(state).load());
+    await drain();
+    // The readable legacy row replaces the broken entry; other current entries are kept as they were.
+    expect(await migrated).toEqual({ value: { ...legacyTransfers, [unrelated.id]: unrelated } });
+    expect(fixture.data['fw:hashiTransfers']).toEqual({ ...legacyTransfers, [unrelated.id]: unrelated });
+    expect(fixture.data.hashiTransfers).toBeUndefined();
+  });
+
   it.each([false, true])('permanently invalidates an admitted transfer when actual reset starts (prerequisite fails: %s)', async fails => {
     const address = await native();
     const guard = captureWalletResetGuard({ keyringService: service } as State);

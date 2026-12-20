@@ -395,7 +395,9 @@ describe('Solana token rows when the token accounts cannot be read', () => {
     Object.assign(state, { balanceService });
     balanceService.balanceMap[ADDRESS] = getMockAssets(networkMap, WalletEcosystem.Solana);
     const getBalances = vi.fn(async () => answers.shift()!);
-    const solana = new SolanaBalanceService(state, { getBalances });
+    // A left-out token's accounts are read again before it is zeroed; here they are closed.
+    const getTokenAccounts = vi.fn(async (addresses: string[]) => addresses.map(() => null));
+    const solana = new SolanaBalanceService(state, { getBalances, getTokenAccounts });
     const fetch = () => solana.fetchBalance({ address: ADDRESS, solanaAddress: WALLET, networks: ['solana'] });
     const balanceOf = (id: string) =>
       balanceService.balanceMap[ADDRESS].flatMap(({ balances }) => balances).find((balance) => balance.id === id && balance.name === 'Solana');
@@ -424,7 +426,7 @@ describe('Solana token rows when the token accounts cannot be read', () => {
     warn.mockRestore();
   });
 
-  it('still zeroes a token that a complete read no longer lists', async () => {
+  it('still zeroes a token that a complete read no longer lists and whose account is closed', async () => {
     const { fetch, balanceOf } = startBackground([response('2.5', [usdc]), response('2.5', [])]);
 
     await fetch();

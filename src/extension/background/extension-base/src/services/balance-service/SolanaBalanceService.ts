@@ -18,9 +18,13 @@ import type { NetworkJson } from '@extension-base/types';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { isSameString } from '@/helpers';
 import { withRequestTimeout } from '@/util/endpointFailover';
+import { deriveAssociatedTokenAddress, SPL_TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS } from '@/util/solanaAddress';
 
 type SolanaBalanceClient = Pick<SolanaIndexerClient, 'getBalances'> &
-  Partial<Pick<SolanaIndexerClient, 'getTokenMetadataBatch' | 'verifyServiceInfo'>>;
+  Partial<Pick<SolanaIndexerClient, 'getTokenMetadataBatch' | 'verifyServiceInfo'>> & {
+    // Reads token accounts by address (solanaRpcBalances.ts). Null where an account is closed or not a token account.
+    getTokenAccounts?: (addresses: string[]) => Promise<Array<SolanaTokenBalance | null>>;
+  };
 type SolanaTokenMetadataByMint = Record<string, SolanaTokenMetadata | undefined>;
 
 const SOLANA_FALLBACK_NETWORK = 'Solana';
@@ -122,6 +126,9 @@ export default class SolanaBalanceService {
       const { native, tokens, tokensUnavailable } = await client.getBalances(wallet);
       const aggregatedTokens = this.aggregateTokenBalances(tokens);
       const metadataByMint = await this.getTokenMetadataByMint(client, aggregatedTokens);
+      const unconfirmed = tokensUnavailable
+        ? new Set<string>()
+        : await this.unconfirmedOmissions(client, wallet, address, network, new Set(aggregatedTokens.map(({ mint }) => mint)));
       const nativeBalance = {
         balance: native.uiAmountString,
         network: network.name,
@@ -142,8 +149,10 @@ export default class SolanaBalanceService {
         address,
         network: network.name,
         observedAssetIds: aggregatedTokens.map(({ mint }) => mint),
-        includes: ({ isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility,
+        includes: ({ id, isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility && !unconfirmed.has(id),
       });
+      // A left-out token whose absence was not confirmed keeps its last amount, marked as not updated.
+      const kept = unconfirmed.size ? this.markCachedBalancesErrored(address, network, ({ id }) => unconfirmed.has(id)) : [];
 
       return [
         nativeBalance,
@@ -152,6 +161,7 @@ export default class SolanaBalanceService {
           network: network.name,
           assetId: mint,
         })),
+        ...kept,
       ];
     } catch {
       const cachedBalances = this.markCachedBalancesErrored(address, network);
@@ -168,6 +178,65 @@ export default class SolanaBalanceService {
 
       return [];
     }
+  }
+
+  /**
+   * The tokens the wallet held that a successful owner listing left out, and whose absence is not confirmed: one of
+   * their accounts still holds them for this owner, or their accounts could not be read again. Some nodes answer the
+   * owner listing with an incomplete list, so a listing alone must not turn a held token into 0.
+   */
+  private async unconfirmedOmissions(
+    client: SolanaBalanceClient,
+    owner: string,
+    address: string,
+    network: NetworkJson,
+    observed: Set<string>
+  ): Promise<Set<string>> {
+    const omitted = (this.state.balanceService.balanceMap[address] ?? [])
+      .flatMap(({ balances }) => balances)
+      .filter((item) => item.type === 'solana' && !item.isNative && !item.isUtility && isSameString(item.name, network.name) &&
+        !observed.has(item.id) && /[1-9]/u.test(item.total ?? ''));
+    if (!omitted.length) return new Set();
+
+    const candidates = new Map(omitted.map((item) => [item.id, this.tokenAccountCandidates(owner, item)]));
+    const accounts = [...new Set([...candidates.values()].flat())];
+    let reread: Map<string, SolanaTokenBalance | null> | undefined;
+    if (accounts.length && client.getTokenAccounts) {
+      try {
+        const tokens = await client.getTokenAccounts(accounts);
+        reread = new Map(accounts.map((account, index) => [account, tokens[index] ?? null]));
+      } catch {
+        console.warn('Solana token accounts could not be read again');
+      }
+    }
+
+    return new Set(omitted.filter((item) => {
+      const own = candidates.get(item.id) ?? [];
+      // Nothing to read again: the listing is all there is.
+      if (!own.length) return false;
+      if (!reread) return true;
+      const mint = item.solanaTokenMint ?? item.id;
+
+      return own.some((account) => {
+        const token = reread!.get(account);
+        return !!token && token.mint === mint && token.owner === owner && token.amount !== '0';
+      });
+    }).map(({ id }) => id));
+  }
+
+  /** Where the owner can hold a token: its last known accounts and its associated accounts. */
+  private tokenAccountCandidates(owner: string, item: BalanceItem): string[] {
+    const known = item.solanaTokenAccountAddresses ?? (item.solanaTokenAccountAddress ? [item.solanaTokenAccountAddress] : []);
+    const programs = item.solanaTokenProgramId ? [item.solanaTokenProgramId] : [SPL_TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS];
+    const associated = programs.flatMap((tokenProgramId) => {
+      try {
+        return [deriveAssociatedTokenAddress({ mint: item.solanaTokenMint ?? item.id, owner, tokenProgramId })];
+      } catch {
+        return [];
+      }
+    });
+
+    return [...new Set([...known, ...associated])];
   }
 
   private async ensureServiceInfoVerified(client: SolanaBalanceClient): Promise<void> {

@@ -179,6 +179,25 @@ export function createSolanaRpcBalanceClient(rpc: SolanaRpcBalanceSource) {
       };
     },
 
+    /**
+     * Reads the given token accounts directly, not through the owner listing, to check what a listing left out. Null
+     * where an account is closed or is not a token account. Same batch size as the mint reads below.
+     */
+    async getTokenAccounts(addresses: string[]): Promise<Array<SolanaTokenBalance | null>> {
+      const accounts: Array<SolanaParsedAccount | null> = [];
+      for (let start = 0; start < addresses.length; start += 10) {
+        accounts.push(...await rpc.getMultipleAccounts(addresses.slice(start, start + 10)));
+      }
+      if (accounts.length !== addresses.length) throw new Error('solana_token_accounts_unavailable');
+
+      return addresses.map((address, index) => {
+        const account = accounts[index];
+        if (!account || (account.owner !== SPL_TOKEN_PROGRAM_ADDRESS && account.owner !== TOKEN_2022_PROGRAM_ADDRESS)) return null;
+
+        return toTokenBalance(address, account, account.owner);
+      });
+    },
+
     async getTokenMetadataBatch(mints: string[]): Promise<SolanaTokenMetadataBatchResponse> {
       const syncedAt = Date.now();
       // Mainnet PublicNode rejects larger requests. Preserve request order across batches.

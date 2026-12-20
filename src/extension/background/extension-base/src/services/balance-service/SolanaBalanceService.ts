@@ -76,8 +76,10 @@ export default class SolanaBalanceService {
       return await withRequestTimeout(
         async (signal): Promise<UniversalWalletFunds> => {
           let balances;
+          let reader: SolanaBalanceClient;
           if (this.injectedClient) {
             await this.ensureServiceInfoVerified(this.injectedClient);
+            reader = this.injectedClient;
             balances = await this.injectedClient.getBalances(address);
           } else {
             const rpc = createSolanaPortfolioRpc({
@@ -89,11 +91,13 @@ export default class SolanaBalanceService {
             });
             const lamports = await rpc.getBalance(address);
             if (lamports > 0) return 'funded';
-            balances = await createSolanaRpcBalanceClient(rpc).getBalances(address, lamports);
+            const rpcReader = createSolanaRpcBalanceClient(rpc);
+            reader = rpcReader;
+            balances = await rpcReader.getBalances(address, lamports);
           }
           const { native, tokens, tokensUnavailable } = balances;
           if (BigInt(native.lamports) > 0n || tokens.some(({ amount }) => amount !== '0')) return 'funded';
-          return tokensUnavailable ? 'unknown' : 'empty';
+          return tokensUnavailable ? 'unknown' : await this.confirmEmpty(reader, address, network);
         },
         SOLANA_FUNDS_PROBE_TIMEOUT_MS,
         () => new Error('solana_funds_probe_timeout')
@@ -178,6 +182,41 @@ export default class SolanaBalanceService {
 
       return [];
     }
+  }
+
+  /**
+   * An empty listing is checked against the accounts where the owner is known or expected to hold tokens before the
+   * address is reported empty: some nodes leave holdings out of the listing, and an empty address can be switched
+   * away from. Funded if one of them holds a token for this owner; unknown if they cannot be read.
+   */
+  private async confirmEmpty(client: SolanaBalanceClient, owner: string, network: NetworkJson): Promise<UniversalWalletFunds> {
+    const accounts = this.knownTokenAccounts(owner, network);
+    if (!accounts.length) return 'empty';
+    if (!client.getTokenAccounts) return 'unknown';
+    const tokens = await client.getTokenAccounts(accounts);
+
+    return tokens.some((token) => !!token && token.owner === owner && token.amount !== '0') ? 'funded' : 'empty';
+  }
+
+  /**
+   * The owner's associated accounts for the network's registry tokens, and the accounts the balance cache recorded
+   * for tokens of the wallets that use this Solana address. Other wallets' accounts are left out of the read.
+   */
+  private knownTokenAccounts(owner: string, network: NetworkJson): string[] {
+    const keys = new Set([owner]);
+    for (const account of this.state.keyringService?.getAllMainAccounts?.() ?? []) {
+      const publicAccounts = account.meta.universalWallet?.publicAccounts ?? [];
+      if (publicAccounts.some(({ ecosystem, address }) => ecosystem === 'solana' && address === owner)) keys.add(account.address);
+    }
+    const registry = network.assets
+      .filter(({ isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility)
+      .map(({ id, currencyId }) => ({ id: currencyId ?? id }) as BalanceItem);
+    const cached = [...keys]
+      .flatMap((key) => this.state.balanceService.balanceMap[key] ?? [])
+      .flatMap(({ balances }) => balances)
+      .filter((item) => item.type === 'solana' && !item.isNative && !item.isUtility && isSameString(item.name, network.name));
+
+    return [...new Set([...registry, ...cached].flatMap((item) => this.tokenAccountCandidates(owner, item)))];
   }
 
   /**

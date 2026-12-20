@@ -707,4 +707,48 @@ describe('SolanaBalanceService funds probe (Universal Wallet password)', () => {
     expect(client.getBalances).toHaveBeenCalledWith(WALLET);
     expect(updateBalanceStore).not.toHaveBeenCalled();
   });
+
+  // The provider lists no accounts, while the owner's USDC account holds 900 raw units.
+  it('reads known token accounts again before reporting an empty listing as empty', async () => {
+    const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const { state } = createState();
+    solanaNetwork.assets.push({ id: USDC, currencyId: USDC, type: 'solana', symbol: 'USDC', precision: 6 } as never);
+    const held = { ...tokenBalance(USDC, '0.0009', 6, 'spl-token'), owner: WALLET };
+    const cachedAccount = 'CachedTokenAccount1111111111111111111111111';
+    const otherAccount = 'OtherWalletTokenAccount11111111111111111111';
+    const cached = (address: string, account: string) => [{
+      groupId: 'cached-mint', relayChain: 'solana',
+      balances: [{ id: 'cached-mint', name: 'Solana', type: 'solana', isNative: false, isUtility: false, solanaTokenAccountAddresses: [account] }],
+    }];
+    Object.assign(state.balanceService.balanceMap, {
+      'universal-wallet': cached('universal-wallet', cachedAccount),
+      'other-wallet': cached('other-wallet', otherAccount),
+    });
+    Object.assign(state, { keyringService: { getAllMainAccounts: () => [
+      { address: 'universal-wallet', meta: { universalWallet: { publicAccounts: [{ ecosystem: 'solana', address: WALLET }] } } },
+      { address: 'other-wallet', meta: { universalWallet: { publicAccounts: [{ ecosystem: 'solana', address: 'AnotherOwner1111111111111111111111111111111' }] } } },
+    ] } });
+    const getTokenAccounts = vi.fn(async (addresses: string[]) => addresses.map(() => null as SolanaTokenBalance | null));
+    const client = { getBalances: vi.fn(async () => balancesResponse('0', '0')), getTokenAccounts };
+    const service = new SolanaBalanceService(state, client);
+
+    try {
+      getTokenAccounts.mockImplementationOnce(async (addresses) => addresses.map((_, index) => index === 0 ? held : null));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('funded');
+      const read = getTokenAccounts.mock.calls[0][0];
+      expect(read).toContain(cachedAccount);
+      expect(read).not.toContain(otherAccount);
+      // The associated USDC accounts under both token programs.
+      expect(read.length).toBeGreaterThanOrEqual(3);
+
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('empty');
+      getTokenAccounts.mockImplementationOnce(async (addresses) => addresses.map(() => ({ ...held, owner: 'AnotherOwner1111111111111111111111111111111' })));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('empty');
+      getTokenAccounts.mockRejectedValueOnce(new Error('rpc unavailable'));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('unknown');
+      await expect(new SolanaBalanceService(state, { getBalances: client.getBalances }).probeAddressFunds(WALLET)).resolves.toBe('unknown');
+    } finally {
+      solanaNetwork.assets.pop();
+    }
+  });
 });

@@ -36,7 +36,7 @@ export class StorageWeb {
         const filtered = key.reduce((acc, key) => {
           // Only an absent journal means there are no pending sends. A present, malformed
           // value must still fail validation before another transaction can be signed.
-          if (key === 'bitcoinPendingSends' || key === 'solanaPendingSends') {
+          if (key === 'bitcoinPendingSends' || key === 'solanaPendingSends' || key === 'evmInDoubtSends') {
             if (result === undefined ||
               (Object.prototype.toString.call(result) === '[object Object]' && !Object.hasOwn(result, key))) return acc;
           }

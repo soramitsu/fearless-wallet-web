@@ -20,6 +20,8 @@ const fixture = vi.hoisted(() => ({ state: {} }));
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+// No EVM send of these tests is in doubt: an empty journal, and records are not kept.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
 
 // Unfunded public key; the node is an in-process stub and nothing reaches a network.
 const sender = new Wallet('0x' + '11'.repeat(32));

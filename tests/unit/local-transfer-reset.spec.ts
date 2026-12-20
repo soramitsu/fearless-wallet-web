@@ -11,6 +11,8 @@ const fixture = vi.hoisted(() => ({ state: {} }));
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+// No EVM send of these tests is in doubt: an empty journal, and records are not kept.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
 
 // Polkadot's genesis, which the fixture nodes report.
 const CHAIN_ID = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';

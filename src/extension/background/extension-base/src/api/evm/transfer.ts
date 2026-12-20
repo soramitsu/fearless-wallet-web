@@ -1,6 +1,16 @@
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
+import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import {
+  EVM_PREVIOUS_SEND_PENDING,
+  EvmPreviousSendError,
+  type EvmInDoubtCall,
+  type EvmInDoubtClient,
+  type EvmInDoubtSendStore,
+  getDefaultEvmInDoubtSendStore,
+  resolveEvmInDoubtSend,
+} from '@extension-base/api/evm/inDoubtSends';
 import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
-import { type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
+import { type BasicTxError, type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
 import { state } from '@extension-base/background/handlers';
 import { type BalanceItem } from '@extension-base/api/evm/types';
 import type State from '@extension-base/background/handlers/State';
@@ -174,6 +184,7 @@ interface ReviewedCall {
   value: bigint;
   data: string;
   gasLimit?: bigint;
+  nonce?: number;
 }
 
 // These local sends never request blob fees, delegation or an access list.
@@ -183,6 +194,7 @@ function matchesEvmCall(expected: ReviewedCall, signer: string, transaction: Tra
     transaction.chainId === expected.chainId && transaction.to === expected.to &&
     transaction.value === expected.value && transaction.data === expected.data &&
     transaction.gasLimit > 0n && (expected.gasLimit === undefined || transaction.gasLimit === expected.gasLimit) &&
+    (expected.nonce === undefined || transaction.nonce === expected.nonce) &&
     (transaction.type === 0 || transaction.type === 1 || transaction.type === 2) &&
     (transaction.accessList?.length ?? 0) === 0 && transaction.authorizationList == null && transaction.signature == null;
 }
@@ -196,6 +208,65 @@ function signCheckedCall(owner: string, digest: string, acquireKey: () => string
   return wallet.signingKey.sign(digest);
 }
 
+/** What the node says about an earlier send, for `resolveEvmInDoubtSend`. Each read is bounded. */
+function inDoubtClient(api: EvmProvider, owner: string): EvmInDoubtClient {
+  return {
+    latestNonce: async () => {
+      const answer: unknown = await prepareWithin(api.send('eth_getTransactionCount', [owner, 'latest']));
+
+      if (typeof answer !== 'string' || !/^0x[0-9a-f]{1,13}$/iu.test(answer)) throw new Error('evm_nonce_unavailable');
+      return Number(answer);
+    },
+    receiptStatus: async (hash) => {
+      const receipt: unknown = await prepareWithin(api.send('eth_getTransactionReceipt', [hash]));
+
+      if (receipt === null) return null;
+      if (typeof receipt !== 'object' || String((receipt as { transactionHash?: unknown }).transactionHash).toLowerCase() !== hash)
+        throw new Error('evm_receipt_unavailable');
+      const { status } = receipt as { status?: unknown };
+      if (status === '0x1') return 1;
+      if (status === '0x0') return 0;
+      throw new Error('evm_receipt_unavailable');
+    },
+  };
+}
+
+/** The outcome of an accepted transaction, as its caller reads it: included and succeeded, included and failed, or not known. */
+export type EvmSendConfirmation = 'success' | 'failed' | 'unknown';
+
+export interface EvmSendResult {
+  /** The network has the transaction, or an earlier send of the same call is included. */
+  accepted: boolean;
+  transactionHash: string;
+  /** An earlier send of the same call was included and succeeded: nothing was signed now. */
+  landed?: true;
+  /** The answer of `confirm`, when it was given and the transaction accepted. */
+  confirmation?: EvmSendConfirmation;
+}
+
+/**
+ * What the Send screen is told when an earlier send of the account on the chain stopped this one before signing. Only
+ * for the same transfer is the outcome unknown, with the earlier hash: that send may be this one.
+ */
+export function evmPreviousSendResponse(
+  error: EvmPreviousSendError,
+  code?: TransferErrorCode
+): BasicTxResponse & { status: false; errors: BasicTxError[] } {
+  const errors: BasicTxError[] = [code === undefined ? { message: error.code } : { code, message: error.code }];
+
+  if (error.code === EVM_PREVIOUS_SEND_PENDING && error.sameCall)
+    return { status: false, outcome: 'unknown', transactionHash: error.transactionHash, errors };
+  return error.code === EVM_PREVIOUS_SEND_PENDING
+    ? { status: false, errors }
+    : { status: false, transactionHash: error.transactionHash, errors };
+}
+
+/**
+ * Signs and sends the reviewed call. A send whose outcome stays unknown is remembered (`inDoubtSends.ts`). Until it is
+ * resolved, the account sends nothing else on the chain, and the same call is signed again only with its nonce, so the
+ * network includes at most one of them. `confirm` waits for an accepted transaction's receipt; without it, an accepted
+ * transaction counts as settled.
+ */
 export async function signAndSendEvmTransaction({
   api: web3Api,
   networkKey,
@@ -203,7 +274,13 @@ export async function signAndSendEvmTransaction({
   tx,
   finalGuard,
   approvedMaxFee,
-}: Pick<HandleTransferProps, 'networkKey' | 'acquireKey' | 'tx' | 'finalGuard' | 'approvedMaxFee'> & { api?: EvmProvider }) {
+  confirm,
+  inDoubt = getDefaultEvmInDoubtSendStore(),
+}: Pick<HandleTransferProps, 'networkKey' | 'acquireKey' | 'tx' | 'finalGuard' | 'approvedMaxFee'> & {
+  api?: EvmProvider;
+  confirm?: (hash: string) => Promise<EvmSendConfirmation>;
+  inDoubt?: EvmInDoubtSendStore;
+}): Promise<EvmSendResult> {
   finalGuard?.();
   if (!web3Api) throw new Error(`Unknown network ${networkKey}`);
   if (typeof approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
@@ -220,23 +297,64 @@ export async function signAndSendEvmTransaction({
     data: (tx.data ?? '0x').toLowerCase(),
     gasLimit: tx.gasLimit == null ? undefined : BigInt(tx.gasLimit),
   };
-  // Population only requires the public address. Even a late provider
-  // response after a timeout has no handle to unlock or export a key.
-  const signer = new VoidSigner(expected.owner, web3Api);
-  const populated = await prepareWithin(signer.populateTransaction(tx));
-  const { from, ...unsigned } = populated;
-  if (from != null && getAddress(from) !== signer.address) throw new Error('Transaction from address mismatch');
-  const transaction = Transaction.from(unsigned);
-  if (maximumEvmNetworkFee(transaction) > cap) throw new Error('transfer_fee_changed');
-  if (!matchesEvmCall(expected, signer.address, transaction)) throw new Error('transfer_failed');
-  const digest = transaction.unsignedHash;
-  finalGuard?.();
-  transaction.signature = signCheckedCall(expected.owner, digest, acquireKey, finalGuard);
-  finalGuard?.();
-  const transactionHash = transaction.hash!;
+  const call: EvmInDoubtCall = {
+    owner: expected.owner,
+    chainId: expected.chainId.toString(),
+    call: { to: expected.to, value: expected.value.toString(), data: expected.data },
+  };
 
-  const accepted = await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash);
-  return { accepted, transactionHash };
+  // One send of the account on the chain at a time in this worker; the record orders sends across restarts.
+  const account = JSON.stringify(['evm', call.owner, call.chainId]);
+  return withLocalTransferLock(account, EVM_PREVIOUS_SEND_PENDING, async (): Promise<EvmSendResult> => {
+    const previous = await resolveEvmInDoubtSend(inDoubt, call, inDoubtClient(web3Api, expected.owner));
+    if (previous.kind === 'landed') return { accepted: true, transactionHash: previous.hash, landed: true };
+    if (previous.kind === 'pinned') expected.nonce = previous.nonce;
+    const earlier = previous.kind === 'pinned' ? previous.hashes : [];
+    // Population only requires the public address. Even a late provider
+    // response after a timeout has no handle to unlock or export a key.
+    const signer = new VoidSigner(expected.owner, web3Api);
+    const populated = await prepareWithin(signer.populateTransaction(
+      expected.nonce === undefined ? tx : { ...tx, nonce: expected.nonce }
+    ));
+    const { from, ...unsigned } = populated;
+    if (from != null && getAddress(from) !== signer.address) throw new Error('Transaction from address mismatch');
+    const transaction = Transaction.from(unsigned);
+    if (maximumEvmNetworkFee(transaction) > cap) throw new Error('transfer_fee_changed');
+    if (!matchesEvmCall(expected, signer.address, transaction)) throw new Error('transfer_failed');
+    const digest = transaction.unsignedHash;
+    finalGuard?.();
+    transaction.signature = signCheckedCall(expected.owner, digest, acquireKey, finalGuard);
+    finalGuard?.();
+    const transactionHash = transaction.hash!;
+
+    // Recorded before it leaves the wallet, so that a worker stopped meanwhile still remembers it. With unchanged fees
+    // the retry of a pinned send is the earlier transaction itself, whose record must stay.
+    const forget = (hashes: string[]) => inDoubt.remove(call.owner, call.chainId, hashes).catch(() => undefined);
+    const forgetUnsent = () => earlier.includes(transactionHash) ? Promise.resolve() : forget([transactionHash]);
+    await inDoubt.add(call, transaction.nonce, transactionHash, Date.now());
+    try {
+      finalGuard?.();
+    } catch (error) {
+      await forgetUnsent();
+      throw error;
+    }
+
+    let accepted: boolean;
+    try {
+      accepted = await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash);
+    } catch (error) {
+      // The node refused this transaction. An earlier one with its nonce may still be included.
+      await forgetUnsent();
+      if (previous.kind === 'pinned') return { accepted: false, transactionHash: previous.hash };
+      throw error;
+    }
+    if (!accepted) return { accepted, transactionHash };
+
+    // Either transaction of a pinned nonce has the same effect, and only one can be included.
+    const confirmation = confirm ? await confirm(transactionHash).catch((): EvmSendConfirmation => 'unknown') : undefined;
+    if (confirmation !== 'unknown') await forget([transactionHash, ...earlier]);
+    return confirmation ? { accepted, transactionHash, confirmation } : { accepted, transactionHash };
+  });
 }
 
 export async function handleTransfer({
@@ -249,7 +367,7 @@ export async function handleTransfer({
 }: HandleTransferProps): Promise<void> {
   const web3Api = state.getEvmApi(networkKey)?.api;
   try {
-    const { accepted, transactionHash } = await signAndSendEvmTransaction({
+    const { accepted, transactionHash, landed } = await signAndSendEvmTransaction({
       api: web3Api, networkKey, acquireKey, tx, finalGuard, approvedMaxFee,
     });
     if (!accepted) {
@@ -264,9 +382,16 @@ export async function handleTransfer({
       return;
     }
 
-    callback?.({ status: true });
+    // An earlier send of this transfer is included: it is reported, and nothing new was signed.
+    callback?.(landed ? { status: true, transactionHash } : { status: true });
   } catch (error: unknown) {
     if (WalletResetContextChanged.is(error)) throw new WalletResetContextChanged();
+    if (EvmPreviousSendError.is(error)) {
+      // Nothing was signed, because of the account's earlier send on this chain.
+      callback?.(evmPreviousSendResponse(error, TransferErrorCode.TRANSFER_ERROR));
+
+      return;
+    }
 
     callback?.({
       status: false,

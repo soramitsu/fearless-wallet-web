@@ -1,0 +1,208 @@
+import { getAddress } from 'ethers';
+import { storage } from '@extension-base/stores/Storage';
+import { withJournalLock } from '@extension-base/stores/JournalLock';
+
+/**
+ * An EVM send whose outcome is not known: signed, recorded before it is broadcast, and kept until the network proves
+ * its outcome. There is at most one record per account and chain.
+ *
+ * While the record is unresolved, the account sends nothing else on that chain: an edited amount or a recalculated
+ * maximum is the same payment to the user, but another call, and with a fresh nonce both would be included. Only the
+ * same reviewed call (recipient, value and data) is signed again, with the recorded nonce, so that the network
+ * includes at most one of them. `hashes` holds every transaction signed with that nonce, the first send and each
+ * replacement, because any one of them can be the one included. The record holds only public data.
+ */
+export type EvmInDoubtSend = {
+  /** Checksummed sender address. */
+  owner: string;
+  /** Decimal chain ID. */
+  chainId: string;
+  /** The reviewed call: checksummed `to`, decimal `value`, lowercase hex `data`. */
+  call: { to: string; value: string; data: string };
+  nonce: number;
+  /** Transaction hashes, each 0x and 64 lowercase hex characters, in the order they were signed. */
+  hashes: string[];
+  createdAt: number;
+};
+
+export type EvmInDoubtCall = Pick<EvmInDoubtSend, 'owner' | 'chainId' | 'call'>;
+
+export type EvmInDoubtSendStore = {
+  list: () => Promise<EvmInDoubtSend[]>;
+  /** Adds a signed transaction: to the account's record when it has this call and nonce, otherwise as its record. */
+  add: (call: EvmInDoubtCall, nonce: number, hash: string, createdAt: number) => Promise<void>;
+  /** Forgets these transactions of the account, and its record once it holds none. */
+  remove: (owner: string, chainId: string, hashes: string[]) => Promise<void>;
+};
+
+/** A send was stopped before anything was signed, because of an earlier send of the account on the chain. */
+export const EVM_PREVIOUS_SEND_PENDING = 'evm_previous_send_pending';
+export const EVM_PREVIOUS_SEND_CONFIRMED = 'evm_previous_send_confirmed';
+
+const previousSendErrors = new WeakSet<object>();
+
+/**
+ * Nothing was signed. `pending`: the earlier send can still be included, or the network could not be asked.
+ * `confirmed`: the earlier send was included and succeeded, and this send is another call. `sameCall` says whether
+ * the earlier send is this very transfer, whose outcome is then the earlier one's.
+ */
+export class EvmPreviousSendError extends Error {
+  constructor(
+    readonly code: typeof EVM_PREVIOUS_SEND_PENDING | typeof EVM_PREVIOUS_SEND_CONFIRMED,
+    readonly transactionHash: string,
+    readonly sameCall: boolean
+  ) {
+    super(code);
+    previousSendErrors.add(this);
+  }
+
+  // Identity only: a revoked proxy or an accessor must not be inspected.
+  static is(error: unknown): error is EvmPreviousSendError {
+    return typeof error === 'object' && error !== null && previousSendErrors.has(error);
+  }
+}
+
+const HASH = /^0x[0-9a-f]{64}$/u;
+const DECIMAL = /^(?:0|[1-9][0-9]*)$/u;
+const DATA = /^0x(?:[0-9a-f]{2})*$/u;
+
+const isChecksummed = (value: unknown): value is string => {
+  if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/u.test(value)) return false;
+  try {
+    return getAddress(value) === value;
+  } catch {
+    return false;
+  }
+};
+
+const isInDoubtSend = (value: unknown): value is EvmInDoubtSend => {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
+
+  const record = value as Record<string, unknown>;
+  const call = record.call as Record<string, unknown> | null | undefined;
+
+  return (
+    isChecksummed(record.owner) &&
+    typeof record.chainId === 'string' && DECIMAL.test(record.chainId) && record.chainId !== '0' &&
+    typeof call === 'object' && call !== null && !Array.isArray(call) &&
+    isChecksummed(call.to) &&
+    typeof call.value === 'string' && DECIMAL.test(call.value) &&
+    typeof call.data === 'string' && DATA.test(call.data) &&
+    Number.isSafeInteger(record.nonce) && (record.nonce as number) >= 0 &&
+    Array.isArray(record.hashes) && record.hashes.length > 0 &&
+    record.hashes.every((hash) => typeof hash === 'string' && HASH.test(hash)) &&
+    new Set(record.hashes).size === record.hashes.length &&
+    Number.isSafeInteger(record.createdAt) && (record.createdAt as number) >= 0
+  );
+};
+
+const sameAccount = (record: Pick<EvmInDoubtSend, 'owner' | 'chainId'>, owner: string, chainId: string) =>
+  record.owner === owner && record.chainId === chainId;
+
+export const sameEvmCall = (record: EvmInDoubtCall, call: EvmInDoubtCall): boolean =>
+  record.owner === call.owner && record.chainId === call.chainId && record.call.to === call.call.to &&
+  record.call.value === call.call.value && record.call.data === call.call.data;
+
+export function createStorageEvmInDoubtSendStore(
+  backend: Pick<typeof storage, 'get' | 'set'> = storage
+): EvmInDoubtSendStore {
+  const read = async (): Promise<EvmInDoubtSend[]> => {
+    const { evmInDoubtSends } = await backend.get(['evmInDoubtSends']);
+
+    if (evmInDoubtSends === undefined) return [];
+    if (!Array.isArray(evmInDoubtSends) || !evmInDoubtSends.every(isInDoubtSend) ||
+      new Set(evmInDoubtSends.map(({ owner, chainId }) => `${owner}:${chainId}`)).size !== evmInDoubtSends.length)
+      throw new Error('Invalid saved pending transaction records.');
+    return evmInDoubtSends;
+  };
+  // Serialise read-modify-write across every store over this storage, so two sends never drop each other's record.
+  const update = (change: (records: EvmInDoubtSend[]) => EvmInDoubtSend[]): Promise<void> =>
+    withJournalLock(backend, 'evmInDoubtSends', async () => backend.set({ evmInDoubtSends: change(await read()) }));
+
+  return {
+    list: read,
+    add: (call, nonce, hash, createdAt) => update((records) => {
+      const others = records.filter((record) => !sameAccount(record, call.owner, call.chainId));
+      const existing = records.find((record) => sameAccount(record, call.owner, call.chainId));
+
+      if (existing && existing.nonce === nonce && sameEvmCall(existing, call)) {
+        return existing.hashes.includes(hash)
+          ? records
+          : [...others, { ...existing, hashes: [...existing.hashes, hash] }];
+      }
+      return [...others, { ...call, call: { ...call.call }, nonce, hashes: [hash], createdAt }];
+    }),
+    remove: (owner, chainId, hashes) => update((records) => records.flatMap((record) => {
+      if (!sameAccount(record, owner, chainId)) return [record];
+      const left = record.hashes.filter((hash) => !hashes.includes(hash));
+      return left.length ? [{ ...record, hashes: left }] : [];
+    })),
+  };
+}
+
+let defaultStore: EvmInDoubtSendStore | undefined;
+
+export const getDefaultEvmInDoubtSendStore = (): EvmInDoubtSendStore =>
+  (defaultStore ??= createStorageEvmInDoubtSendStore());
+
+/** What the network says about the earlier send, read in this order: the latest nonce first, then each receipt. */
+export type EvmInDoubtClient = {
+  latestNonce: () => Promise<number>;
+  /** 1 or 0 for an included transaction, null when there is no receipt. Throws when the node cannot tell. */
+  receiptStatus: (hash: string) => Promise<0 | 1 | null>;
+};
+
+export type EvmInDoubtResolution =
+  /** No earlier send of the account on the chain is in doubt: send normally. */
+  | { kind: 'none' }
+  /** The earlier send was this very call, and one of its transactions was included and succeeded: report it. */
+  | { kind: 'landed'; hash: string }
+  /** The earlier send of this call can still be included: sign with its nonce, so that at most one of them is. */
+  | { kind: 'pinned'; nonce: number; hash: string; hashes: string[] };
+
+/**
+ * Resolves the account's earlier send on the chain before a new one is signed. A transaction with a receipt was
+ * included, and settles the nonce for every transaction signed with it; without one, a latest nonce above the
+ * recorded one means another transaction used it, so none of them can be included any more. A settled record is
+ * removed. While the earlier send can still be included, only the same call goes on, with its nonce; any other send is
+ * refused. A success is reported once: as this send's outcome for the same call, otherwise by refusing this send.
+ * Any lookup failure signs nothing and keeps the record.
+ */
+export async function resolveEvmInDoubtSend(
+  store: EvmInDoubtSendStore,
+  call: EvmInDoubtCall,
+  client: EvmInDoubtClient
+): Promise<EvmInDoubtResolution> {
+  const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
+
+  if (!record) return { kind: 'none' };
+
+  const sameCall = sameEvmCall(record, call);
+  let landed: string | undefined;
+  let included = false;
+  let latest: number;
+
+  try {
+    // The nonce first: a transaction included between the two reads still has its receipt.
+    latest = await client.latestNonce();
+    if (!Number.isSafeInteger(latest) || latest < 0) throw new Error('evm_nonce_unavailable');
+    for (const hash of record.hashes) {
+      const status = await client.receiptStatus(hash);
+
+      if (status !== null) included = true;
+      if (status === 1) landed ??= hash;
+    }
+  } catch {
+    throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
+  }
+
+  if (included || latest > record.nonce) {
+    // A record that stays only makes the next send ask the network again.
+    await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
+    if (landed === undefined) return { kind: 'none' };
+    if (sameCall) return { kind: 'landed', hash: landed };
+    throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, landed, false);
+  }
+  if (!sameCall) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
+  return { kind: 'pinned', nonce: record.nonce, hash: record.hashes[0], hashes: record.hashes };
+}

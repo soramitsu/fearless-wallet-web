@@ -1,4 +1,5 @@
 import { createStorageBitcoinPendingSendStore } from '@extension-base/api/bitcoin/pendingSends';
+import { createStorageEvmInDoubtSendStore } from '@extension-base/api/evm/inDoubtSends';
 import { createStorageSolanaPendingSendStore } from '@extension-base/api/solana/pendingSends';
 import { StorageWeb } from '@extension-base/stores/StorageWeb';
 import { describe, expect, it, vi } from 'vitest';
@@ -21,14 +22,16 @@ function createDatabaseHarness() {
 }
 
 describe('StorageWeb', () => {
-  it.each(['bitcoin', 'solana'] as const)('distinguishes a missing %s pending journal from damaged evidence', async (chain) => {
+  it.each(['bitcoin', 'solana', 'evm'] as const)('distinguishes a missing %s pending journal from damaged evidence', async (chain) => {
     const { database, read, put } = createDatabaseHarness();
     const storage = new StorageWeb();
     vi.spyOn(storage, 'openDatabase').mockResolvedValue(database as unknown as IDBDatabase);
-    const journal = chain === 'bitcoin'
-      ? createStorageBitcoinPendingSendStore(storage)
-      : createStorageSolanaPendingSendStore(storage);
-    const key = `${chain}PendingSends`;
+    const journal = {
+      bitcoin: createStorageBitcoinPendingSendStore,
+      solana: createStorageSolanaPendingSendStore,
+      evm: createStorageEvmInDoubtSendStore,
+    }[chain](storage);
+    const key = chain === 'evm' ? 'evmInDoubtSends' : `${chain}PendingSends`;
     async function list(record: unknown) {
       read.result = record;
       const pending = journal.list();

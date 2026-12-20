@@ -1,6 +1,7 @@
 import {
   JsonRpcProvider,
   Network,
+  getAddress,
   SigningKey,
   Transaction,
   Wallet,
@@ -20,9 +21,22 @@ import {
 } from '@/helpers/transactionFailure';
 
 const fixture = vi.hoisted(() => ({ state: {} }));
+// Wallet storage: kept in memory, and emptied before each test.
+const memory = vi.hoisted(() => {
+  const items = new Map<string, unknown>();
+  const storage = {
+    get: async (keys: string[]) =>
+      Object.fromEntries(keys.filter((key) => items.has(key)).map((key) => [key, structuredClone(items.get(key))])),
+    set: async (values: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(values)) items.set(key, structuredClone(value));
+    },
+  };
+  return { items, storage };
+});
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: memory.storage }));
 
 // Unfunded public key; the nodes are in-process stubs and nothing reaches a network.
 const sender = new Wallet('0x' + '11'.repeat(32));
@@ -36,6 +50,20 @@ type SendBehaviour =
   | { kind: 'error'; pooled: boolean; error: { code: number; message: string } }
   | { kind: 'malformed'; pooled: boolean }
   | { kind: 'silent'; pooled: boolean };
+
+// The network the nodes share: its account nonces, receipts and every transaction a node was sent.
+type Chain = {
+  latest: number;
+  pending: number;
+  receipts: Map<string, string>;
+  fail?: 'nonce' | 'receipt';
+  /** The gas price and priority fee the nodes quote, in wei. */
+  fee: bigint;
+  reads: string[];
+  broadcasts: Transaction[];
+};
+let chain: Chain;
+const journal = () => (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; nonce: number }>;
 
 const block = {
   number: '0x10', hash: '0x' + '33'.repeat(32), parentHash: '0x' + '44'.repeat(32), timestamp: '0x1',
@@ -60,6 +88,7 @@ class FakeNode extends JsonRpcProvider {
       const hash = Transaction.from((raw.params as string[])[0]).hash!;
 
       this.sent += 1;
+      chain.broadcasts.push(Transaction.from((raw.params as string[])[0]));
       if (this.behaviour.pooled) this.pool.add(hash);
       if (this.behaviour.kind === 'silent') return new Promise(() => undefined);
       if (this.behaviour.kind === 'http') throw makeError('server response 503 Service Unavailable', 'SERVER_ERROR');
@@ -70,9 +99,25 @@ class FakeNode extends JsonRpcProvider {
     const answers = list.map(({ id, method, params }): JsonRpcResult | JsonRpcError => {
       switch (method) {
         case 'eth_chainId': return { id, result: '0x1' };
-        case 'eth_getTransactionCount': return { id, result: '0x7' };
+        case 'eth_getTransactionCount': {
+          const [, tag] = params as string[];
+
+          chain.reads.push(`nonce:${tag}`);
+          if (tag === 'latest' && chain.fail === 'nonce') return { id, error: { code: -32603, message: 'synthetic lookup detail' } };
+
+          return { id, result: '0x' + (tag === 'latest' ? chain.latest : chain.pending).toString(16) };
+        }
+        case 'eth_getTransactionReceipt': {
+          const [hash] = params as string[];
+          const status = chain.receipts.get(hash);
+
+          chain.reads.push('receipt');
+          if (chain.fail === 'receipt') return { id, error: { code: -32603, message: 'synthetic lookup detail' } };
+
+          return { id, result: status ? { transactionHash: hash, status, blockNumber: '0x10' } : null };
+        }
         case 'eth_estimateGas': return { id, result: '0x5208' };
-        case 'eth_gasPrice': case 'eth_maxPriorityFeePerGas': return { id, result: '0x3b9aca00' };
+        case 'eth_gasPrice': case 'eth_maxPriorityFeePerGas': return { id, result: '0x' + chain.fee.toString(16) };
         case 'eth_getBlockByNumber': return { id, result: block };
         case 'eth_blockNumber': return { id, error: { code: -32005, message: 'rate limited' } };
         case 'eth_getTransactionByHash': {
@@ -106,14 +151,14 @@ function background(...nodes: FakeNode[]) {
   });
 }
 
-function startSend(callback: NonNullable<Parameters<typeof makeEVMTransfer>[0]['callback']>, acquireKey: () => string) {
+function startSend(callback: NonNullable<Parameters<typeof makeEVMTransfer>[0]['callback']>, acquireKey: () => string, amount = '0.01') {
   return makeEVMTransfer(
     {
       from: sender.address,
       to: recipient,
       networkKey: 'Ethereum',
       approvedChainId: 1n,
-      amount: '0.01',
+      amount,
       acquireKey,
       balance: { isUtility: true, id: 'ETH' } as never,
       callback,
@@ -140,9 +185,27 @@ async function send() {
   return { response: callback.mock.calls[0][0], elapsed: Date.now() - started };
 }
 
+/** Sends `amount` ETH, and returns what the Send screen was told and whether a key was taken. */
+async function attempt(amount = '0.01') {
+  const callback = vi.fn();
+  const started = Date.now();
+  let settled = false;
+  const acquireKey = vi.fn(() => sender.privateKey);
+  const sending = startSend(callback, acquireKey, amount);
+
+  sending.then(() => (settled = true), () => (settled = true));
+  while (!settled && Date.now() - started < 120_000) await vi.advanceTimersByTimeAsync(250);
+  await sending;
+  expect(callback).toHaveBeenCalledOnce();
+
+  return { response: callback.mock.calls[0][0], acquireKey };
+}
+
 beforeEach(() => {
   vi.useFakeTimers();
   vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  memory.items.clear();
+  chain = { latest: 7, pending: 7, receipts: new Map(), reads: [], broadcasts: [], fee: 1_000_000_000n };
 });
 afterEach(() => {
   vi.clearAllTimers();
@@ -372,5 +435,230 @@ describe('an EVM send the node may have taken', () => {
     expect(response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }] });
     expect(console.warn).not.toHaveBeenCalled();
     expect(getTransactionOutcome(response)).toBe('failed');
+  });
+});
+
+describe('an EVM send retried after an unknown outcome', () => {
+  /** A first send of 0.01 ETH that the node may have taken; the network holds it, unseen, so the next free nonce is 8. */
+  async function unknownFirst() {
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    const { response } = await attempt();
+    const [first] = chain.broadcasts;
+
+    expect(response).toMatchObject({ status: false, outcome: 'unknown', transactionHash: first.hash });
+    expect(first.nonce).toBe(7);
+    // Remembered in wallet storage, with only public data.
+    expect(journal()).toEqual([{
+      owner: sender.address, chainId: '1', call: { to: getAddress(recipient), value: '10000000000000000', data: '0x' },
+      nonce: 7, hashes: [first.hash], createdAt: expect.any(Number),
+    }]);
+    chain.pending = 8;
+    chain.reads = [];
+
+    return first;
+  }
+
+  it.each([
+    ['unchanged fees: the earlier transaction itself', 1_000_000_000n],
+    ['a higher fee: a replacement', 2_000_000_000n],
+  ])('signs the retry with the earlier nonce, so that the network includes at most one of them (%s)', async (_name, fee) => {
+    const first = await unknownFirst();
+
+    chain.fee = fee;
+    background(new FakeNode(new Set()));
+    const { response, acquireKey } = await attempt();
+
+    expect(acquireKey).toHaveBeenCalledOnce();
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(first.nonce);
+    expect(chain.broadcasts[1].hash === first.hash).toBe(fee === 1_000_000_000n);
+    // The latest nonce is read before the receipt, so a transaction included between the two reads is still seen.
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt']);
+    expect(response).toEqual({ status: true });
+    expect(journal()).toEqual([]);
+  });
+
+  it('reports an earlier send that was included, and signs nothing', async () => {
+    const first = await unknownFirst();
+
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    background(new FakeNode(new Set()));
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const { response, acquireKey } = await attempt();
+
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(response).toEqual({ status: true, transactionHash: first.hash });
+    expect(getTransactionOutcome(response)).toBe('success');
+    expect(journal()).toEqual([]);
+  });
+
+  it.each([
+    ['failed on chain', { receipt: '0x0', latest: 8 }],
+    ['can no longer be included: another transaction used its nonce', { receipt: undefined, latest: 9 }],
+  ])('sends normally when the earlier send %s', async (_name, { receipt, latest }) => {
+    const first = await unknownFirst();
+
+    if (receipt) chain.receipts.set(first.hash!, receipt);
+    chain.latest = latest;
+    chain.pending = latest;
+    background(new FakeNode(new Set()));
+    const { response } = await attempt();
+
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'nonce:pending']);
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(latest);
+    expect(response).toEqual({ status: true });
+    expect(journal()).toEqual([]);
+  });
+
+  it.each([
+    ['unchanged fees', 1_000_000_000n, 'insufficient funds for gas * price + value'],
+    ['a higher fee', 2_000_000_000n, 'replacement transaction underpriced'],
+  ])('keeps the earlier send in doubt, with its hash, when the node refuses the retry with its nonce (%s)', async (_name, fee, message) => {
+    const first = await unknownFirst();
+
+    chain.fee = fee;
+    background(new FakeNode(new Set(), { kind: 'error', pooled: false, error: { code: -32000, message } }));
+    const { response } = await attempt();
+
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(first.nonce);
+    expect(response).toStrictEqual({
+      status: false, outcome: 'unknown', transactionHash: first.hash,
+      errors: [{ code: 'transferError', message: 'evm_broadcast_ambiguous' }],
+    });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+  });
+
+  it.each(['nonce', 'receipt'] as const)('signs nothing and keeps the record when the %s lookup fails', async (fail) => {
+    const first = await unknownFirst();
+
+    chain.fail = fail;
+    background(new FakeNode(new Set()));
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const { response, acquireKey } = await attempt();
+
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(response).toStrictEqual({
+      status: false, outcome: 'unknown', transactionHash: first.hash,
+      errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }],
+    });
+    // The earlier send may be this very transfer: the Send screen says it may already have been sent, with its hash.
+    expect(getTransactionOutcome(response)).toBe('unconfirmed');
+    expect(getTransactionFailurePresentation(response)).toEqual({ key: 'assets.transactionStatusUnknownDetails' });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('refuses any send of the account while one is still being sent, and signs it once', async () => {
+    const node = new FakeNode(new Set(), { kind: 'silent', pooled: true });
+
+    background(node);
+    const firstKey = vi.fn(() => sender.privateKey);
+    let settled = false;
+    const sending = startSend(vi.fn(), firstKey).finally(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    expect(firstKey).toHaveBeenCalledOnce();
+    const { response, acquireKey } = await attempt();
+    while (!settled) await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(response).toStrictEqual({
+      status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }],
+    });
+    expect(getTransactionOutcome(response)).toBe('failed');
+    expect(getTransactionFailurePresentation(response)).toEqual({ key: 'assets.evmPreviousSendPending' });
+  });
+
+  it('remembers a replacement whose outcome is unknown too, so that either one being included settles the send', async () => {
+    const first = await unknownFirst();
+
+    chain.fee = 2_000_000_000n;
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    const { response } = await attempt();
+    const replacement = chain.broadcasts[1];
+
+    expect(replacement.nonce).toBe(first.nonce);
+    expect(response).toMatchObject({ status: false, outcome: 'unknown', transactionHash: replacement.hash });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, replacement.hash], nonce: 7 })]);
+
+    // The replacement is included: the nonce moved on, and the first transaction has no receipt.
+    chain.receipts.set(replacement.hash!, '0x1');
+    chain.latest = 8;
+    chain.reads = [];
+    background(new FakeNode(new Set()));
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const third = await attempt();
+
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'receipt']);
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(third.response).toEqual({ status: true, transactionHash: replacement.hash });
+    expect(journal()).toEqual([]);
+  });
+
+  it.each([
+    ['failed on chain', { receipt: '0x0', latest: 8 }],
+    ['was replaced by another transaction', { receipt: undefined, latest: 9 }],
+  ])('refuses another transfer of the account while the earlier send is unresolved, and sends it once that send %s', async (_name, { receipt, latest }) => {
+    const first = await unknownFirst();
+
+    // The amount was edited: the same payment to the user, but another call.
+    background(new FakeNode(new Set()));
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const refused = await attempt('0.02');
+
+    expect(refused.acquireKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt']);
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(refused.response).toStrictEqual({
+      status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }],
+    });
+    expect(getTransactionOutcome(refused.response)).toBe('failed');
+    expect(getTransactionFailurePresentation(refused.response)).toEqual({ key: 'assets.evmPreviousSendPending' });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+
+    if (receipt) chain.receipts.set(first.hash!, receipt);
+    chain.latest = latest;
+    chain.pending = latest;
+    const { response } = await attempt('0.02');
+
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(latest);
+    expect(chain.broadcasts[1].value).toBe(20_000_000_000_000_000n);
+    expect(response).toEqual({ status: true });
+    expect(journal()).toEqual([]);
+  });
+
+  it('stops another transfer once, saying the earlier send went through, and sends it the next time', async () => {
+    const first = await unknownFirst();
+
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    background(new FakeNode(new Set()));
+    const stopped = await attempt('0.02');
+
+    expect(stopped.acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(stopped.response).toStrictEqual({
+      status: false, transactionHash: first.hash, errors: [{ code: 'transferError', message: 'evm_previous_send_confirmed' }],
+    });
+    expect(getTransactionOutcome(stopped.response)).toBe('failed');
+    expect(getTransactionFailurePresentation(stopped.response)).toEqual({ key: 'assets.evmPreviousSendConfirmed' });
+    expect(journal()).toEqual([]);
+
+    const { response } = await attempt('0.02');
+
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(8);
+    expect(response).toEqual({ status: true });
   });
 });

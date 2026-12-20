@@ -7,8 +7,20 @@ import type State from '@extension-base/background/handlers/State';
 import type { RequestNftTransfer } from '@extension-base/background/types/types';
 
 const background = vi.hoisted(() => ({ state: {} }));
+// Wallet storage: kept in memory, outside every module instance, and emptied after each test.
+const memory = vi.hoisted(() => {
+  const items = new Map<string, unknown>();
+  const storage = {
+    get: async (keys: string[]) =>
+      Object.fromEntries(keys.filter((key) => items.has(key)).map((key) => [key, structuredClone(items.get(key))])),
+    set: async (values: Record<string, unknown>) => {
+      for (const [key, value] of Object.entries(values)) items.set(key, structuredClone(value));
+    },
+  };
+  return { items, storage };
+});
 vi.mock('@extension-base/background/handlers', () => background);
-vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn() } }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: memory.storage }));
 vi.mock('@/extension/background/extension-base/src/background/handlers/utils', () => ({
   getBalanceItem: (items: Record<string, unknown>, network: string) => items[network],
 }));
@@ -26,7 +38,16 @@ function fixture(type = 'ERC721') {
   const abi = new Interface(type === 'ERC721' ? ERC721 : ERC1155);
   const wait = vi.fn(async (hash: string) => ({ hash, status: 1 }));
   const submitted: Transaction[] = [];
+  // The account's nonces and the receipts the node has. `pending` counts transactions waiting in its pool.
+  const chain = { latest: 7, pending: 7, receipts: new Map<string, string>(), lookupsFail: false };
   const send = vi.fn(async (method: string, [raw]: string[]) => {
+    if ((method === 'eth_getTransactionCount' || method === 'eth_getTransactionReceipt') && chain.lookupsFail)
+      throw new Error('synthetic lookup detail');
+    if (method === 'eth_getTransactionCount') return '0x' + chain.latest.toString(16);
+    if (method === 'eth_getTransactionReceipt') {
+      const status = chain.receipts.get(raw);
+      return status ? { transactionHash: raw, status } : null;
+    }
     if (method !== 'eth_sendRawTransaction') return null;
     const parsed = Transaction.from(raw);
     submitted.push(parsed);
@@ -37,7 +58,7 @@ function fixture(type = 'ERC721') {
     send, waitForTransaction: wait,
     getFeeData: vi.fn(async () => fees),
     getNetwork: vi.fn(async () => ({ chainId: 1n })),
-    getTransactionCount: vi.fn(async () => 7),
+    getTransactionCount: vi.fn(async () => chain.pending),
     estimateGas: vi.fn(async (_tx: TransactionRequest) => 50_000n),
   };
   const contract = { interface: abi };
@@ -58,12 +79,35 @@ function fixture(type = 'ERC721') {
   const service = new NftService(state as unknown as State);
   const refresh = vi.spyOn(service, 'getNftForActiveNetworks').mockResolvedValue();
   const sign = vi.spyOn(SigningKey.prototype, 'sign');
-  return { service, tx, state, keyring, balance, fees, api, sign, submitted, abi, refresh };
+  return { service, tx, state, keyring, balance, fees, api, sign, submitted, abi, refresh, chain };
+}
+
+const journal = () => (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; nonce: number }>;
+const rawSends = (api: { send: { mock: { calls: [string, string[]][] } } }) =>
+  api.send.mock.calls.filter(([method]) => method === 'eth_sendRawTransaction').map(([, [raw]]) => Transaction.from(raw));
+
+/** An ERC1155 send whose outcome stays unknown: the node does not answer, or its receipt never comes. */
+async function unknownErc1155(mode: 'broadcast' | 'receipt') {
+  const fixtureParts = fixture('ERC1155');
+  const { service, tx, api, chain } = fixtureParts;
+  if (mode === 'broadcast') api.send.mockImplementationOnce(async () => { throw new Error('connection lost'); });
+  else api.waitForTransaction.mockReturnValueOnce(new Promise(() => {}));
+  const sending = service.sendNft(tx);
+  await vi.advanceTimersByTimeAsync(90_000);
+  const [first] = rawSends(api);
+  expect(await sending).toStrictEqual({
+    status: false, outcome: 'unknown', transactionHash: first.hash, errors: [{ message: 'evm_broadcast_ambiguous' }],
+  });
+  expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+  // The unit waits in the network's pool, unseen: the next free nonce is 8.
+  chain.pending = 8;
+  return { ...fixtureParts, first };
 }
 
 afterEach(() => {
   vi.useRealTimers();
   vi.restoreAllMocks();
+  memory.items.clear();
 });
 
 describe('NFT transfer authority', () => {
@@ -265,6 +309,87 @@ describe('NFT transfer authority', () => {
     expect(sign).toHaveBeenCalledOnce();
     expect(api.waitForTransaction).not.toHaveBeenCalled();
     expect(api.send.mock.calls.filter(([method]) => method === 'eth_sendRawTransaction')).toHaveLength(1);
+  });
+
+  it.each(['broadcast', 'receipt'] as const)('signs an ERC1155 retry after an unanswered %s with the earlier nonce', async (mode) => {
+    vi.useFakeTimers();
+    const { service, tx, api, first } = await unknownErc1155(mode);
+    const retry = service.sendNft(tx);
+    await vi.advanceTimersByTimeAsync(90_000);
+    const sent = rawSends(api);
+    expect(sent).toHaveLength(2);
+    // Both carry nonce 7: the network can include only one of them, so at most one unit moves.
+    expect(sent[1].nonce).toBe(first.nonce);
+    expect(await retry).toStrictEqual({ status: true, hash: sent[1].hash, errors: [] });
+    expect(journal()).toEqual([]);
+  });
+
+  it('does not sign an ERC1155 retry whose earlier send was included, and reports that send', async () => {
+    vi.useFakeTimers();
+    const { service, tx, api, sign, chain, first, keyring, refresh } = await unknownErc1155('receipt');
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    const retry = service.sendNft(tx);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(await retry).toStrictEqual({ status: true, hash: first.hash, errors: [] });
+    expect(sign).toHaveBeenCalledOnce();
+    expect(keyring.accountExportPrivateKey).toHaveBeenCalledOnce();
+    expect(rawSends(api)).toHaveLength(1);
+    expect(api.waitForTransaction).toHaveBeenCalledOnce();
+    expect(refresh).toHaveBeenCalledExactlyOnceWith(tx.from, true);
+    expect(journal()).toEqual([]);
+  });
+
+  it('signs nothing for an ERC1155 retry when the earlier send cannot be looked up', async () => {
+    vi.useFakeTimers();
+    const { service, tx, api, sign, chain, first, keyring } = await unknownErc1155('broadcast');
+    chain.lookupsFail = true;
+    const retry = service.sendNft(tx);
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(await retry).toStrictEqual({
+      status: false, outcome: 'unknown', transactionHash: first.hash, errors: [{ message: 'evm_previous_send_pending' }],
+    });
+    expect(sign).toHaveBeenCalledOnce();
+    expect(keyring.accountExportPrivateKey).toHaveBeenCalledOnce();
+    expect(rawSends(api)).toHaveLength(1);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+  });
+
+  it('keeps the earlier ERC1155 send through a background restart', async () => {
+    vi.useFakeTimers();
+    const { tx, api, first, state } = await unknownErc1155('receipt');
+    // A replacement worker: fresh modules, fresh stores, nothing in memory. Only wallet storage remains.
+    vi.resetModules();
+    const { NftService: RestartedService } = await import('@extension-base/services/nft-service');
+    const restarted = new RestartedService(state as unknown as State);
+    vi.spyOn(restarted, 'getNftForActiveNetworks').mockResolvedValue();
+    const retry = restarted.sendNft(tx);
+    await vi.advanceTimersByTimeAsync(90_000);
+    const sent = rawSends(api);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].nonce).toBe(first.nonce);
+    expect((await retry).status).toBe(true);
+  });
+
+  it('refuses another NFT transfer of the account while the earlier send is unresolved, and sends it once that one failed', async () => {
+    vi.useFakeTimers();
+    const { service, tx, api, sign, chain, first } = await unknownErc1155('broadcast');
+    const refused = service.sendNft({ ...tx, tokenId: '8' });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(await refused).toStrictEqual({ status: false, errors: [{ message: 'evm_previous_send_pending' }] });
+    expect(sign).toHaveBeenCalledOnce();
+    expect(rawSends(api)).toHaveLength(1);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+
+    chain.receipts.set(first.hash!, '0x0');
+    chain.latest = 8;
+    const other = service.sendNft({ ...tx, tokenId: '8' });
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect((await other).status).toBe(true);
+    const sent = rawSends(api);
+    expect(sent).toHaveLength(2);
+    expect(sent[1].nonce).toBe(8);
+    expect(journal()).toEqual([]);
   });
 
   it('waits for a receipt and does not restart discovery after wallet removal', async () => {

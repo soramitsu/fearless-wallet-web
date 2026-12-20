@@ -1,5 +1,6 @@
 import { Subject } from 'rxjs';
-import { signAndSendEvmTransaction } from '@extension-base/api/evm/transfer';
+import { type EvmSendConfirmation, evmPreviousSendResponse, signAndSendEvmTransaction } from '@extension-base/api/evm/transfer';
+import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import AlchemyNftController from '@extension-base/services/nft-service/handlers/AlchemyNftSdk';
 import {
@@ -11,6 +12,7 @@ import { storage } from '@extension-base/stores/Storage';
 import { formatUnits, isAddress, parseEther, ZeroAddress } from 'ethers';
 import {
   BasicTxErrorCode,
+  type EvmProvider,
   type Port,
   type RequestNftTransfer,
   type ResponseNftTransfer,
@@ -259,6 +261,8 @@ export class NftService {
     const unlockFailed = new Error('unlock_failed');
     let hash: string;
     let accepted: boolean;
+    let landed: true | undefined;
+    let confirmation: EvmSendConfirmation | undefined;
     try {
       const assertUnlocked = captureWalletResetGuard(this.state);
       const finalGuard = () => {
@@ -282,14 +286,18 @@ export class NftService {
         finalGuard();
         return keyring.accountExportPrivateKey({ address: from }).privateKey;
       };
-      // Sign the calldata we simulated. The shared EVM path checks the fully populated fee again.
-      ({ transactionHash: hash, accepted } = await signAndSendEvmTransaction({
+      // Sign the calldata we simulated. The shared EVM path checks the fully populated fee again, and keeps the send
+      // in doubt until its receipt is read, so that a retry cannot send another unit while this one can be included.
+      ({ transactionHash: hash, accepted, landed, confirmation } = await signAndSendEvmTransaction({
         api, networkKey: network, acquireKey, approvedMaxFee, finalGuard,
         tx: { from, to: contract, data: estimate.data, value: 0n, chainId: BigInt(chainId) },
+        confirm: (sent) => this.confirmNft(api, sent),
       }));
     } catch (error) {
       if (error === unlockFailed) return failedSend('unlock_failed');
       if (WalletResetContextChanged.is(error)) return failedSend('wallet_changed');
+      // Nothing was signed, because of the account's earlier send on this chain.
+      if (EvmPreviousSendError.is(error)) return evmPreviousSendResponse(error);
       return failedSend(publicEvmTransferError(error));
     }
 
@@ -297,21 +305,26 @@ export class NftService {
     const unknown: ResponseNftTransfer = {
       status: false, outcome: 'unknown', transactionHash: hash, errors: [{ message: 'evm_broadcast_ambiguous' }],
     };
-    if (!accepted) return unknown;
+    if (!accepted || (!landed && confirmation !== 'success' && confirmation !== 'failed')) return unknown;
+    if (confirmation === 'failed') return { status: false, hash, errors: [] };
+
+    if (this.refreshes.get(owner) === requests) void this.getNftForActiveNetworks(from, true);
+    return { status: true, hash, errors: [] };
+  }
+
+  /** Whether the network included the transaction and the call succeeded, within the receipt timeout. */
+  private async confirmNft(api: EvmProvider, hash: string): Promise<EvmSendConfirmation> {
     try {
       const receipt = await withTimeout(
         api.waitForTransaction(hash, 1, NFT_RECEIPT_TIMEOUT_MS), NFT_RECEIPT_TIMEOUT_MS,
         () => new Error('nft_receipt_timeout')
       );
-      if (receipt?.hash?.toLowerCase() !== hash) return unknown;
-      if (receipt.status === 0) return { status: false, hash, errors: [] };
-      if (receipt.status !== 1) return unknown;
+      if (receipt?.hash?.toLowerCase() !== hash) return 'unknown';
+      if (receipt.status === 0) return 'failed';
+      return receipt.status === 1 ? 'success' : 'unknown';
     } catch {
-      return unknown;
+      return 'unknown';
     }
-
-    if (this.refreshes.get(owner) === requests) void this.getNftForActiveNetworks(from, true);
-    return { status: true, hash, errors: [] };
   }
 
   async checkSend({ from, to, tokenId, network, contract: contractAddress, type }: NftTx): Promise<CheckNftResponse> {

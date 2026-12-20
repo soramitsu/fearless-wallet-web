@@ -44,6 +44,11 @@ describe('transfer error locale mapping', () => {
     expect(getTransferErrorLocaleKey('cross_chain_send_in_progress')).toBe('assets.transactionPending');
   });
 
+  it('says why an EVM transfer stopped at an earlier send of the account', () => {
+    expect(getTransferErrorLocaleKey('evm_previous_send_pending')).toBe('assets.evmPreviousSendPending');
+    expect(getTransferErrorLocaleKey('evm_previous_send_confirmed')).toBe('assets.evmPreviousSendConfirmed');
+  });
+
   it('explains a route refused because its runtime is not a reviewed one', () => {
     expect(getTransferErrorLocaleKey('cross_chain_runtime_not_reviewed')).toBe('assets.crossChainRouteUnavailable');
     expect(getTransferErrorLocaleKey('cross_chain_runtime_call_index_mismatch')).toBe('assets.crossChainRouteUnavailable');

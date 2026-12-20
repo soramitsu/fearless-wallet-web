@@ -45,6 +45,7 @@ import type { TonImportChoice } from '@/util/tonKeyring';
 import type { UniversalWalletFunds, UniversalWalletPasswordNetwork } from '@/util/universalWalletPassphrase';
 import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSends';
 import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
+import type { EvmInDoubtSend } from '@extension-base/api/evm/inDoubtSends';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type {
   SubstrateNetworkSnapshot,
@@ -1103,6 +1104,8 @@ export type IState = {
   dappSigningKillSwitch: DappSigningKillSwitchState;
   bitcoinPendingSends: BitcoinPendingSend[];
   solanaPendingSends: SolanaPendingSend[];
+  /** EVM sends whose outcome is not known yet (`api/evm/inDoubtSends.ts`). */
+  evmInDoubtSends: EvmInDoubtSend[];
   pendingSoraSwaps?: Record<string, import('@extension-base/stores/SoraSwapJournal').SoraSwapRecord>;
   crossChainSendsInDoubt: CrossChainSendRecords;
   /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */

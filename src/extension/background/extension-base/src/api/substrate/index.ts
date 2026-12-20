@@ -32,6 +32,11 @@ export function getAssetOptions(assetId: string, assetsMap: Asset[]) {
 export function getPrecisionValue(_amount: string | undefined, precision: number): string {
   const amount = _amount === '' || _amount === undefined ? '0' : _amount;
   const amountFP = new FPNumber(amount, precision);
+  const units = amountFP.toCodecString();
 
-  return amountFP.toCodecString();
+  // FPNumber rounds down to the asset's precision. A payment must carry the amount that was typed and reviewed, so
+  // digits the asset cannot hold are refused rather than dropped: 0.0000009 at precision 6 would otherwise sign 0.
+  if (!amountFP.value.isEqualTo(amount)) throw new Error('amount_exceeds_asset_precision');
+
+  return units;
 }

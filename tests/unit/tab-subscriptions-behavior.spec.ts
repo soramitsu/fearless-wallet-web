@@ -93,8 +93,16 @@ describe('tab account discovery and subscription lifecycle', () => {
   it('combines wallet and mobile accounts while honoring a restricted grant', async () => {
     grants[url].authorizedAccounts = ['mobile'];
     expect(await call('pub(accounts.list)')).toEqual([{ address: 'mobile', name: 'Mobile', type: 'sr25519', genesisHash: '' }]);
-    delete grants[url].authorizedAccounts;
-    expect(await tabs.accountsListAuthorized(url)).toHaveLength(2);
+  });
+  it.each([
+    ['no account list', undefined],
+    ['a null account list', null],
+    ['an account list that is not an array', 'public-substrate mobile'],
+  ])('shows no account for an allowed grant with %s', async (_name, list) => {
+    (grants[url] as { authorizedAccounts: unknown }).authorizedAccounts = list;
+    if (list === undefined) delete grants[url].authorizedAccounts;
+    expect(await tabs.accountsListAuthorized(url)).toEqual([]);
+    expect(await call('pub(accounts.list)')).toEqual([]);
   });
   for (const protocol of ['solana', 'iroha'] as const) {
     const list = () => protocol === 'solana' ? tabs.solanaAccountsAuthorized(url) : tabs.irohaAccountsAuthorized(url);

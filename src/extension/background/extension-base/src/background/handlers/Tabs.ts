@@ -94,13 +94,10 @@ export default class Tabs {
     );
     if (auth?.isAllowed !== true) return [];
 
-    return accounts.filter((allAcc) =>
-      auth.authorizedAccounts
-        ? // we have a list, use it
-          auth.authorizedAccounts.includes(allAcc.address)
-        : // if no authorizedAccounts and isAllowed return all - these are old converted urls
-          auth.isAllowed
-    );
+    // A site sees only the accounts its grant lists. Every grant the wallet stores has a list, and signing refuses
+    // a grant without one, so a grant without a list shows no account rather than every account and address.
+    const authorized = Array.isArray(auth.authorizedAccounts) ? auth.authorizedAccounts : [];
+    return accounts.filter(({ address }) => authorized.includes(address));
   }
 
   async accountsListAuthorized(url: string): Promise<InjectedAccount[]> {

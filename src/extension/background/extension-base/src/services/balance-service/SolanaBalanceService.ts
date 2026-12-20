@@ -33,6 +33,8 @@ const SOLANA_FALLBACK_ICON = 'solana';
 // The cold mainnet path can take over six seconds to verify both token programs.
 // A positive native balance still returns immediately, and expiry never means empty.
 const SOLANA_FUNDS_PROBE_TIMEOUT_MS = 12_000;
+// SPL and Token-2022 amounts are u64. A mint's supply is one too, so no total of a mint's accounts can be larger.
+const U64_MAX = (1n << 64n) - 1n;
 
 export default class SolanaBalanceService {
   private serviceInfoVerified = false;
@@ -422,7 +424,9 @@ export default class SolanaBalanceService {
    * portfolio identity is the mint, so expose one exact, arbitrary-precision
    * balance while retaining every source account for transfer capability
    * checks. A mint changing decimals or token program is malformed indexer
-   * data and must not be silently collapsed into the same AssetKey.
+   * data and must not be silently collapsed into the same AssetKey. A total
+   * beyond u64 is malformed too. Tokens in frozen accounts are still held but
+   * cannot be sent, so they are counted apart (`frozenAmount`).
    */
   private aggregateTokenBalances(tokens: SolanaTokenBalance[]): SolanaTokenBalance[] {
     const aggregates = new Map<
@@ -430,6 +434,7 @@ export default class SolanaBalanceService {
       {
         token: SolanaTokenBalance;
         amount: bigint;
+        frozenAmount: bigint;
         sourceAmount: bigint;
         accounts: { address: string; amount: bigint }[];
       }
@@ -442,12 +447,15 @@ export default class SolanaBalanceService {
       if (!/^\d+$/.test(token.amount)) throw new Error(`invalid_solana_token_amount:${token.mint}`);
 
       const amount = BigInt(token.amount);
+      if (amount > U64_MAX) throw new Error(`invalid_solana_token_amount:${token.mint}`);
+      const frozenAmount = token.state === 'frozen' ? amount : 0n;
       const existing = aggregates.get(token.mint);
 
       if (!existing) {
         aggregates.set(token.mint, {
           token: { ...token },
           amount,
+          frozenAmount,
           sourceAmount: amount,
           accounts: [{ address: token.accountAddress, amount }],
         });
@@ -463,6 +471,8 @@ export default class SolanaBalanceService {
       }
 
       existing.amount += amount;
+      existing.frozenAmount += frozenAmount;
+      if (existing.amount > U64_MAX) throw new Error(`invalid_solana_token_amount:${token.mint}`);
       existing.accounts.push({ address: token.accountAddress, amount });
 
       // Keep the primary account for older consumers of the balance record.
@@ -472,16 +482,17 @@ export default class SolanaBalanceService {
       }
     });
 
-    return [...aggregates.values()].map(({ token, amount, sourceAmount, accounts }) => ({
+    return [...aggregates.values()].map(({ token, amount, frozenAmount, sourceAmount, accounts }) => ({
       ...token,
       amount: amount.toString(),
+      frozenAmount: frozenAmount.toString(),
       uiAmountString: this.formatRawTokenAmount(amount, token.decimals),
       // Read the largest candidates first if there are more than one RPC batch can hold.
       accountAddresses: accounts
         .sort((a, b) => a.amount === b.amount ? 0 : a.amount > b.amount ? -1 : 1)
         .map(({ address }) => address),
       sourceAmount: sourceAmount.toString(),
-    })) as Array<SolanaTokenBalance & { accountAddresses: string[]; sourceAmount: string }>;
+    })) as Array<SolanaTokenBalance & { accountAddresses: string[]; frozenAmount: string; sourceAmount: string }>;
   }
 
   private formatRawTokenAmount(amount: bigint, decimals: number): string {
@@ -504,7 +515,7 @@ export default class SolanaBalanceService {
     token: SolanaTokenBalance,
     metadata: SolanaTokenMetadata | undefined
   ): void {
-    const aggregatedToken = token as SolanaTokenBalance & { accountAddresses?: string[]; sourceAmount?: string };
+    const aggregatedToken = token as SolanaTokenBalance & { accountAddresses?: string[]; frozenAmount?: string; sourceAmount?: string };
     const registryAsset = network.assets.find(({ id, currencyId }) => id === token.mint || currencyId === token.mint);
     const symbol = registryAsset?.symbol ?? this.getTokenSymbol(token, metadata);
     const tokenName = registryAsset?.name ?? this.getTokenName(token, metadata);
@@ -519,6 +530,10 @@ export default class SolanaBalanceService {
       registryAsset?.priceId
     );
     const balance = token.uiAmountString;
+    // Tokens in a frozen account belong to the wallet but cannot be sent: held, not transferable.
+    const frozenUnits = BigInt(aggregatedToken.frozenAmount ?? '0');
+    const frozen = frozenUnits ? this.formatRawTokenAmount(frozenUnits, token.decimals) : '0';
+    const transferable = frozenUnits ? this.formatRawTokenAmount(BigInt(token.amount) - frozenUnits, token.decimals) : balance;
     const balanceItem: BalanceItem = {
       address,
       icon,
@@ -530,11 +545,11 @@ export default class SolanaBalanceService {
       precision: token.decimals,
       relayChain: 'solana',
       reserved: '0',
-      frozen: '0',
+      frozen,
       locked: '0',
       free: balance,
       total: balance,
-      transferable: balance,
+      transferable,
       state: APIItemState.READY,
       symbol,
       type: 'solana',

@@ -333,9 +333,10 @@ describe('SolanaBalanceService', () => {
   it('aggregates multiple token accounts by canonical mint without losing precision', async () => {
     const { state } = createState();
     const first = {
-      ...tokenBalance(SPL_MINT, '9007199254740993.000001', 6, 'spl-token'),
+      // Beyond 2^53 raw units, within u64.
+      ...tokenBalance(SPL_MINT, '9007199254740.993001', 6, 'spl-token'),
       accountAddress: 'FirstTokenAccount111111111111111111111111111',
-      amount: '9007199254740993000001',
+      amount: '9007199254740993001',
     };
     const second = {
       ...tokenBalance(SPL_MINT, '0.999999', 6, 'spl-token'),
@@ -360,7 +361,7 @@ describe('SolanaBalanceService', () => {
       })
     ).resolves.toEqual([
       { assetId: 'SOL', balance: '0', network: 'Solana' },
-      { assetId: SPL_MINT, balance: '9007199254740994', network: 'Solana' },
+      { assetId: SPL_MINT, balance: '9007199254741.993', network: 'Solana' },
     ]);
 
     const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)
@@ -371,9 +372,34 @@ describe('SolanaBalanceService', () => {
       solanaTokenAccountAddress: first.accountAddress,
       solanaTokenAccountAddresses: [first.accountAddress, second.accountAddress],
       solanaTokenSourceAmount: first.amount,
-      total: '9007199254740994',
+      total: '9007199254741.993',
     });
     expect(client.getTokenMetadataBatch).toHaveBeenCalledWith([SPL_MINT]);
+  });
+
+  it('refuses a mint total beyond u64 instead of showing an amount no transfer can carry', async () => {
+    const { state } = createState();
+    const max = ((1n << 64n) - 1n).toString();
+    const first = { ...tokenBalance(SPL_MINT, '1', 0, 'spl-token'), accountAddress: 'FirstTokenAccount111111111111111111111111111', amount: max, uiAmountString: max };
+    const second = { ...first, accountAddress: 'SecondTokenAccount11111111111111111111111111' };
+    const service = new SolanaBalanceService(state, { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [first, second])) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] })).resolves.toEqual([]);
+    warn.mockRestore();
+    expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)).toBeUndefined();
+  });
+
+  it('holds tokens in a frozen account without counting them as transferable', async () => {
+    const { state } = createState();
+    const open = { ...tokenBalance(SPL_MINT, '2', 6, 'spl-token'), accountAddress: 'OpenTokenAccount1111111111111111111111111111' };
+    const frozen = { ...tokenBalance(SPL_MINT, '5', 6, 'spl-token'), accountAddress: 'FrozenTokenAccount11111111111111111111111111', state: 'frozen' };
+    const service = new SolanaBalanceService(state, { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [open, frozen])) });
+
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+
+    const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)?.balances[0];
+    expect(token).toMatchObject({ total: '7', free: '7', frozen: '5', transferable: '2' });
   });
 
   it('never double-counts a source repeated by the balance provider', async () => {

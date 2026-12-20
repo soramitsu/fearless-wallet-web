@@ -166,6 +166,26 @@ describe('session revocation on lock errors', () => {
     expect(error.mock.calls.flat().map(String).join(' ')).not.toContain('sensitive fixture detail');
   });
 
+  it('opens no key while the session is locked, even when the keyring kept its master password', async () => {
+    const address = await native();
+    const pair = keyring.getPair(address);
+    expect(service.unlockPair(address)).toBe(true);
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    vi.spyOn(keyring, 'lockAll').mockImplementationOnce(() => { throw new Error('fixture failure'); });
+    expect(service.lockKeyring()).toBe(false);
+    // The failure this guards against: the SDK still holds the master password and would open the key, and the key
+    // the failed lock left open stays open.
+    expect(keyring.keyring.isLocked).toBe(false);
+    expect(pair.isLocked).toBe(false);
+    expect(service.unlockPair(address)).toBe(false);
+    expect(pair.isLocked).toBe(true);
+    expect(service.unlockPair(pair)).toBe(false);
+    expect(pair.isLocked).toBe(true);
+    expect(service.unlockKeyring({ password: PASSWORD })).toBe(true);
+    expect(service.unlockPair(address)).toBe(true);
+    expect(pair.isLocked).toBe(false);
+  });
+
   it('keeps a failed lock closed until a verified unlock and can lock again', () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     vi.spyOn(keyring, 'lockAll').mockImplementationOnce(() => { throw new Error('fixture failure'); });

@@ -1255,6 +1255,15 @@ export class KeyringService {
     const linkedPairs = [...new Set([substratePair, ethereumPair])].filter(
       (linkedPair): linkedPair is KeyringPair => !!linkedPair && !needsLegacyPasswordMigration(linkedPair)
     );
+
+    // Keys open only in an unlocked session. A lock clears the session password first; should the keyring's own lock
+    // then fail, the SDK would still hold its master password and open any key it is asked to, and keys it did not
+    // lock would stay open. Like a key that does not open, these are locked.
+    if (!this.password) {
+      linkedPairs.forEach((linkedPair) => linkedPair.lock());
+
+      return false;
+    }
     let unlocked = true;
 
     for (const linkedPair of linkedPairs) {

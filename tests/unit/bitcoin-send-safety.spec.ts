@@ -448,6 +448,38 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(client.broadcastTransaction).toHaveBeenCalledOnce();
   }, 15_000);
 
+  // balance-privacy supplement: the console gets fixed messages, never the txid, an address or a raw error.
+  it('logs no transaction id, address or raw error after a send', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    const later: Array<() => void> = [];
+    const schedule = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, delay?: number) => {
+      if (delay === 8000) { later.push(work); return 0; }
+      return schedule(work, delay);
+    }) as typeof setTimeout);
+    try {
+      const store = memoryPendingStore();
+      store.remove.mockRejectedValue(new Error(`storage refused ${'cc'.repeat(32)}`));
+      const state = createState();
+      vi.mocked(state.balanceService.fetchBalance).mockRejectedValue(new Error(`node refused ${mainnetAddress}`));
+      const client = transferClient();
+
+      await makeBitcoinTransfer(params(state), client, discovery, store);
+      later.forEach(work => work());
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('Failed to refresh Bitcoin balance after transfer'));
+
+      const txid = bitcoin.Transaction.fromHex(client.broadcastTransaction.mock.calls[0][0]).getId();
+      const printed = logs.flatMap(log => log.mock.calls).flat().map(String).join('\n');
+      expect(console.warn).toHaveBeenCalledWith('Failed to clear a settled Bitcoin pending send');
+      expect(printed).not.toContain(txid);
+      expect(printed).not.toContain(mainnetAddress);
+      expect(printed).not.toContain('refused');
+    } finally {
+      timers.mockRestore();
+      logs.forEach(log => log.mockRestore());
+    }
+  }, 15_000);
+
   it('sends nothing new while the earlier transaction waits in the mempool', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     // Esplora no longer lists a coin spent by a mempool transaction, so a new

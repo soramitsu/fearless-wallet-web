@@ -433,6 +433,37 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     expect(store.records).toEqual([]);
   });
 
+  // balance-privacy supplement: the console gets fixed messages, never the signature, an address or a raw error.
+  it('logs no signature, address or raw error after a send', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    const later: Array<() => void> = [];
+    const schedule = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, delay?: number) => {
+      if (delay === 8000) { later.push(work); return 0; }
+      return schedule(work, delay);
+    }) as typeof setTimeout);
+    try {
+      const store = memoryPendingStore();
+      const params = solParams();
+      vi.mocked(params.state.balanceService.fetchBalance).mockRejectedValue(new Error(`node refused ${solanaAddress}`));
+      store.remove.mockImplementation(async (signatures: string[]) => { throw new Error(`storage refused ${signatures[0]}`); });
+
+      await makeSolanaTransfer(params, createClient(), sendOptions(store));
+      later.forEach(work => work());
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('Failed to refresh Solana balance after transfer'));
+
+      const signature = store.save.mock.calls[0][0].signature;
+      const printed = logs.flatMap(log => log.mock.calls).flat().map(String).join('\n');
+      expect(console.warn).toHaveBeenCalledWith('Failed to clear a settled Solana pending send');
+      expect(printed).not.toContain(signature);
+      expect(printed).not.toContain(solanaAddress);
+      expect(printed).not.toContain('refused');
+    } finally {
+      timers.mockRestore();
+      logs.forEach(log => log.mockRestore());
+    }
+  });
+
   describe('when the settled record cannot be cleared', () => {
     const failingStore = () => {
       const store = memoryPendingStore();

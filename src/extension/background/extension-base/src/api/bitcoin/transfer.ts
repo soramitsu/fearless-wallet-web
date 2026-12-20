@@ -278,7 +278,8 @@ export async function makeBitcoinTransfer(
     callback?.({ status: true });
 
     await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
-      .catch((error: unknown) => console.warn('Failed to clear a settled Bitcoin pending send', error));
+      // Fixed messages only: errors from storage and nodes can carry addresses and transaction ids.
+      .catch(() => console.warn('Failed to clear a settled Bitcoin pending send'));
 
     setTimeout(() => {
       state.balanceService
@@ -290,10 +291,8 @@ export async function makeBitcoinTransfer(
           ethereumAddress: '',
           walletEcosystem: WalletEcosystem.Bitcoin,
         })
-        .catch((error) => console.warn('Failed to refresh Bitcoin balance after transfer', error));
+        .catch(() => console.warn('Failed to refresh Bitcoin balance after transfer'));
     }, 8000);
-
-    console.info(`Bitcoin transfer broadcast: ${broadcastTxid}`);
   }).finally(() => invalidateQuoteDiscovery(state, source.accountAddress, network));
 }
 

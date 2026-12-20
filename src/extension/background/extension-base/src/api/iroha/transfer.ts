@@ -210,9 +210,8 @@ async function makeIrohaTransfer(
       irohaNetworks: [prepared.networkKey],
       walletEcosystem: WalletEcosystem.Iroha,
     })
-    .catch((error) => console.warn('Failed to refresh Iroha balance after transfer', error));
-
-  console.info(`Iroha transfer applied: ${hash}`);
+    // A fixed message: the transaction hash and node errors identify the account and are not logged.
+    .catch(() => console.warn('Failed to refresh Iroha balance after transfer'));
 }
 
 function createTransferClient(prepared: PreparedIrohaTransfer): IrohaToriiWalletClient {

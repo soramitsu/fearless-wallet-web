@@ -337,8 +337,9 @@ async function makeSolanaTransfer(
     // Once the outcome is settled, failing to forget the record must not change what is reported: a record left
     // behind is resolved and removed again by the next send.
     const forgetRecord = (): Promise<void> =>
-      pendingStore.remove([signature], network).catch((error: unknown) => {
-        console.warn('Failed to clear a settled Solana pending send', error);
+      // A fixed message: storage errors can carry the signature.
+      pendingStore.remove([signature], network).catch(() => {
+        console.warn('Failed to clear a settled Solana pending send');
       });
     const simulation = await transferClient.simulateTransaction(transactionBase64, {
       commitment: 'confirmed',
@@ -416,10 +417,8 @@ async function makeSolanaTransfer(
           solanaNetworks: [prepared.networkKey],
           walletEcosystem: WalletEcosystem.Solana,
         })
-        .catch((error) => console.warn('Failed to refresh Solana balance after transfer', error));
+        .catch(() => console.warn('Failed to refresh Solana balance after transfer'));
     }, 8000);
-
-    console.info(`Solana transfer confirmed: ${signature}`);
   });
 }
 

@@ -563,6 +563,26 @@ describe('background Iroha transfer', () => {
     );
   });
 
+  // balance-privacy supplement: the console gets fixed messages, never the hash, the account or a raw error.
+  it('logs no transaction hash, account or raw error after a send', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    try {
+      const { client, statusHashes } = scriptedTorii({ statuses: ['missing', { kind: 'Queued' }] });
+      const params = transferParams();
+      vi.mocked(params.state.balanceService.fetchBalance).mockRejectedValue(new Error(`node refused ${TAIRA_ACCOUNT_ID}`));
+
+      await makeIrohaTransfer(params, browserIrohaTransferCodec, getIrohaTransferFrameBytes, client);
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('Failed to refresh Iroha balance after transfer'));
+
+      const printed = logs.flatMap(log => log.mock.calls).flat().map(String).join('\n');
+      expect(printed).not.toContain(statusHashes[0]);
+      expect(printed).not.toContain(TAIRA_ACCOUNT_ID);
+      expect(printed).not.toContain('node refused');
+    } finally {
+      logs.forEach(log => log.mockRestore());
+    }
+  });
+
   it('surfaces a ledger rejection without reporting success', async () => {
     const { client } = scriptedTorii({ statuses: [{ kind: 'Rejected', reason: 'insufficient funds' }] });
     const params = transferParams();

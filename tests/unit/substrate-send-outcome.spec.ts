@@ -4,12 +4,14 @@ import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signA
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
 import { makeTransfer } from '@extension-base/api/substrate/transfer';
 import { BasicTxErrorCode, TransferErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
+import { assertSubstrateSendAvailable, sendsInDoubtLedger } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import type State from '@extension-base/background/handlers/State';
 import { getTransactionOutcome, getUnknownTransactionHash } from '@/helpers/transactionFailure';
 import {
   CrossChainPreviousSendUnresolvedError,
   CrossChainSendLedger,
   crossChainSendRecordKey,
+  type CrossChainSendRecord,
   type CrossChainSendRecords,
 } from '@/cross-chain/sendLedger';
 
@@ -402,7 +404,7 @@ describe('a Substrate send whose outcome is unknown holds back the next send fro
     await expect(send(transfer('finalized'))).rejects.toMatchObject({ transactionHash: HASH });
   });
 
-  it('runs one send at a time from an account', async () => {
+  it('runs one send at a time from an account on a network, whatever encoding the account is written in', async () => {
     const first = transfer('finalized');
     let answer: () => void = () => undefined;
     first.send.mockImplementation(async (callback: (result: unknown) => void) => {
@@ -413,12 +415,14 @@ describe('a Substrate send whose outcome is unknown holds back the next send fro
 
     const sending = send(first);
     await vi.waitFor(() => expect(first.send).toHaveBeenCalledOnce());
-    await expect(send(transfer('finalized'), { chainId: KUSAMA })).rejects.toThrow('substrate_send_in_progress');
+    await expect(send(transfer('finalized'), { address: ALICE_POLKADOT })).rejects.toThrow('substrate_send_in_progress');
     expect(signExtrinsic).toHaveBeenCalledOnce();
+    // Another network counts its own nonces: a send there does not wait.
+    await expect(send(transfer('finalized'), { chainId: KUSAMA })).resolves.toEqual({ status: true });
 
     answer();
     await expect(sending).resolves.toEqual({ status: true });
-    await expect(send(transfer('finalized'), { chainId: KUSAMA })).resolves.toEqual({ status: true });
+    await expect(send(transfer('finalized'), { address: ALICE_POLKADOT })).resolves.toEqual({ status: true });
   });
 
   it('does not send a transfer whose expiry cannot be recorded', async () => {
@@ -454,7 +458,7 @@ describe('the Substrate transfer route', () => {
       getSubstrateApiMap: { polkadot: { api: { ...api, isReady: Promise.resolve(), tx: { balances: { transferAllowDeath } } } } },
     } as unknown as State;
 
-    return { chain, extrinsics, state };
+    return { api, chain, extrinsics, state };
   }
 
   const sendOneDot = (state: State, callback = vi.fn()) =>
@@ -480,5 +484,46 @@ describe('the Substrate transfer route', () => {
     await expect(sendOneDot(state)).resolves.toEqual({ status: true });
     expect(signExtrinsic).toHaveBeenCalledTimes(2);
     expect(storage.items.crossChainSendsInDoubt).toEqual({});
+  });
+
+  // A cross-chain send from Polkadot took Alice's next Polkadot nonce too, and is recorded under its route and the
+  // network's name, as wallets since 4.2.0 write it. Retried as a direct transfer, both could be included.
+  const XCM_ROUTE = 'reviewed-v1:wallet-xcm:polkadot:asset-hub:polkadot-dot';
+  const XCM_HASH = 'ef'.repeat(32);
+  const crossChainSend = (overrides: Partial<CrossChainSendRecord> = {}): CrossChainSendRecord => ({
+    address: ALICE_POLKADOT, routeId: XCM_ROUTE, originNet: 'Polkadot', nonce: 7, hash: XCM_HASH,
+    expiresAtBlock: 1_064, recordedAt: Date.now(), ...overrides,
+  });
+
+  it('refuses a transfer while a cross-chain send from the account on that network may still be included', async () => {
+    const { api, chain, extrinsics, state } = polkadot(['finalized']);
+    storage.items.crossChainSendsInDoubt = { [crossChainSendRecordKey(ALICE_POLKADOT, XCM_ROUTE)]: crossChainSend() };
+
+    // A send is refused with the cross-chain send's hash, before anything is signed, and the Send screen offers none.
+    await expect(sendOneDot(state)).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: XCM_HASH });
+    expect(signExtrinsic).not.toHaveBeenCalled();
+    expect(extrinsics[0].send).not.toHaveBeenCalled();
+    await expect(assertSubstrateSendAvailable(ALICE, POLKADOT, api, 'Polkadot')).rejects.toThrow(
+      'substrate_previous_send_unresolved'
+    );
+
+    // It used its nonce: reported once, with its hash, and forgotten; then the transfer goes.
+    chain.nonce = 8;
+    await expect(sendOneDot(state)).rejects.toMatchObject({ transactionHash: XCM_HASH });
+    expect(storage.items.crossChainSendsInDoubt).toEqual({});
+    await expect(sendOneDot(state)).resolves.toEqual({ status: true });
+  });
+
+  it('is not held back by a cross-chain send from the account on another network', async () => {
+    const { state } = polkadot(['finalized']);
+    const kusama = crossChainSend({ routeId: 'reviewed-v1:wallet-xcm:kusama:asset-hub:kusama-ksm', originNet: 'Kusama' });
+    storage.items.crossChainSendsInDoubt = { [crossChainSendRecordKey(ALICE_POLKADOT, kusama.routeId)]: kusama };
+
+    await expect(sendOneDot(state)).resolves.toEqual({ status: true });
+    // Never resolved from Polkadot's nonce.
+    expect(await sendsInDoubtLedger.inspect({ address: ALICE, genesis: KUSAMA, network: 'Kusama' }, {
+      rpc: { chain: { getHeader: async () => ({ number: { toNumber: () => 1_000 } }) } },
+      query: { system: { account: async () => ({ nonce: { toNumber: () => 7 } }) } },
+    })).toMatchObject({ state: 'pending', record: { hash: XCM_HASH } });
   });
 });

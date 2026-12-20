@@ -1,15 +1,23 @@
+import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import {
   CrossChainSendLedger,
   crossChainSendRecordKey,
+  sendOriginKey,
+  substrateSendRoute,
   type CrossChainSendRecord,
   type CrossChainSendRecords,
   type CrossChainSendResolutionApi,
+  type SendOrigin,
 } from '@/cross-chain/sendLedger';
 
 const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 const BOB = '5FHneW46xGXgs5mUiveU4sbTyGBzmstUspZC92UhjJM694ty';
 const ROUTE = 'reviewed-v1:wallet-xcm:polkadot:asset-hub:dot';
 const NOW = 1_800_000_000_000;
+const POLKADOT = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
+const KUSAMA = 'b0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe';
+// Alice on Polkadot: every route from her there takes her next Polkadot nonce.
+const ORIGIN: SendOrigin = { address: ALICE, genesis: POLKADOT, network: 'Polkadot' };
 
 const record = (overrides: Partial<CrossChainSendRecord> = {}): CrossChainSendRecord => ({
   address: ALICE,
@@ -70,7 +78,7 @@ describe('cross-chain send ledger', () => {
     const api = chain();
     const ledger = new CrossChainSendLedger(memoryStore().store);
 
-    await expect(ledger.inspect(ALICE, ROUTE, api)).resolves.toEqual({ state: 'none' });
+    await expect(ledger.inspect(ORIGIN, api)).resolves.toEqual({ state: 'none' });
     expect(api.rpc.chain.getHeader).not.toHaveBeenCalled();
   });
 
@@ -79,12 +87,14 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(store, () => NOW);
     await ledger.record(record());
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ head: 1_063, nonce: 7 }))).resolves.toEqual({
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_063, nonce: 7 }))).resolves.toEqual({
       state: 'pending',
       record: record(),
     });
-    await expect(ledger.inspect(ALICE, 'another-route', chain())).resolves.toEqual({ state: 'none' });
-    await expect(ledger.inspect(BOB, ROUTE, chain())).resolves.toEqual({ state: 'none' });
+    await expect(ledger.inspect({ ...ORIGIN, genesis: KUSAMA, network: 'Kusama' }, chain())).resolves.toEqual({
+      state: 'none',
+    });
+    await expect(ledger.inspect({ ...ORIGIN, address: BOB }, chain())).resolves.toEqual({ state: 'none' });
   });
 
   it('reports a used nonce as final and leaves clearing to the send that reports it', async () => {
@@ -92,7 +102,7 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(store, () => NOW);
     await ledger.record(record());
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ head: 1_010, nonce: 8 }))).resolves.toEqual({
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_010, nonce: 8 }))).resolves.toEqual({
       state: 'consumed',
       record: record(),
     });
@@ -104,7 +114,7 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(store, () => NOW);
     await ledger.record(record());
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ head: 1_064, nonce: 7 }))).resolves.toEqual({ state: 'none' });
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_064, nonce: 7 }))).resolves.toEqual({ state: 'none' });
     expect(stored()).toEqual({});
   });
 
@@ -124,7 +134,7 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
     await ledger.record(record());
 
-    await ledger.inspect(ALICE, ROUTE, api);
+    await ledger.inspect(ORIGIN, api);
 
     expect(order).toEqual(['head', 'nonce']);
     expect(api.query.system.account).toHaveBeenCalledWith(ALICE);
@@ -134,10 +144,10 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
     await ledger.record(record({ expiresAtBlock: null }));
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ head: 10_000_000, nonce: 7 }))).resolves.toMatchObject({
+    await expect(ledger.inspect(ORIGIN, chain({ head: 10_000_000, nonce: 7 }))).resolves.toMatchObject({
       state: 'pending',
     });
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ head: 10_000_000, nonce: 9 }))).resolves.toMatchObject({
+    await expect(ledger.inspect(ORIGIN, chain({ head: 10_000_000, nonce: 9 }))).resolves.toMatchObject({
       state: 'consumed',
     });
   });
@@ -146,8 +156,8 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
     await ledger.record(record());
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain({ fail: true }))).resolves.toMatchObject({ state: 'pending' });
-    await expect(ledger.inspect(ALICE, ROUTE, undefined as unknown as CrossChainSendResolutionApi)).resolves.toMatchObject({
+    await expect(ledger.inspect(ORIGIN, chain({ fail: true }))).resolves.toMatchObject({ state: 'pending' });
+    await expect(ledger.inspect(ORIGIN, undefined as unknown as CrossChainSendResolutionApi)).resolves.toMatchObject({
       state: 'pending',
     });
   });
@@ -203,8 +213,8 @@ describe('cross-chain send ledger', () => {
     const ledger = new CrossChainSendLedger(store, () => NOW);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain())).resolves.toEqual({ state: 'none' });
-    await expect(ledger.inspect(BOB, ROUTE, chain())).resolves.toMatchObject({ state: 'pending' });
+    await expect(ledger.inspect(ORIGIN, chain())).resolves.toEqual({ state: 'none' });
+    await expect(ledger.inspect({ ...ORIGIN, address: BOB }, chain())).resolves.toMatchObject({ state: 'pending' });
 
     await ledger.record(record({ routeId: 'next-route' }));
     expect(Object.keys(stored() ?? {}).sort()).toEqual(
@@ -214,9 +224,73 @@ describe('cross-chain send ledger', () => {
     warn.mockRestore();
   });
 
+  it('holds back every route from the account on that chain, whatever encoding or route recorded it', async () => {
+    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    // A cross-chain send recorded under its route and the network's name, as before.
+    await ledger.record(record());
+    const polkadotAlice = encodeAddress(decodeAddress(ALICE), 0);
+
+    // A direct send, a SORA operation or another route from Alice on Polkadot.
+    await expect(
+      ledger.inspect({ address: polkadotAlice, genesis: POLKADOT, network: 'Polkadot' }, chain({ head: 1_063 }))
+    ).resolves.toMatchObject({ state: 'pending', record: { hash: 'ab'.repeat(32) } });
+    await expect(ledger.inspect({ ...ORIGIN, network: 'POLKADOT' }, chain({ head: 1_063 }))).resolves.toMatchObject({
+      state: 'pending',
+    });
+  });
+
+  it('holds a cross-chain route back behind a direct send from the account on that chain', async () => {
+    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    await ledger.record(record({ ...substrateSendRoute(ALICE, POLKADOT), hash: 'cd'.repeat(32) }));
+
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_063 }))).resolves.toMatchObject({
+      state: 'pending',
+      record: { hash: 'cd'.repeat(32) },
+    });
+  });
+
+  it('never resolves a send on another chain from this chain\'s nonce', async () => {
+    const { store, stored } = memoryStore();
+    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const kusama = record({ originNet: 'Kusama' });
+    await ledger.record(kusama);
+
+    await expect(ledger.inspect(ORIGIN, chain({ head: 5_000, nonce: 9 }))).resolves.toEqual({ state: 'none' });
+    expect(stored()?.[crossChainSendRecordKey(ALICE, ROUTE)]).toEqual(kusama);
+  });
+
+  it('reports a send that may still be included before one whose nonce was used, and forgets expired ones', async () => {
+    const { store, stored } = memoryStore();
+    const ledger = new CrossChainSendLedger(store, () => NOW);
+    await ledger.record(record({ nonce: 6, hash: '11'.repeat(32) }));
+    await ledger.record(record({ routeId: 'expired', nonce: 7, hash: '22'.repeat(32), expiresAtBlock: 1_010 }));
+    await ledger.record(record({ ...substrateSendRoute(ALICE, POLKADOT), nonce: 7, hash: '33'.repeat(32) }));
+
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_020, nonce: 7 }))).resolves.toMatchObject({
+      state: 'pending',
+      record: { hash: '33'.repeat(32) },
+    });
+    expect(Object.values(stored() ?? {}).map(({ hash }) => hash)).toEqual(['11'.repeat(32), '33'.repeat(32)]);
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_020, nonce: 8 }))).resolves.toMatchObject({
+      state: 'consumed',
+      record: { hash: '11'.repeat(32) },
+    });
+  });
+
+  it('claims one send at a time per account and chain, whatever encoding the account is written in', () => {
+    const ledger = new CrossChainSendLedger(memoryStore().store);
+    const release = ledger.beginSend(sendOriginKey(ORIGIN), 'substrate_send_in_progress');
+    const polkadotAlice = encodeAddress(decodeAddress(ALICE), 0);
+
+    expect(() => ledger.beginSend(sendOriginKey({ address: polkadotAlice, genesis: POLKADOT.toUpperCase() })))
+      .toThrow('cross_chain_send_in_progress');
+    expect(() => ledger.beginSend(sendOriginKey({ address: ALICE, genesis: KUSAMA }))()).not.toThrow();
+    release();
+  });
+
   it.each([undefined, null, {}, [], 'text'])('treats stored value %j as no records', async (initial) => {
     const ledger = new CrossChainSendLedger(memoryStore(initial).store, () => NOW);
 
-    await expect(ledger.inspect(ALICE, ROUTE, chain())).resolves.toEqual({ state: 'none' });
+    await expect(ledger.inspect(ORIGIN, chain())).resolves.toEqual({ state: 'none' });
   });
 });

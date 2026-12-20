@@ -1,5 +1,6 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
+import { sendsInDoubtLedger } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { FPNumber } from './number';
 import { amount, codec, slippageFactor, text, unwrap, XOR, VAL, type Runtime } from './runtime';
 export { amount, codec, observe, slippageFactor, text, unwrap, XOR, VAL, type Runtime } from './runtime';
@@ -12,6 +13,15 @@ import type { ApiInterfaceEvents } from '@polkadot/api/types';
 import type { KeyringPair } from '@polkadot/keyring/types';
 import type { HexString } from '@polkadot/util/types';
 import { isDefiniteSubstratePoolRejection } from '@/util/substratePoolRejection';
+import {
+  assertNoUnresolvedSend,
+  sendOriginKey,
+  signedSendRecord,
+  substrateSendRoute,
+  type CrossChainSendLedger,
+  type SendOrigin,
+} from '@/cross-chain/sendLedger';
+import { SORA_NETWORK_NAME } from '@/consts/sora';
 
 import { withTimeout } from '@/util/endpointFailover';
 
@@ -70,6 +80,11 @@ export class SoraClient {
   demeterFarming = this.poolXyk.farming;
   ceresLiquidityLocker = this.poolXyk.locker;
   staking = new SoraStaking(this);
+  /**
+   * Sends of each account whose outcome is not known yet, shared with direct transfers and cross-chain sends: one gate
+   * per account on SORA, whatever sent it (see sendLedger.ts).
+   */
+  constructor(private readonly sendsInDoubt: CrossChainSendLedger = sendsInDoubtLedger) {}
   get connected(): boolean { return Boolean(this.api?.isConnected); }
   formatAddress(address: string): string { return encodeAddress(decodeAddress(address), 69); }
   get address(): string {
@@ -102,6 +117,12 @@ export class SoraClient {
     const address = this.account?.pair?.address ?? encodeAddress(new Uint8Array(32), 69);
     return codec((await extrinsic.paymentInfo(address, options)).partialFee);
   }
+  /**
+   * Signs and sends one extrinsic from the selected account. A send whose outcome is unknown can still be included, and
+   * a retry would take the next nonce, so both could land: a swap, a bond, a deposit or a farm stake made twice. The
+   * send is therefore refused while an earlier send from this account on SORA, by any route, may still be included; and
+   * it is recorded after signing and before it leaves the wallet, and kept until the chain settles it.
+   */
   async submit(
     extrinsic: Runtime,
     expectedPair = this.account?.pair,
@@ -114,16 +135,20 @@ export class SoraClient {
     // registry node) would have it move that chain's funds.
     if (!this.servesNetwork()) throw new Error('substrate_network_genesis_mismatch');
     if (extrinsic.registry !== this.api.registry) throw new Error('SORA runtime changed; review the transaction again');
-    if (checkpoint) {
-      const api = this.api;
-      const version = api.runtimeVersion?.specVersion?.toString();
-      const check = () => {
-        checkpoint.assertCurrent();
-        if (this.api !== api || !this.connected || !this.servesNetwork() || extrinsic.registry !== api.registry ||
-            api.runtimeVersion?.specVersion?.toString() !== version || expectedPair !== this.account?.pair || expectedPair.isLocked) {
-          throw new Error('SORA signing context changed');
-        }
-      };
+    const api = this.api;
+    const version = api.runtimeVersion?.specVersion?.toString();
+    const check = () => {
+      checkpoint?.assertCurrent();
+      if (this.api !== api || !this.connected || !this.servesNetwork() || extrinsic.registry !== api.registry ||
+          api.runtimeVersion?.specVersion?.toString() !== version || expectedPair !== this.account?.pair || expectedPair.isLocked) {
+        throw new Error('SORA signing context changed');
+      }
+    };
+    const origin: SendOrigin = { address: expectedPair.address, genesis: this.chainId!, network: SORA_NETWORK_NAME };
+    const release = this.sendsInDoubt.beginSend(sendOriginKey(origin), 'substrate_send_in_progress');
+    try {
+      // Under the claim, so that no other send from this account on SORA is recorded between this check and the record.
+      await assertNoUnresolvedSend(this.sendsInDoubt, origin, api, 'substrate_previous_send_unresolved');
       check();
       // Use the same local signer and pool-aware nonce. A late signature cannot start a send after timeout.
       const signed = await withTimeout<Runtime>(extrinsic.signAsync(expectedPair, { nonce: -1 }), 120_000,
@@ -131,14 +156,46 @@ export class SoraClient {
       const hash = signedHash(signed);
       if (signed !== extrinsic || !hash) throw new Error('Missing signed SORA transaction');
       check();
-      await checkpoint.remember(api, signed);
-      check();
+      if (checkpoint) {
+        await checkpoint.remember(api, signed);
+        check();
+      }
       if (signedHash(extrinsic) !== hash) throw new Error('SORA transaction changed');
+      // Written before the extrinsic leaves the wallet; without it the send does not happen.
+      const route = substrateSendRoute(expectedPair.address, this.chainId!);
+      const record = await signedSendRecord(route, extrinsic, api, 'substrate_send_record_unavailable');
+      await this.sendsInDoubt.record(record);
+      const forget = () => this.sendsInDoubt.clear(route.address, route.routeId, record.hash).catch(() => undefined);
+      try {
+        check();
+        if (signedHash(extrinsic) !== hash) throw new Error('SORA transaction changed');
+      } catch (error) {
+        // It never left the wallet, so its record would only hold back the next send until it expires.
+        await forget();
+        throw error;
+      }
+      let settles = false;
+      try {
+        await this.broadcast(extrinsic, onProgress, () => { settles = true; });
+      } finally {
+        // Only an outcome that settles the extrinsic removes its record: in a finalized block, or refused outright when
+        // it was submitted. An unknown outcome, or a pool that found it invalid, keeps it until the chain settles it.
+        if (settles) await forget();
+      }
+    } finally {
+      release();
     }
+  }
+  /** Sends a signed extrinsic and follows it to finality. `settled` is called when the outcome settles it. */
+  private broadcast(
+    extrinsic: Runtime,
+    onProgress: ((progress: SoraSubmissionProgress) => void) | undefined,
+    settled: () => void
+  ): Promise<void> {
     // No mnemonic export, account enumeration, or HTTP request is involved in signing.
-    await new Promise<void>((resolve, reject) => {
+    return new Promise<void>((resolve, reject) => {
       let unsubscribe: (() => void) | undefined;
-      let settled = false;
+      let done = false;
       let receivedStatus = false;
       let wasInBlock = false;
       let progress: SoraSubmissionProgress | undefined;
@@ -161,17 +218,19 @@ export class SoraClient {
       const stop = (handle?: () => void) => {
         try { handle?.(); } catch { /* Confirmation is already settled. */ }
       };
-      const finish = (error?: Error) => {
-        if (settled) return;
-        settled = true;
+      // `final`: the outcome settles the extrinsic, which can no longer be included.
+      const finish = (error?: Error, final = false) => {
+        if (done) return;
+        done = true;
         clearTimeout(timer);
         stop(unsubscribe);
+        if (final) settled();
         if (error) reject(error); else resolve();
       };
       const timer = setTimeout(() => finish(unknown()), 120_000);
       try {
         const receive = (result: Runtime) => {
-          if (settled) return;
+          if (done) return;
           receivedStatus = true;
           let reported: string | undefined;
           try {
@@ -181,6 +240,7 @@ export class SoraClient {
           if (expected && reported && expected !== reported) return finish(unknown());
           transactionHash = expected ?? reported;
           wasInBlock ||= Boolean(result.status.isInBlock);
+          // This node's pool found it invalid. Another node may still include it, so its record stays.
           if (result.status.isInvalid && !wasInBlock) return finish(new Error('SORA transaction was rejected'));
           if (result.status.isInvalid || result.status.isDropped || result.status.isUsurped || result.status.isFinalityTimeout) {
             return finish(unknown());
@@ -192,24 +252,23 @@ export class SoraClient {
           const outcome = finalizedDispatch(result);
           if (outcome === 'failed') {
             const message = result.dispatchError ? 'SORA transaction failed on chain' : 'SORA operation failed on chain';
-            return finish(new SoraDispatchError(message, transactionHash));
+            return finish(new SoraDispatchError(message, transactionHash), true);
           }
           // Success must name the transaction it settles. Without a readable signed or reported hash it cannot be tied
           // to these signed bytes, or looked up later, so it stays unresolved.
-          finish(outcome === 'succeeded' && transactionHash ? undefined : unknown());
+          if (outcome === 'succeeded' && transactionHash) finish(undefined, true);
+          else finish(unknown());
         };
-        const sent = checkpoint ? extrinsic.send(receive) : extrinsic.signAndSend(expectedPair, { nonce: -1 }, receive);
-        Promise.resolve(sent).then((handle) => { unsubscribe = handle; if (settled) stop(handle); }, (error: unknown) => {
+        const sent = extrinsic.send(receive);
+        Promise.resolve(sent).then((handle) => { unsubscribe = handle; if (done) stop(handle); }, (error: unknown) => {
           // Local signing precedes the RPC, so a signed hash alone does not
           // imply acceptance. Once a status arrived, preserve uncertainty.
-          finish(!receivedStatus && isDefiniteSubstratePoolRejection(error)
-            ? new Error('SORA transaction was rejected')
-            : unknown());
+          if (!receivedStatus && isDefiniteSubstratePoolRejection(error)) finish(new Error('SORA transaction was rejected'), true);
+          else finish(unknown());
         });
-      } catch (error) {
-        // A synchronous rejection before signing/status delivery cannot have
-        // reached the chain. Once signing started, preserve uncertainty.
-        finish(receivedStatus || extrinsic.isSigned === true ? unknown() : error as Error);
+      } catch {
+        // The extrinsic is signed: once send was called, it may have left.
+        finish(unknown());
       }
     });
   }

@@ -44,6 +44,7 @@ import {
   refreshCrossChainOriginBalance,
   assertCrossChainSignerCapability,
   assertCrossChainSendAvailable,
+  crossChainSendOrigin,
 } from '@extension-base/api/substrate/crossChain';
 import {
   isProposalExpired,
@@ -2008,7 +2009,8 @@ export default class Extension extends FWExtensionBase {
         await assertSubstrateSendAvailable(
           from,
           network?.chainId,
-          this.state.getSubstrateApiMap?.[networkKey.toLowerCase()]?.api
+          this.state.getSubstrateApiMap?.[networkKey.toLowerCase()]?.api,
+          networkKey
         );
         fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state, substrateAddress, assetId);
       } catch (error) {
@@ -2271,7 +2273,7 @@ export default class Extension extends FWExtensionBase {
         throw new Error('cross_chain_provider_temporarily_disabled');
       }
       await assertCrossChainSendAvailable(
-        { address: substrateAddress, routeId: validation.routeId },
+        crossChainSendOrigin(substrateAddress, { execution: validation.execution, originNet }),
         this.state.getSubstrateApiMap[originNet.toLowerCase()]?.api
       );
       if (!amount?.trim()) return { estimateFee: '0', destEstimateFee: '0' };

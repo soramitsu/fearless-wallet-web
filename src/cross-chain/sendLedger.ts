@@ -1,3 +1,5 @@
+import { u8aToHex } from '@polkadot/util';
+import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import {
   CROSS_CHAIN_EXTRINSIC_INVALID,
   normalizeExtrinsicHash,
@@ -5,9 +7,11 @@ import {
 } from '@/cross-chain/trackedSend';
 
 /**
- * Remembers Substrate sends whose outcome is not known yet, so that the same route is not sent again from the same
- * account while the first extrinsic can still be included. A cross-chain send is recorded under its reviewed route; a
- * direct send on a network under `substrate:<genesis>`, see `substrateSendRoute`.
+ * Remembers Substrate sends whose outcome is not known yet, so that an account does not send again on a chain while its
+ * earlier extrinsic there can still be included. Every send takes the account's next nonce on its origin chain, so one
+ * gate covers every route from that account on that chain: a direct transfer, a SORA operation and a cross-chain send
+ * hold each other back (see `SendOrigin`). A cross-chain send is recorded under its reviewed route; a direct send or a
+ * SORA operation under `substrate:<genesis>`, see `substrateSendRoute`.
  *
  * A record is written after signing and before the extrinsic leaves the wallet, and removed once the outcome is known.
  * It survives a restart of the background worker. A record is resolved from the origin chain:
@@ -15,9 +19,9 @@ import {
  * - the account nonce moved past the recorded nonce: the extrinsic was included, or another one took its place, so it
  *   can never be included any more. The user is told once, with the hash, and the record is removed;
  * - the nonce did not move and the chain is past the extrinsic's mortality: it can never be included, nothing was sent;
- * - otherwise it may still be included, and the route stays blocked for that account.
+ * - otherwise it may still be included, and the account stays blocked on that chain.
  *
- * Failing to read the chain keeps the route blocked.
+ * Failing to read the chain keeps the account blocked.
  */
 
 export type CrossChainSendRecord = {
@@ -65,6 +69,19 @@ export class CrossChainPreviousSendUnresolvedError extends Error {
 /** The account and route a record is kept under, and the network it was sent on. */
 export type SendRoute = { address: string; routeId: string; originNet: string };
 
+/**
+ * An account sending on one chain. Every send from it there takes its next nonce, whatever the route, so one gate holds
+ * them all back while an earlier one may still be included.
+ */
+export type SendOrigin = {
+  /** The account, in any encoding of its public key. */
+  address: string;
+  /** The chain's registry chainId: its genesis hash without 0x. */
+  genesis: string;
+  /** The network's name. A cross-chain send records its origin under it rather than under the genesis. */
+  network?: string;
+};
+
 /** The part of a signed extrinsic its record is made from. */
 export type SignedSendExtrinsic = {
   era: { isMortalEra: boolean; asMortalEra: { period: { toNumber: () => number } } };
@@ -81,6 +98,48 @@ const isRecordObject = (value: unknown): value is Record<string, unknown> =>
   typeof value === 'object' && value !== null && !Array.isArray(value);
 
 const isBlockNumber = (value: unknown): value is number => Number.isSafeInteger(value) && (value as number) >= 0;
+
+/** The account's public key in hex, whatever encoding it was written in; text that is no account stays as it is. */
+export function sendAccountId(address: string): string {
+  try {
+    return u8aToHex(decodeAddress(address));
+  } catch {
+    return address;
+  }
+}
+
+/** One send at a time runs per account and chain: the key of that claim. */
+export function sendOriginKey({ address, genesis }: SendOrigin): string {
+  return JSON.stringify([sendAccountId(address), String(genesis).toLowerCase()]);
+}
+
+/**
+ * Where a direct send or a SORA operation from an account on a chain is recorded: the account in one encoding, whatever
+ * prefix the caller wrote it with, and the chain's genesis.
+ */
+export function substrateSendRoute(address: string, genesis: string): SendRoute {
+  let account = address;
+
+  try {
+    account = encodeAddress(decodeAddress(address), 42);
+  } catch {
+    // Not an SS58 or hex account: signing refuses it, and its record stays under the text it came with.
+  }
+
+  const chain = String(genesis).toLowerCase();
+
+  return { address: account, routeId: `substrate:${chain}`, originNet: chain };
+}
+
+/** Whether a record is of a send from this account on this chain, whichever route it took. */
+function isFromOrigin(record: CrossChainSendRecord, origin: SendOrigin): boolean {
+  const recorded = record.originNet.toLowerCase();
+  const sameChain =
+    recorded === String(origin.genesis).toLowerCase() ||
+    (origin.network !== undefined && recorded === origin.network.toLowerCase());
+
+  return sameChain && sendAccountId(record.address) === sendAccountId(origin.address);
+}
 
 export function crossChainSendRecordKey(address: string, routeId: string): string {
   return JSON.stringify([address, routeId]);
@@ -123,7 +182,10 @@ export class CrossChainSendLedger {
     private readonly now: () => number = () => Date.now()
   ) {}
 
-  /** Claims the account for one send at a time. The returned function releases it and may be called more than once. */
+  /**
+   * Claims the account on a chain (`sendOriginKey`) for one send at a time. The returned function releases it and may
+   * be called more than once.
+   */
   beginSend(
     address: string,
     inProgress: 'cross_chain_send_in_progress' | 'substrate_send_in_progress' = 'cross_chain_send_in_progress'
@@ -144,27 +206,40 @@ export class CrossChainSendLedger {
     return this.sending.has(address);
   }
 
-  async inspect(address: string, routeId: string, api: CrossChainSendResolutionApi): Promise<PreviousCrossChainSend> {
-    const record = (await this.serialized(() => this.read()))[crossChainSendRecordKey(address, routeId)];
-    if (!record) return { state: 'none' };
+  /**
+   * The earlier sends from this account on this chain, by any route, resolved from the chain: pending while one may
+   * still be included; otherwise consumed when one used its nonce; otherwise none. Expired ones are forgotten.
+   */
+  async inspect(origin: SendOrigin, api: CrossChainSendResolutionApi): Promise<PreviousCrossChainSend> {
+    const records = Object.values(await this.serialized(() => this.read())).filter((record) =>
+      isFromOrigin(record, origin)
+    );
+    if (!records.length) return { state: 'none' };
 
     try {
       // Read the head before the nonce: a nonce read at that head or later covers every block up to it.
       const head = (await api.rpc.chain.getHeader()).number.toNumber();
-      const nonce = (await api.query.system.account(record.address)).nonce.toNumber();
-      if (!isBlockNumber(head) || !isBlockNumber(nonce)) return { state: 'pending', record };
+      const nonce = (await api.query.system.account(origin.address)).nonce.toNumber();
+      if (!isBlockNumber(head) || !isBlockNumber(nonce)) return { state: 'pending', record: records[0] };
 
-      if (nonce > record.nonce) return { state: 'consumed', record };
-      if (record.expiresAtBlock !== null && head >= record.expiresAtBlock) {
-        await this.clear(record.address, record.routeId, record.hash);
-
-        return { state: 'none' };
+      let consumed: CrossChainSendRecord | undefined;
+      let pending: CrossChainSendRecord | undefined;
+      for (const record of records) {
+        if (nonce > record.nonce) consumed ??= record;
+        else if (record.expiresAtBlock !== null && head >= record.expiresAtBlock) {
+          await this.clear(record.address, record.routeId, record.hash);
+        } else pending ??= record;
       }
+
+      if (pending) return { state: 'pending', record: pending };
+      if (consumed) return { state: 'consumed', record: consumed };
+
+      return { state: 'none' };
     } catch {
-      // Keep the route blocked until the chain can be read.
+      // Keep the account blocked until the chain can be read.
     }
 
-    return { state: 'pending', record };
+    return { state: 'pending', record: records[0] };
   }
 
   /** Writes the record before the extrinsic is sent. A failure here must stop the send. */
@@ -219,37 +294,41 @@ export class CrossChainSendLedger {
 }
 
 /**
- * Refuses a send while an earlier send of the same route from the same account may still be included. A previous send
- * whose nonce was used is reported once, with its hash, and then forgotten: it is final, and the user must check it
- * before sending again. A failed lookup keeps the record and refuses.
+ * Refuses a send while an earlier send from the same account on the same chain, by any route, may still be included. A
+ * previous send whose nonce was used is reported once, with its hash, and then forgotten: it is final, and the user
+ * must check it before sending again. A failed lookup keeps the record and refuses.
  */
 export async function assertNoUnresolvedSend(
   ledger: CrossChainSendLedger,
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: CrossChainSendResolutionApi,
   unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved'
 ): Promise<void> {
-  const previous = await ledger.inspect(address, routeId, api);
+  const previous = await ledger.inspect(origin, api);
   if (previous.state === 'none') return;
-  if (previous.state === 'consumed') await ledger.clear(address, routeId, previous.record.hash);
+  if (previous.state === 'consumed') {
+    const { address, routeId, hash } = previous.record;
+    await ledger.clear(address, routeId, hash);
+  }
 
   throw new CrossChainPreviousSendUnresolvedError(previous.record.hash, unresolved);
 }
 
 /**
- * What a send form checks before it offers to send: no send of this account is running and no earlier send of this
- * route may still be included. A previous send that is already final is reported by the send itself.
+ * What a send form checks before it offers to send: no send of this account on this chain is running and no earlier
+ * send from it there, by any route, may still be included. A previous send that is already final is reported by the
+ * send itself.
  */
 export async function assertSendAvailable(
   ledger: CrossChainSendLedger,
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: CrossChainSendResolutionApi,
   inProgress: 'cross_chain_send_in_progress' | 'substrate_send_in_progress',
   unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved'
 ): Promise<void> {
-  if (ledger.isSending(address)) throw new Error(inProgress);
+  if (ledger.isSending(sendOriginKey(origin))) throw new Error(inProgress);
 
-  const previous = await ledger.inspect(address, routeId, api);
+  const previous = await ledger.inspect(origin, api);
   if (previous.state === 'pending') throw new Error(unresolved);
 }
 

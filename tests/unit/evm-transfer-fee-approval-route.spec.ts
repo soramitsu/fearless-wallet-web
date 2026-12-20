@@ -320,7 +320,8 @@ describe('background transfer results and fee approval', () => {
     await expect(extension.checkTransfer(request({ from: 'sender', networkKey: 'Relay' }))).resolves.toMatchObject({
       errors: [{ message: 'substrate_previous_send_unresolved' }],
     });
-    expect(sendsInDoubt.assertSubstrateSendAvailable).toHaveBeenLastCalledWith('sender', undefined, undefined);
+    // The network's name too: a cross-chain send from it is recorded under it, and holds this send back as well.
+    expect(sendsInDoubt.assertSubstrateSendAvailable).toHaveBeenLastCalledWith('sender', undefined, undefined, 'Relay');
     expect(substrate.estimateFee).not.toHaveBeenCalled();
     expect(getTransferErrorLocaleKey('substrate_previous_send_unresolved')).toBe('assets.transactionStatusUnknown');
   });

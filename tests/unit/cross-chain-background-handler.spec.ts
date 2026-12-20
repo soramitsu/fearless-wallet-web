@@ -15,6 +15,9 @@ const crossChain = vi.hoisted(() => ({
   refreshCrossChainOriginBalance: vi.fn(),
   assertCrossChainSignerCapability: vi.fn(),
   assertCrossChainSendAvailable: vi.fn(),
+  // As crossChain.ts: the account on the origin chain, which every route from it there shares.
+  crossChainSendOrigin: (address: string, { execution, originNet }: { execution: { originChainId?: string }; originNet: string }) =>
+    ({ address, genesis: execution.originChainId, network: originNet }),
 }));
 const validation = vi.hoisted(() => ({ validateReviewedCrossChainRequest: vi.fn() }));
 
@@ -56,6 +59,7 @@ vi.mock('@extension-base/background/handlers/ExtensionBase', () => ({
 const ADDRESS = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 const HASH = 'ab'.repeat(32);
 const ROUTE = 'reviewed-v1:wallet-xcm:polkadot:asset-hub:polkadot-dot';
+const POLKADOT = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
 
 type MakeRequest = RequestTypes['pri(accounts.makeCrossChain)'];
 
@@ -123,7 +127,7 @@ function setup() {
     routeId: ROUTE,
     providerId: 'wallet-xcm',
     xcmAssetId: 'dot',
-    execution: { kind: 'relay-native-xcm-v3' },
+    execution: { kind: 'relay-native-xcm-v3', originChainId: POLKADOT },
     minimum: '0.01',
   });
 
@@ -250,7 +254,7 @@ describe('cross-chain background handler', () => {
     expect(crossChain.makeCrossChain).not.toHaveBeenCalled();
   });
 
-  it('keeps the transfer form from offering a route whose earlier send is unresolved', async () => {
+  it('keeps the transfer form from offering a route while an earlier send from the account on the origin chain is unresolved', async () => {
     const { extension } = setup();
     crossChain.assertCrossChainSendAvailable.mockRejectedValue(new Error('cross_chain_previous_send_unresolved'));
 
@@ -265,8 +269,9 @@ describe('cross-chain background handler', () => {
       destEstimateFee: '0',
       errors: [{ code: TransferErrorCode.UNSUPPORTED, message: 'cross_chain_previous_send_unresolved' }],
     });
+    // Every route from the account on Polkadot, a direct transfer included, is checked, not only this one.
     expect(crossChain.assertCrossChainSendAvailable).toHaveBeenCalledWith(
-      { address: ADDRESS, routeId: ROUTE },
+      { address: ADDRESS, genesis: POLKADOT, network: 'Polkadot' },
       { tag: 'origin-api' }
     );
     expect(crossChain.estimateCrossChainQuote).not.toHaveBeenCalled();
@@ -297,7 +302,7 @@ describe('checkCrossChain', () => {
     );
     expect(crossChain.estimateCrossChainQuote).toHaveBeenCalledWith(
       expect.objectContaining({
-        execution: { kind: 'relay-native-xcm-v3' },
+        execution: { kind: 'relay-native-xcm-v3', originChainId: POLKADOT },
         xcmAssetId: 'dot',
         reviewedMinimum: '0.01',
         routeId: ROUTE,
@@ -375,7 +380,7 @@ describe('makeCrossChain request checks', () => {
 
     expect(crossChain.makeCrossChain).toHaveBeenCalledWith(
       expect.objectContaining({
-        execution: { kind: 'relay-native-xcm-v3' },
+        execution: { kind: 'relay-native-xcm-v3', originChainId: POLKADOT },
         xcmAssetId: 'dot',
         reviewedMinimum: '0.01',
         capturedPair: pair,

@@ -23,10 +23,12 @@ import { sendAndTrackExtrinsic, type TrackableExtrinsic, type TrackedSendOutcome
 import {
   assertNoUnresolvedSend,
   assertSendAvailable,
+  sendOriginKey,
   settlesSendRecord,
   signedSendRecord,
   type CrossChainSendLedger,
   type CrossChainSendResolutionApi,
+  type SendOrigin,
 } from '@/cross-chain/sendLedger';
 
 export type CrossChainQuote = {
@@ -223,35 +225,37 @@ export async function estimateCrossChainFee(props: CrossChainProps, state: State
 }
 
 /**
- * Refuses a send while an earlier send of the same route from the same account may still be included. A previous send
- * whose nonce was used is reported once, with its hash, and then forgotten: it is final, and the user must check it
- * before sending again.
+ * Refuses a send while an earlier send from the same account on the origin chain, by any route (another cross-chain
+ * route, a direct transfer, a SORA operation), may still be included. It would take the next nonce, and both could be
+ * included. A previous send whose nonce was used is reported once, with its hash, and then forgotten: it is final, and
+ * the user must check it before sending again.
  */
 export async function assertNoUnresolvedCrossChainSend(
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: unknown,
   ledger: CrossChainSendLedger = crossChainSendLedger
 ): Promise<void> {
   await assertNoUnresolvedSend(
     ledger,
-    { address, routeId },
+    origin,
     api as CrossChainSendResolutionApi,
     'cross_chain_previous_send_unresolved'
   );
 }
 
 /**
- * What the transfer form checks before it offers to send: no send of this account is running and no earlier send of
- * this route may still be included. A previous send that is already final is reported by the send itself.
+ * What the transfer form checks before it offers to send: no send of this account on the origin chain is running and
+ * no earlier send from it there, by any route, may still be included. A previous send that is already final is
+ * reported by the send itself.
  */
 export async function assertCrossChainSendAvailable(
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: unknown,
   ledger: CrossChainSendLedger = crossChainSendLedger
 ): Promise<void> {
   await assertSendAvailable(
     ledger,
-    { address, routeId },
+    origin,
     api as CrossChainSendResolutionApi,
     'cross_chain_send_in_progress',
     'cross_chain_previous_send_unresolved'
@@ -288,10 +292,19 @@ export function crossChainSendResponse(outcome: TrackedSendOutcome): BasicTxResp
   };
 }
 
+/** The account on the origin chain, as the send gate sees it. */
+export function crossChainSendOrigin(
+  address: string,
+  { execution, originNet }: Pick<CrossChainProps, 'execution' | 'originNet'>
+): SendOrigin {
+  return { address, genesis: execution.originChainId, network: originNet };
+}
+
 /**
  * Signs and sends one reviewed cross-chain transfer and resolves with its outcome, which is also passed to the
  * callback: included (with the hash), failed, or unknown (with the hash) when it may still be included. One send runs
- * per account at a time, and a route whose previous send is unresolved is refused.
+ * per account and origin chain at a time, and a send is refused while an earlier one from the account on that chain,
+ * by any route, is unresolved.
  */
 export async function makeCrossChain(
   props: MakeCrossChainProps,
@@ -299,7 +312,7 @@ export async function makeCrossChain(
   ledger: CrossChainSendLedger = crossChainSendLedger
 ): Promise<BasicTxResponse> {
   const address = state.keyringService.getSubstrateAddress(props.from);
-  const release = ledger.beginSend(address);
+  const release = ledger.beginSend(sendOriginKey(crossChainSendOrigin(address, props)));
 
   try {
     return await signAndTrackCrossChain(props, state, address, ledger);
@@ -321,7 +334,7 @@ async function signAndTrackCrossChain(
   await refreshCrossChainOriginBalance(props, state);
   const initial = assertReviewedRouteAndAccount(props, state);
   await initial.apiProps.api?.isReady;
-  await assertNoUnresolvedCrossChainSend({ address, routeId: props.routeId }, initial.apiProps.api, ledger);
+  await assertNoUnresolvedCrossChainSend(crossChainSendOrigin(address, props), initial.apiProps.api, ledger);
   const initialQuote = await estimateCrossChainQuote(props, state);
   assertConfirmedQuote(props, initialQuote, state);
   let guardedQuote = initialQuote;

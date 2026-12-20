@@ -126,9 +126,9 @@ export async function makeTransfer({
   }
 
   const chainId = state.networkService.getNetworkJson(networkKey)?.chainId;
-  // No key opens while an earlier send from this account on this network may still be included. signAndSendExtrinsic
-  // checks again before it signs, one send at a time.
-  await assertNoUnresolvedSubstrateSend(from, chainId, state.getSubstrateApiMap[networkKey.toLowerCase()]?.api);
+  // No key opens while an earlier send from this account on this network, by any route, may still be included.
+  // signAndSendExtrinsic checks again before it signs, one send at a time.
+  await assertNoUnresolvedSubstrateSend(from, chainId, state.getSubstrateApiMap[networkKey.toLowerCase()]?.api, networkKey);
   finalGuard();
 
   const address = state.keyringService.getSubstrateAddress(from);
@@ -145,6 +145,7 @@ export async function makeTransfer({
       apiProps,
       // Signing refuses a node whose genesis is not this network's.
       chainId,
+      network: networkKey,
       callback,
       extrinsic,
       address: from,

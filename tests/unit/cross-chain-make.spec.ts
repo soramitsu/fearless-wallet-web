@@ -8,6 +8,7 @@ import {
   CrossChainPreviousSendUnresolvedError,
   CrossChainSendLedger,
   crossChainSendRecordKey,
+  sendOriginKey,
   type CrossChainSendRecords,
 } from '@/cross-chain/sendLedger';
 
@@ -391,6 +392,55 @@ describe('makeCrossChain', () => {
     release();
     await expect(first).resolves.toMatchObject({ status: true });
     await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toMatchObject({ status: true });
+  });
+
+  // A direct transfer takes the account's next nonce on the origin chain too: an edited retry on the other screen would
+  // be signed with the next nonce, and both could be included.
+  it('refuses while a direct transfer from the account on the origin chain may still be included, and signs nothing', async () => {
+    const { ledger, stored } = memoryLedger();
+    const h = harness();
+    const DIRECT = 'cd'.repeat(32);
+    // As a direct transfer records itself: the account and `substrate:<genesis>`.
+    const direct = {
+      address: ADDRESS, routeId: `substrate:${POLKADOT}`, originNet: POLKADOT, nonce: 7, hash: DIRECT,
+      expiresAtBlock: 1_064, recordedAt: Date.now(),
+    };
+    await ledger.record(direct);
+
+    const refused = makeCrossChain(h.props(), h.state, ledger);
+    await expect(refused).rejects.toBeInstanceOf(CrossChainPreviousSendUnresolvedError);
+    await expect(refused).rejects.toMatchObject({ message: 'cross_chain_previous_send_unresolved', transactionHash: DIRECT });
+    expect(mocks.signExtrinsic).not.toHaveBeenCalled();
+    expect(h.extrinsic.send).not.toHaveBeenCalled();
+    expect(Object.values(stored() ?? {})).toEqual([direct]);
+
+    // The transfer used its nonce: reported once, with its hash, and forgotten; then the route goes.
+    h.chain.nonce = 8;
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toMatchObject({ transactionHash: DIRECT });
+    expect(stored()).toEqual({});
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
+  });
+
+  it('is not held back by a direct transfer from the account on another chain', async () => {
+    const { ledger } = memoryLedger();
+    const h = harness();
+    const kusama = 'b0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe';
+    await ledger.record({
+      address: ADDRESS, routeId: `substrate:${kusama}`, originNet: kusama, nonce: 7, hash: 'cd'.repeat(32),
+      expiresAtBlock: 1_064, recordedAt: Date.now(),
+    });
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
+  });
+
+  it('waits for a direct transfer from the account on the origin chain that is being sent', async () => {
+    const { ledger } = memoryLedger();
+    const h = harness();
+    const release = ledger.beginSend(sendOriginKey({ address: ADDRESS, genesis: POLKADOT }), 'substrate_send_in_progress');
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toThrow('cross_chain_send_in_progress');
+    expect(mocks.signExtrinsic).not.toHaveBeenCalled();
+    release();
   });
 
   it('does not send when the record cannot be written', async () => {

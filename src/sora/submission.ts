@@ -30,8 +30,27 @@ export class SoraSubmissionUnknownError extends Error {
   }
 }
 
+/**
+ * Nothing was sent: an earlier send from this account on SORA, by any route, may still be included, or was included
+ * since its outcome was reported unknown (CrossChainPreviousSendUnresolvedError, see sendLedger.ts).
+ */
+function previousSendUnresolved(error: unknown): error is Error & { transactionHash?: unknown } {
+  return error instanceof Error && error.name === 'CrossChainPreviousSendUnresolvedError' &&
+    error.message === 'substrate_previous_send_unresolved';
+}
+
 /** Keep uncertainty across messaging boundaries without exposing provider errors. */
 export function soraSubmissionUnknownResponse(error: unknown) {
+  // The earlier send's hash, as an unknown outcome: it must be checked before sending again.
+  if (previousSendUnresolved(error)) {
+    const transactionHash = soraTransactionHash(error.transactionHash);
+    return {
+      status: false as const,
+      outcome: 'unknown' as const,
+      ...(transactionHash ? { transactionHash } : {}),
+      errors: [{ message: 'substrate_previous_send_unresolved' }],
+    };
+  }
   if (!(error instanceof SoraSubmissionUnknownError)) return null;
   return {
     status: false as const,

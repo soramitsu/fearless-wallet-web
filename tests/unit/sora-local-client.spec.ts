@@ -3,6 +3,7 @@ import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse, type SoraSub
 import { SoraClient, amount, observe, XOR, VAL, type Runtime } from '@/sora/client';
 import { type Asset } from '@/sora/types';
 import { poolMarkerForAmount, poolWithdrawal } from '@/sora/pools';
+import { CrossChainSendLedger, type CrossChainSendRecords } from '@/cross-chain/sendLedger';
 
 const asset = (address: string, decimals = 18): Asset => ({ address, decimals, symbol: 'TEST', name: 'Test', isMintable: false });
 // The SORA Mainnet chainId of the registry, which is its genesis hash.
@@ -15,19 +16,43 @@ function terminal(method: string, index = 2, section = 'system') {
   };
 }
 
+// Sends whose outcome is not known yet, kept in memory for the test.
+function memoryLedger() {
+  let stored: CrossChainSendRecords | undefined;
+  const ledger = new CrossChainSendLedger({
+    load: async () => stored,
+    save: async (records) => { stored = structuredClone(records); },
+  });
+  return { ledger, stored: () => stored ?? {} };
+}
 function fixture() {
-  const client = new SoraClient();
+  const { ledger, stored } = memoryLedger();
+  const client = new SoraClient(ledger);
   const pair = { address: '5GrwvaEF5zXb26Fz9rcQpDWS64pdDujn2AUVFQZh3aTw6rVqY', isLocked: false } as Runtime;
   client.account = { json: null, pair };
   client.chainId = SORA_MAINNET;
   client.api = {
     isConnected: true,
     genesisHash: { toHex: () => `0x${SORA_MAINNET}` },
+    rpc: { chain: { getHeader: vi.fn(async () => ({ number: { toNumber: () => 1_000 } })) } },
+    query: { system: { account: vi.fn(async () => ({ nonce: { toNumber: () => 7 } })) } },
     tx: { liquidityProxy: { swap: vi.fn(() => ({})) }, poolXYK: { depositLiquidity: vi.fn(() => ({})), withdrawLiquidity: vi.fn(() => ({})) } },
   };
   client.dex.ids.set(XOR, 0);
-  return { client, pair };
+  return { client, pair, stored };
 }
+/** A SORA extrinsic as the client sends it: signed locally with the pool nonce and mortal for 64 blocks, then sent. */
+function sendable(send: (callback: (result: Runtime) => void) => unknown = () => Promise.resolve(vi.fn()), hash = `0x${'ab'.repeat(32)}`) {
+  const tx: Runtime = {
+    isSigned: false, hash: { toHex: () => hash }, nonce: { toNumber: () => 7 },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    signAsync: vi.fn(async () => { tx.isSigned = true; return tx; }),
+    send: vi.fn(send),
+  };
+  return tx;
+}
+/** Resolves once the extrinsic was sent: the gate, signing and the record come first. */
+const sent = (tx: Runtime) => vi.waitFor(() => expect(tx.send).toHaveBeenCalled());
 describe('wallet-owned SORA transaction encoding', () => {
   it('unwraps optional DEX entries and excludes private DEXes', async () => {
     const { client } = fixture();
@@ -121,20 +146,21 @@ describe('wallet-owned SORA transaction encoding', () => {
   });
 });
 describe('local signing boundary', () => {
-  it('rejects stale or locked signers before calling signAndSend', async () => {
+  it('rejects stale or locked signers before signing', async () => {
     const { client, pair } = fixture();
-    const tx = { signAndSend: vi.fn() };
+    const tx = sendable();
     await expect(client.submit(tx, { ...pair })).rejects.toThrow('signer');
     pair.isLocked = true;
     await expect(client.submit(tx)).rejects.toThrow('signer');
-    expect(tx.signAndSend).not.toHaveBeenCalled();
+    expect(tx.signAsync).not.toHaveBeenCalled();
+    expect(tx.send).not.toHaveBeenCalled();
   });
   it('rejects transactions built against a replaced connection', async () => {
     const { client } = fixture();
     client.api.registry = {};
-    const tx = { registry: {}, signAndSend: vi.fn() };
+    const tx = { ...sendable(), registry: {} };
     await expect(client.submit(tx)).rejects.toThrow('runtime changed');
-    expect(tx.signAndSend).not.toHaveBeenCalled();
+    expect(tx.signAsync).not.toHaveBeenCalled();
   });
   // A wrong custom or registry node would have the transaction signed for, and move funds on, another chain.
   it('refuses to sign through a node whose genesis is not the SORA network\'s', async () => {
@@ -144,50 +170,59 @@ describe('local signing boundary', () => {
       if (change === 'unreported genesis') client.api.genesisHash = { toHex: () => { throw new Error('not ready'); } };
       if (change === 'unknown network') client.chainId = undefined;
       if (change === 'malformed chainId') client.chainId = 'sora';
-      const tx = { signAndSend: vi.fn() };
+      const tx = sendable();
       await expect(client.submit(tx)).rejects.toThrow('substrate_network_genesis_mismatch');
-      expect(tx.signAndSend).not.toHaveBeenCalled();
+      expect(tx.signAsync).not.toHaveBeenCalled();
     }
 
     const { client } = fixture();
     client.api.genesisHash = { toHex: () => `0x${SORA_MAINNET.toUpperCase()}` };
-    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { cb({ status: { isFinalized: true }, txHash: { toHex: () => `0x${'ab'.repeat(32)}` }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] }); return Promise.resolve(vi.fn()); }) };
+    const tx = sendable((cb) => { cb({ status: { isFinalized: true }, txHash: { toHex: () => `0x${'ab'.repeat(32)}` }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] }); return Promise.resolve(vi.fn()); });
     await expect(client.submit(tx)).resolves.toBeUndefined();
   });
   it('waits for finalization and releases the subscription', async () => {
     const { client } = fixture();
     const stop = vi.fn();
     let callback: Runtime;
-    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); }) };
+    const tx = sendable((cb) => { callback = cb; return Promise.resolve(stop); });
     const pending = client.submit(tx);
-    await Promise.resolve();
+    await sent(tx);
     callback({ status: { isInBlock: true }, events: [] });
     expect(stop).not.toHaveBeenCalled();
     callback({ status: { isFinalized: true }, txHash: { toHex: () => `0x${'ab'.repeat(32)}` }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
     await pending;
     expect(stop).toHaveBeenCalledOnce();
   });
-  it('does not report success for a finalized result whose transaction hash cannot be read', async () => {
+  it('never sends signed bytes whose hash cannot be read: no result could be tied to them', async () => {
+    const { client, stored } = fixture();
+    const tx = sendable(undefined, 'unreadable');
+    await expect(client.submit(tx)).rejects.toThrow('Missing signed SORA transaction');
+    expect(tx.signAsync).toHaveBeenCalledOnce();
+    expect(tx.send).not.toHaveBeenCalled();
+    expect(stored()).toEqual({});
+  });
+  it('ties a finalized result without a readable hash to the signed bytes it settles', async () => {
     const { client } = fixture();
     const stop = vi.fn();
     let callback: Runtime;
-    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); }) };
+    const tx = sendable((cb) => { callback = cb; return Promise.resolve(stop); });
     const pending = client.submit(tx);
-    await Promise.resolve();
+    await sent(tx);
     callback({ status: { isFinalized: true }, txHash: { toHex: () => 'unreadable' }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
-    await expect(pending).rejects.toMatchObject({ name: 'SoraSubmissionUnknownError', outcome: 'unknown' });
+    await expect(pending).resolves.toBeUndefined();
     expect(stop).toHaveBeenCalledOnce();
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
   });
   it.each(['isReady', 'isFuture'])('reports swap progress from %s through retraction and reinclusion', async (first) => {
     const { client } = fixture();
     const progress = vi.fn();
     const stop = vi.fn();
     let callback!: (result: Runtime) => void;
-    const signAndSend = vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); });
     const hash = '0x' + 'ab'.repeat(32);
-    client.api.tx.liquidityProxy.swap.mockReturnValue({ signAndSend, isSigned: true, hash: { toHex: () => hash } });
+    const tx = sendable((cb) => { callback = cb; return Promise.resolve(stop); }, hash);
+    client.api.tx.liquidityProxy.swap.mockReturnValue(tx);
     const pending = client.swap.execute(asset(XOR), asset(VAL), '1', '2', '0.5', false, '', 0, progress);
+    await sent(tx);
     expect(progress).not.toHaveBeenCalled();
     for (const status of [first, 'isReady', 'isBroadcast', 'isBroadcast', 'isReady', 'isInBlock', 'isBroadcast',
       'isInBlock', 'isRetracted', 'isRetracted', 'isReady', 'isInBlock']) {
@@ -200,14 +235,14 @@ describe('local signing boundary', () => {
     await expect(pending).resolves.toBe(hash.slice(2));
     callback({ status: { isRetracted: true } });
     expect(progress).toHaveBeenCalledTimes(5);
-    expect(signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
   });
   it('rejects dispatch errors and batch failures', async () => {
     for (const failure of [{ dispatchError: {} }, { txIndex: 2, events: [terminal('BatchInterrupted', 2, 'utility')] }]) {
       const { client } = fixture();
       const stop = vi.fn();
-      const tx = { signAndSend: (_pair: Runtime, _options: Runtime, cb: Runtime) => { cb({ status: { isFinalized: true }, ...failure }); return Promise.resolve(stop); } };
+      const tx = sendable((cb) => { cb({ status: { isFinalized: true }, ...failure }); return Promise.resolve(stop); });
       await expect(client.submit(tx)).rejects.toThrow('failed');
       expect(stop).toHaveBeenCalledOnce();
     }
@@ -291,29 +326,27 @@ describe('SORA submission uncertainty after broadcasting', () => {
   const hash = `0x${'ab'.repeat(32)}`;
   afterEach(() => vi.useRealTimers());
 
-  function pendingSend(onProgress?: (progress: SoraSubmissionProgress) => void) {
-    const { client } = fixture();
+  async function pendingSend(onProgress?: (progress: SoraSubmissionProgress) => void) {
+    const { client, stored } = fixture();
     const stop = vi.fn();
     let callback!: (result: Runtime) => void;
-    const tx = {
-      isSigned: true, hash: { toHex: () => hash },
-      signAndSend: vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); }),
-    };
+    const tx = sendable((cb) => { callback = cb; return Promise.resolve(stop); }, hash);
     const pending = client.submit(tx, undefined, onProgress);
-    return { callback: (result: Runtime) => callback(result), pending, stop, tx };
+    await sent(tx);
+    return { callback: (result: Runtime) => callback(result), pending, stop, tx, stored };
   }
 
   it.each([
     { events: undefined }, { events: [] }, { events: [{ event: { section: 'tokens', method: 'Transfer' } }] }, { events: [null] },
   ])(
     'does not infer success from finality without a dispatch result (%j)', async ({ events }) => {
-      const { callback, pending, stop, tx } = pendingSend();
+      const { callback, pending, stop, tx } = await pendingSend();
       callback({ status: { isInBlock: true }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
       callback({ status: { isRetracted: true } });
       callback({ status: { isFinalized: true }, events });
       await expect(pending).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
       expect(stop).toHaveBeenCalledOnce();
-      expect(tx.signAndSend).toHaveBeenCalledOnce();
+      expect(tx.send).toHaveBeenCalledOnce();
     }
   );
 
@@ -332,24 +365,24 @@ describe('SORA submission uncertainty after broadcasting', () => {
     ['wrong phase', { txIndex: 2, events: [{ ...success, phase: { isApplyExtrinsic: false } }] }],
     ['unreadable index', { txIndex: 2, events: [{ ...success, phase: { isApplyExtrinsic: true } }] }],
   ] as const)('keeps the signed hash unresolved on %s', async (_, response) => {
-    const { callback, pending, stop, tx } = pendingSend();
+    const { callback, pending, stop, tx } = await pendingSend();
     callback({ status: { isFinalized: true }, ...response });
     await expect(pending).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
     expect(stop).toHaveBeenCalledOnce();
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
   });
 
   it('accepts a single terminal event at the exact transaction index including zero', async () => {
-    const ok = pendingSend();
+    const ok = await pendingSend();
     ok.callback({ status: { isFinalized: true }, txIndex: 0, events: [terminal('ExtrinsicSuccess', 0)] });
     await expect(ok.pending).resolves.toBeUndefined();
-    const failed = pendingSend();
+    const failed = await pendingSend();
     failed.callback({ status: { isFinalized: true }, txIndex: 2, events: [failure], dispatchError: {} });
     await expect(failed.pending).rejects.toMatchObject({ name: 'SoraDispatchError', transactionHash: hash.slice(2) });
   });
 
   it('does not attribute a different transaction result to the signed swap', async () => {
-    const { callback, pending } = pendingSend();
+    const { callback, pending } = await pendingSend();
     callback({
       status: { isFinalized: true }, txHash: { toHex: () => '0x' + 'cf'.repeat(32) },
       txIndex: 2, events: [terminal('ExtrinsicSuccess')],
@@ -358,14 +391,14 @@ describe('SORA submission uncertainty after broadcasting', () => {
   });
 
   it('retains the signed hash for a finalized batch failure even when its outer call succeeded', async () => {
-    const { callback, pending } = pendingSend();
+    const { callback, pending } = await pendingSend();
     callback({ status: { isFinalized: true }, txIndex: 2, events: [terminal('ItemFailed', 2, 'utility'), success] });
     await expect(pending).rejects.toMatchObject({ name: 'SoraDispatchError', transactionHash: hash.slice(2) });
   });
 
   it('preserves uncertainty after a retraction even if the progress observer throws', async () => {
     const progress = vi.fn(() => { throw new Error('view closed'); });
-    const { callback, pending, stop } = pendingSend(progress);
+    const { callback, pending, stop } = await pendingSend(progress);
     callback({ status: { isInBlock: true } });
     callback({ status: { isRetracted: true } });
     callback({ status: { isInvalid: true } });
@@ -376,18 +409,18 @@ describe('SORA submission uncertainty after broadcasting', () => {
 
   it('retains an included transaction hash when confirmation times out, without broadcasting again', async () => {
     vi.useFakeTimers();
-    const { callback, pending, stop, tx } = pendingSend();
+    const { callback, pending, stop, tx } = await pendingSend();
     const rejected = expect(pending).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
     callback({ status: { isInBlock: true }, txHash: { toHex: () => hash }, events: [] });
     await vi.advanceTimersByTimeAsync(120_000);
     await rejected;
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
     expect(stop).toHaveBeenCalledOnce();
   });
 
   it.each(['isFinalityTimeout', 'isDropped', 'isUsurped', 'isInvalid'])(
     'preserves uncertainty when %s follows inclusion', async (status) => {
-      const { callback, pending, stop } = pendingSend();
+      const { callback, pending, stop } = await pendingSend();
       callback({ status: { isInBlock: true }, txHash: { toHex: () => hash }, events: [] });
       callback({ status: { [status]: true }, events: [] });
       await expect(pending).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
@@ -396,7 +429,7 @@ describe('SORA submission uncertainty after broadcasting', () => {
   );
 
   it('keeps invalid pre-inclusion transactions as definite rejections', async () => {
-    const { callback, pending } = pendingSend();
+    const { callback, pending } = await pendingSend();
     callback({ status: { isInvalid: true }, events: [] });
     const error = await pending.catch((value) => value);
     expect(error.message).toBe('SORA transaction was rejected');
@@ -404,7 +437,7 @@ describe('SORA submission uncertainty after broadcasting', () => {
   });
 
   it('does not settle a provisional dispatch failure until the block finalizes', async () => {
-    const { callback, pending } = pendingSend();
+    const { callback, pending } = await pendingSend();
     let settled = false;
     const rejection = pending.catch((error) => { settled = true; return error; });
     callback({ status: { isInBlock: true }, dispatchError: {}, events: [] });
@@ -417,23 +450,20 @@ describe('SORA submission uncertainty after broadcasting', () => {
   });
 
   it('does not claim success if finalized dispatch events could not be fetched', async () => {
-    const { callback, pending } = pendingSend();
+    const { callback, pending } = await pendingSend();
     callback({ status: { isFinalized: true }, internalError: new Error('private provider error'), events: [] });
     await expect(pending).rejects.toBeInstanceOf(SoraSubmissionUnknownError);
   });
 
-  it.each([true, false])('preserves transport uncertainty, including when signed hash availability is %s', async (signed) => {
+  it('preserves transport uncertainty with the signed hash', async () => {
     const { client } = fixture();
-    const tx = {
-      isSigned: signed, hash: { toHex: () => hash },
-      signAndSend: vi.fn().mockRejectedValue(new Error('private transport detail')),
-    };
+    const tx = sendable(() => Promise.reject(new Error('private transport detail')), hash);
     const error = await client.submit(tx).catch((value) => value);
     expect(soraSubmissionUnknownResponse(error)).toEqual({
-      status: false, outcome: 'unknown', ...(signed ? { transactionHash: hash.slice(2) } : {}),
+      status: false, outcome: 'unknown', transactionHash: hash.slice(2),
       errors: [{ message: 'sora_broadcast_ambiguous' }],
     });
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -443,15 +473,12 @@ describe('SORA submission uncertainty after broadcasting', () => {
     ...[1001, 1002, 1011, 1012, 1014, 1015, 1016, 1018, 1019, 1020, 1021].map(code => ({ code })),
   ])('preserves a definite asynchronous pool rejection after local signing: %s', async (rejection) => {
     const { client } = fixture();
-    const tx = {
-      isSigned: true, hash: { toHex: () => hash },
-      signAndSend: vi.fn().mockRejectedValue(rejection),
-    };
+    const tx = sendable(() => Promise.reject(rejection), hash);
     const error = await client.submit(tx).catch(value => value);
     expect(error).toBeInstanceOf(Error);
     expect(error.message).toBe('SORA transaction was rejected');
     expect(soraSubmissionUnknownResponse(error)).toBeNull();
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
   });
 
   it.each([
@@ -461,34 +488,38 @@ describe('SORA submission uncertainty after broadcasting', () => {
     { code: 1040 }, { code: -32603 }, new Error('Connection closed'),
   ])('keeps non-definite RPC errors uncertain: %s', async (rejection) => {
     const { client } = fixture();
-    const tx = {
-      isSigned: true, hash: { toHex: () => hash },
-      signAndSend: vi.fn().mockRejectedValue(rejection),
-    };
+    const tx = sendable(() => Promise.reject(rejection), hash);
     await expect(client.submit(tx)).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
-    expect(tx.signAndSend).toHaveBeenCalledOnce();
+    expect(tx.send).toHaveBeenCalledOnce();
   });
 
   it.each(['isReady', 'isBroadcast', 'isInBlock'])(
     'does not reinterpret a late pool error as rejection after %s', async (status) => {
       const { client } = fixture();
-      const tx = {
-        isSigned: true, hash: { toHex: () => hash },
-        signAndSend: vi.fn((_pair, _options, callback) => {
-          callback({ status: { [status]: true }, txHash: { toHex: () => hash }, events: [] });
-          return Promise.reject(Object.assign(new Error('1010: late RPC error'), { code: 1010 }));
-        }),
-      };
+      const tx = sendable((callback) => {
+        callback({ status: { [status]: true }, txHash: { toHex: () => hash }, events: [] });
+        return Promise.reject(Object.assign(new Error('1010: late RPC error'), { code: 1010 }));
+      }, hash);
       await expect(client.submit(tx)).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
-      expect(tx.signAndSend).toHaveBeenCalledOnce();
+      expect(tx.send).toHaveBeenCalledOnce();
     }
   );
 
-  it('preserves a synchronous rejection before signing as a definite failure', async () => {
-    const { client } = fixture();
+  it('preserves a rejection before signing as a definite failure, with nothing sent or recorded', async () => {
+    const { client, stored } = fixture();
     const error = new Error('invalid local signing options');
-    await expect(client.submit({ isSigned: false, signAndSend: () => { throw error; } })).rejects.toBe(error);
+    const tx = sendable();
+    tx.signAsync.mockRejectedValue(error);
+    await expect(client.submit(tx)).rejects.toBe(error);
     expect(soraSubmissionUnknownResponse(error)).toBeNull();
+    expect(tx.send).not.toHaveBeenCalled();
+    expect(stored()).toEqual({});
+  });
+
+  it('keeps the signed hash uncertain when sending throws at once', async () => {
+    const { client } = fixture();
+    const tx = sendable(() => { throw new Error('private transport detail'); }, hash);
+    await expect(client.submit(tx)).rejects.toMatchObject({ outcome: 'unknown', transactionHash: hash.slice(2) });
   });
 
   it('drops malformed hashes and excludes diagnostic text from messaging responses', () => {
@@ -501,14 +532,10 @@ describe('recoverable local SORA swaps', () => {
   function prepare() {
     const { client, pair } = fixture();
     const hash = 'a3'.repeat(32);
-    const tx = {
-      isSigned: false, hash: { toHex: () => '0x' + hash },
-      signAsync: vi.fn(async () => { tx.isSigned = true; return tx; }),
-      send: vi.fn((receive) => {
-        receive({ status: { isFinalized: true }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
-        return Promise.resolve(vi.fn());
-      }),
-    };
+    const tx = sendable((receive) => {
+      receive({ status: { isFinalized: true }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
+      return Promise.resolve(vi.fn());
+    }, '0x' + hash);
     client.api.tx.liquidityProxy.swap.mockReturnValue(tx);
     const checkpoint = { remember: vi.fn(async () => undefined), assertCurrent: vi.fn() };
     const run = () => client.swap.execute(asset(XOR), asset(VAL), '1', '2', '0.5', false, '', 0, undefined, checkpoint);

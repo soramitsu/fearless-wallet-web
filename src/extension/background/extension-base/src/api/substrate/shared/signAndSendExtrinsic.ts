@@ -1,7 +1,11 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { sendExtrinsic } from '@extension-base/api/substrate/shared/sendExtrinsic';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
-import { sendsInDoubtLedger, substrateSendRoute } from '@extension-base/api/substrate/shared/sendsInDoubt';
+import {
+  sendsInDoubtLedger,
+  substrateSendOrigin,
+  substrateSendRoute,
+} from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { BasicTxErrorCode } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import type { ApiProps, BasicTxResponse, PrepareExternalRequest } from '@extension-base/background/types/types';
@@ -10,6 +14,7 @@ import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { HandleBasicTx } from '@extension-base/api/evm/transfer';
 import {
   assertNoUnresolvedSend,
+  sendOriginKey,
   settlesSendRecord,
   signedSendRecord,
   type CrossChainSendLedger,
@@ -25,6 +30,8 @@ interface SignAndSendExtrinsicProps extends Partial<PrepareExternalRequest> {
   errorMessage: string;
   apiProps: ApiProps;
   chainId: string;
+  /** The network's name: a cross-chain send from it is recorded under it, and holds this send back too. */
+  network?: string;
   isMobile: boolean;
   finalGuard?: () => void;
 }
@@ -33,10 +40,22 @@ interface SignAndSendExtrinsicProps extends Partial<PrepareExternalRequest> {
  * Signs and sends one extrinsic from `address` on the network `chainId`. A send whose outcome stays unknown can still
  * be included, and a new send would be signed with the next nonce, so both could land. Each send is therefore recorded
  * after signing and before it leaves the wallet, and kept until the chain settles it; while it may still be included,
- * the next send from this account on this network is refused before anything is signed (see sendLedger.ts).
+ * the next send from this account on this network, by any route, is refused before anything is signed (see
+ * sendLedger.ts).
  */
 export const signAndSendExtrinsic = async (
-  { address, apiProps, callback, chainId, errorMessage, extrinsic, txState = {}, isMobile, finalGuard }: SignAndSendExtrinsicProps,
+  {
+    address,
+    apiProps,
+    callback,
+    chainId,
+    network,
+    errorMessage,
+    extrinsic,
+    txState = {},
+    isMobile,
+    finalGuard,
+  }: SignAndSendExtrinsicProps,
   state: State,
   ledger: CrossChainSendLedger = sendsInDoubtLedger
 ) => {
@@ -51,12 +70,14 @@ export const signAndSendExtrinsic = async (
   }
 
   const route = substrateSendRoute(address, chainId);
+  const origin = substrateSendOrigin(address, chainId, network);
   const chain = apiProps.api as unknown as CrossChainSendResolutionApi;
-  const release = ledger.beginSend(route.address, 'substrate_send_in_progress');
+  const release = ledger.beginSend(sendOriginKey(origin), 'substrate_send_in_progress');
 
   try {
-    // Under the claim, so that no other send from this account is recorded between this check and the record below.
-    await assertNoUnresolvedSend(ledger, route, chain, 'substrate_previous_send_unresolved');
+    // Under the claim, so that no other send from this account on this network is recorded between this check and the
+    // record below.
+    await assertNoUnresolvedSend(ledger, origin, chain, 'substrate_previous_send_unresolved');
 
     await signExtrinsic(
       {

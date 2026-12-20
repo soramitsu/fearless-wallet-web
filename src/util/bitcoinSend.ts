@@ -539,9 +539,21 @@ function selectBitcoinUtxos({
   const { selected, candidates, unavailableReason } = rankBitcoinUtxos(utxos, requiredOutpoints, feeRateSatPerVbyte, maxInputs);
   if (unavailableReason) throw new BitcoinSendError(unavailableReason);
 
+  // A remainder of at least the dust floor would be a valid change output but for that output's own fee. As in the
+  // mobile apps, try the next coin first, so the remainder comes back as change instead of being paid as fee. Only
+  // when no further coin makes change is it paid as fee, with the fewest coins that cover the payment.
+  let burnsChange: CoinSelectionResult | undefined;
+  const settle = (result: CoinSelectionResult | null) => {
+    if (result && result.absorbedDustSat >= BITCOIN_P2WPKH_DUST_SAT) {
+      burnsChange ??= result;
+      return undefined;
+    }
+    return result ?? undefined;
+  };
+
   let total = sumValues(selected);
   if (selected.length > 0) {
-    const result = tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total });
+    const result = settle(tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total }));
 
     if (result) return result;
   }
@@ -549,13 +561,17 @@ function selectBitcoinUtxos({
   for (const utxo of candidates) {
     selected.push(utxo);
     total += utxo.value;
-    if (selected.length > maxInputs) throw new BitcoinSendError('too_many_inputs_required');
+    if (selected.length > maxInputs) {
+      if (burnsChange) return burnsChange;
+      throw new BitcoinSendError('too_many_inputs_required');
+    }
 
-    const result = tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total });
+    const result = settle(tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total }));
 
     if (result) return result;
   }
 
+  if (burnsChange) return burnsChange;
   throw new BitcoinSendError('insufficient_funds');
 }
 

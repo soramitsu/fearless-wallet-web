@@ -437,6 +437,36 @@ describe('Bitcoin send service', () => {
     expect(tx.outs).toHaveLength(1);
   });
 
+  // 770 sat paying 330 at 1 sat/vbyte leaves 330 without change (fee 110) but 299 change (fee 141), below the floor.
+  it('adds another coin for change before paying a dust-sized remainder as fee, as the mobile apps do', async () => {
+    const base = {
+      amountSat: 330,
+      feeRateSatPerVbyte: 1,
+      mnemonicOrSeed: mnemonic,
+      sources: [{ address: mainnetAddress }],
+      toAddress: mainnetRecipient,
+    };
+    const twoCoins = [confirmedUtxo(770, 0), confirmedUtxo(500, 1)];
+    const twoInputFee = estimateP2wpkhTransactionVSize(2, 2);
+    const result = await prepareBitcoinSend({ ...base, client: mockClient({ utxos: twoCoins }) });
+
+    expect(result.selectedUtxos).toHaveLength(2);
+    expect(result.absorbedDustSat).toBe(0);
+    expect(result.fee).toBe(twoInputFee);
+    expect(result.change).toBe(770 + 500 - 330 - twoInputFee);
+    expect(bitcoin.Transaction.fromHex(result.txHex).outs).toHaveLength(2);
+    await expect(quoteBitcoinSend({ ...base, client: mockClient({ utxos: twoCoins }) }))
+      .resolves.toMatchObject({ feeSat: twoInputFee });
+
+    // With no coin that can make change, the remainder is still paid as fee rather than refusing the payment.
+    const single = await prepareBitcoinSend({ ...base, client: mockClient({ utxos: [confirmedUtxo(770)] }) });
+    expect(single.absorbedDustSat).toBe(330);
+    expect(single.fee).toBe(440);
+    const limited = await prepareBitcoinSend({ ...base, client: mockClient({ utxos: twoCoins }), maxInputs: 1 });
+    expect(limited.selectedUtxos).toHaveLength(1);
+    expect(limited.fee).toBe(440);
+  });
+
   it('supports opt-in unconfirmed UTXOs', async () => {
     const client = mockClient({ utxos: [unconfirmedUtxo(100_000)] });
 

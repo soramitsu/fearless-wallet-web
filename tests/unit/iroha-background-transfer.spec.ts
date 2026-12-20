@@ -343,6 +343,33 @@ describe('background Iroha transfer', () => {
     expect(() => prepareIrohaTransfer(transferParams(state, { assetId: 'xor#sora' }))).toThrow('invalid_iroha_asset_id');
   });
 
+  it('checks the recipient, amount, asset and node before it reads the phrase', () => {
+    const state = createState();
+    const exported = vi.mocked(state.keyringService.exportMnemonic);
+
+    expect(() => prepareIrohaTransfer(transferParams(state, { to: NEXUS_COUNTERPARTY }))).toThrow();
+    expect(() => prepareIrohaTransfer(transferParams(state, { amount: '0' }))).toThrow('invalid_iroha_amount');
+    expect(() => prepareIrohaTransfer(transferParams(state, { assetId: 'xor#sora' }))).toThrow('invalid_iroha_asset_id');
+    const insecure = createState({
+      networks: { Taira: irohaNetwork('Taira', TAIRA_CHAIN_ID, { chainDiscriminant: 369, currentProvider: 'torii', providers: { torii: 'http://taira.sora.org' } }) },
+    });
+    expect(() => prepareIrohaTransfer(transferParams(insecure, {}))).toThrow('invalid_iroha_torii_url');
+    expect(exported).not.toHaveBeenCalled();
+    expect(insecure.keyringService.exportMnemonic).not.toHaveBeenCalled();
+
+    prepareIrohaTransfer(transferParams(state, {}));
+    expect(exported).toHaveBeenCalledOnce();
+  });
+
+  it('reads the phrase once for a fee estimate, including a placeholder recipient', async () => {
+    const { client } = scriptedTorii();
+    const state = createState();
+
+    await expect(estimateIrohaTransferFee(transferParams(state, { amount: '0', to: '' }), getIrohaTransferFrameBytes, client))
+      .resolves.toBe('0.01');
+    expect(state.keyringService.exportMnemonic).toHaveBeenCalledOnce();
+  });
+
   it.each(['0', '0.000', '-1', ' 1', '1e3', '01', '1.', '.5', '1.12345678901234567890123456789'])(
     'rejects the noncanonical amount %j',
     (amount) => {

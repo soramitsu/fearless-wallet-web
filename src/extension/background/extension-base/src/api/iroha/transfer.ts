@@ -136,9 +136,9 @@ async function estimateIrohaTransferFee(
 // depend on either, so an incomplete form is priced as a transfer of 1 unit to the sender.
 function prepareIrohaFeeEstimate(params: IrohaTransferParams): PreparedIrohaTransfer {
   const network = getIrohaNetworkKey(params.state.networkService.networkMap[params.networkKey]);
-  const source = resolveIrohaTransferSource(params.state, params.from, network);
+  // The placeholder needs only the public address: the phrase is read once, by prepareIrohaTransfer.
   const amount = isValidIrohaAmount(params.amount) ? params.amount : '1';
-  const to = isIrohaRecipientFor(params.to, network) ? params.to : source.irohaAddress;
+  const to = isIrohaRecipientFor(params.to, network) ? params.to : resolveIrohaTransferAccount(params.state, params.from, network).irohaAddress;
 
   return prepareIrohaTransfer({ ...params, amount, to });
 }
@@ -390,22 +390,30 @@ function prepareIrohaTransfer({ amount, assetId, from, networkKey, state, to }: 
 
   if (!configuredToriiBaseUrl) throw new Error('iroha_network_unavailable');
 
-  const source = resolveIrohaTransferSource(state, from, network);
+  // Every public input is checked before the phrase is read, so a request that cannot be sent never exports it.
+  const toriiBaseUrl = normalizeIrohaToriiBaseUrl(configuredToriiBaseUrl);
+  const account = resolveIrohaTransferAccount(state, from, network);
   const assetDefinitionId = normalizeIrohaAssetDefinitionId(assetId);
+  const normalizedAmount = normalizeIrohaTransferAmount(amount);
+  const destinationAccountId = normalizeIrohaRecipient(to, network);
+  const source = exportIrohaTransferSource(state, account);
 
   return {
-    amount: normalizeIrohaTransferAmount(amount),
+    amount: normalizedAmount,
     assetDefinitionId,
-    destinationAccountId: normalizeIrohaRecipient(to, network),
+    destinationAccountId,
     network,
     networkKey,
     source,
     sourceAssetId: `${assetDefinitionId}#${source.irohaAddress}`,
-    toriiBaseUrl: normalizeIrohaToriiBaseUrl(configuredToriiBaseUrl),
+    toriiBaseUrl,
   };
 }
 
-function resolveIrohaTransferSource(state: State, from: string, network: IrohaNetworkKey): IrohaTransferSource {
+type IrohaTransferAccount = Omit<IrohaTransferSource, 'mnemonicOrSeed' | 'passphrase'> & { meta: FWKeyringMeta };
+
+// The sending account and its public Iroha identity, without reading its phrase.
+function resolveIrohaTransferAccount(state: State, from: string, network: IrohaNetworkKey): IrohaTransferAccount {
   const account = state.keyringService.getAllAccounts().find(({ address, meta }) => {
     const { irohaAddress } = meta as FWKeyringMeta;
 
@@ -417,24 +425,32 @@ function resolveIrohaTransferSource(state: State, from: string, network: IrohaNe
   const meta = account.meta as FWKeyringMeta;
   const irohaAddress = resolveIrohaAccountAddress(meta, account.address, network);
   const details = parseIrohaI105Address(irohaAddress, network);
+
+  return {
+    accountAddress: account.address,
+    derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
+    irohaAddress: details.i105,
+    meta,
+    publicKeyHex: details.publicKeyHex,
+    walletEcosystem: meta.walletEcosystem,
+  };
+}
+
+function exportIrohaTransferSource(state: State, { meta, ...account }: IrohaTransferAccount): IrohaTransferSource {
   const { seed, passphrase } = exportUniversalWalletSecret(
     state.keyringService,
-    { address: account.address, walletEcosystem: meta.walletEcosystem },
+    { address: account.accountAddress, walletEcosystem: meta.walletEcosystem },
     'iroha',
     meta
   );
 
   if (!seed) throw new Error('iroha_mnemonic_unavailable');
 
-  return {
-    accountAddress: account.address,
-    derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
-    irohaAddress: details.i105,
-    mnemonicOrSeed: seed,
-    passphrase,
-    publicKeyHex: details.publicKeyHex,
-    walletEcosystem: meta.walletEcosystem,
-  };
+  return { ...account, mnemonicOrSeed: seed, passphrase };
+}
+
+function resolveIrohaTransferSource(state: State, from: string, network: IrohaNetworkKey): IrohaTransferSource {
+  return exportIrohaTransferSource(state, resolveIrohaTransferAccount(state, from, network));
 }
 
 function resolveIrohaAccountAddress(meta: FWKeyringMeta, fallbackAddress: string, network: IrohaNetworkKey): string {

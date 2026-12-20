@@ -529,17 +529,53 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     expect(client.resolveSignatures).toHaveBeenCalledWith([{ lastValidBlockHeight: 456, signature: expect.any(String) }]);
   });
 
-  it('keeps the send open when only one host proves expiry, then releases it with a warning and sends nothing', async () => {
+  it('keeps an earlier send open while only one host proves its expiry, and releases it once a second host does', async () => {
     const store = memoryPendingStore();
     const lone = createClient({ blockHeights: [457], expiryProvingHosts: 1, statuses: [null] });
 
     await expect(makeSolanaTransfer(solParams(), lone, sendOptions(store))).rejects.toThrow('solana_broadcast_ambiguous');
     expect(store.records).toHaveLength(1);
 
-    // The next send finds the same lone proof: the record is released, but this send stops so the user checks first.
+    const createdAt = store.records[0].createdAt as number;
+    const at = (now: number) => ({ ...sendOptions(store), now: () => now });
+
+    // One host's "no trace" can come from a backend that lacks the history, and a second host can still check it:
+    // the next send waits, keeps the record and sends nothing, however often it is tried.
+    for (const later of [60_000, 6 * 60 * 60_000 - 1]) {
+      const next = createClient({ blockHeights: [457], expiryProvingHosts: 1, statuses: [null] });
+
+      await expect(makeSolanaTransfer(solParams({ amount: '0.1' }), next, at(createdAt + later))).rejects.toThrow(
+        'solana_previous_send_pending'
+      );
+      expect(store.records).toHaveLength(1);
+      expect(next.getLatestBlockhash).not.toHaveBeenCalled();
+      // An expired transaction can never land, so it is not rebroadcast either.
+      expect(next.sendRawTransaction).not.toHaveBeenCalled();
+    }
+
+    // A second host proves it too: the record is released and the send goes through.
+    const corroborated = createClient({
+      blockHeights: [457],
+      statuses: [null, { confirmationStatus: 'confirmed', confirmations: 1, err: null, slot: 130 }],
+    });
+
+    await makeSolanaTransfer(solParams({ amount: '0.1' }), corroborated, at(createdAt + 120_000));
+    expect(corroborated.sendRawTransaction).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+  });
+
+  it('releases an earlier send too old for a second host to check with a warning, and sends nothing', async () => {
+    const store = memoryPendingStore();
+    const lone = createClient({ blockHeights: [457], expiryProvingHosts: 1, statuses: [null] });
+
+    await expect(makeSolanaTransfer(solParams(), lone, sendOptions(store))).rejects.toThrow('solana_broadcast_ambiguous');
+
+    const createdAt = store.records[0].createdAt as number;
+    const at = (now: number) => ({ ...sendOptions(store), now: () => now });
     const next = createClient({ blockHeights: [457], expiryProvingHosts: 1, statuses: [null] });
 
-    await expect(makeSolanaTransfer(solParams({ amount: '0.1' }), next, sendOptions(store))).rejects.toThrow(
+    // The record is released so sends are never blocked for good, but this send stops so the user checks first.
+    await expect(makeSolanaTransfer(solParams({ amount: '0.1' }), next, at(createdAt + 6 * 60 * 60_000))).rejects.toThrow(
       'solana_previous_send_unverified'
     );
     expect(store.records).toEqual([]);
@@ -638,9 +674,20 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       expect(outcome).toEqual({ resolved: [record], unresolved: [], unverified: [] });
     });
 
+    it.each<[string, string[]]>([
+      ['only one host proves it expired', ['https://resolution.example']],
+      ['two spellings of one host prove it', ['https://resolution.example/a', 'https://resolution.example./b']],
+    ])('keeps an earlier send in flight, not expired, when %s and a second host can still check it', async (_case, rpcUrls) => {
+      const record: SolanaPendingSend = { accountAddress: 'stored-account', createdAt: 1, lastValidBlockHeight: 456,
+        network: 'mainnet', signature: '5'.repeat(88), transactionBase64: 'AQID' };
+      const { client } = withNode({ blockHeight: 457, lookup: { slot: 1_001, value: [null] }, slot: 1_000 }, rpcUrls);
+      const outcome = await resolveSolanaPendingSends([record], client, undefined, false, () => 1_000);
+
+      expect(outcome).toEqual({ resolved: [], unresolved: [record], unverified: [] });
+    });
+
     it.each<[string, string[], number]>([
-      ['only one host proves it expired', ['https://resolution.example'], 1_000],
-      ['two spellings of one host prove it', ['https://resolution.example/a', 'https://resolution.example./b'], 1_000],
+      ['only one host proves it expired and the record is older than six hours', ['https://resolution.example'], 1 + 6 * 60 * 60_000],
       ['the record is older than six hours', ['https://resolution.example', 'https://second-resolution.example'], 1 + 6 * 60 * 60_000],
       ['the record is dated after the clock', ['https://resolution.example', 'https://second-resolution.example'], 0],
     ])('marks an earlier send unverified, not expired, when %s', async (_case, rpcUrls, judgedAt) => {
@@ -964,7 +1011,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       expect(client.sendRawTransaction).toHaveBeenCalledWith('AQID', { maxRetries: 0, skipPreflight: true }, undefined);
     });
 
-    it('marks an expiry with too little proof unverified, and rebroadcasts nothing for it', async () => {
+    it('keeps a young expiry with too little proof in flight, marks an old or undated one unverified, and rebroadcasts neither', async () => {
       const client = {
         resolveSignatures: vi.fn(async () => [
           { provingHosts: 1, state: 'expired' },
@@ -981,8 +1028,8 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
 
       const outcome = await resolveSolanaPendingSends([young, old, legacy as SolanaPendingSend], client, undefined, true, () => 1_000);
 
-      // One host, a record older than six hours, and a record with no time are each unverified.
-      expect(outcome).toEqual({ resolved: [], unresolved: [], unverified: [young, old, legacy] });
+      // One host on a young record waits for a second host; a record older than six hours or with no time is unverified.
+      expect(outcome).toEqual({ resolved: [], unresolved: [young], unverified: [old, legacy] });
       expect(client.sendRawTransaction).not.toHaveBeenCalled();
     });
 

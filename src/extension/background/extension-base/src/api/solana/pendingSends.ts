@@ -43,14 +43,18 @@ export { isConfirmedSolanaStatus };
 export const SOLANA_EXPIRY_PROOF_HOSTS = 2;
 export const SOLANA_EXPIRY_TRUST_MS = 6 * 60 * 60_000;
 
-export function isCorroboratedSolanaExpiry(provingHosts: number, createdAt: unknown, now: number): boolean {
+/** Whether the public nodes should still hold the record's history, so a second host can still prove its expiry. */
+export function isCheckableSolanaExpiry(createdAt: unknown, now: number): boolean {
   return (
-    provingHosts >= SOLANA_EXPIRY_PROOF_HOSTS &&
     typeof createdAt === 'number' &&
     Number.isSafeInteger(createdAt) &&
     createdAt <= now &&
     now - createdAt < SOLANA_EXPIRY_TRUST_MS
   );
+}
+
+export function isCorroboratedSolanaExpiry(provingHosts: number, createdAt: unknown, now: number): boolean {
+  return provingHosts >= SOLANA_EXPIRY_PROOF_HOSTS && isCheckableSolanaExpiry(createdAt, now);
 }
 
 const isPendingSend = (value: unknown): value is SolanaPendingSend => {
@@ -108,12 +112,16 @@ export const getDefaultSolanaPendingSendStore = (): SolanaPendingSendStore =>
  * last valid block height and still have no trace of it, after which the bytes
  * can never be included again (`SolanaRpcClient.resolveSignatures` holds the
  * per-node rule), and the record is young enough to trust that (see
- * `isCorroboratedSolanaExpiry`). An expiry with less proof is unverified: the
- * record can be released so sends are never blocked for good, but the
- * transaction may have landed. A signature seen only at `processed` may still
+ * `isCorroboratedSolanaExpiry`). An expiry proved by fewer hosts stays in
+ * flight while a second host can still check it: one host's "no trace" can
+ * come from a backend that lacks the history, and releasing the record then
+ * would let the next send pay again. Only a record too old (or undated) for
+ * that check is unverified: it can be released so sends are never blocked for
+ * good, but the transaction may have landed. A signature seen only at `processed` may still
  * be dropped with its fork and land later, so it stays in flight. Lookup
  * failures keep a record in flight. In-flight transactions are rebroadcast
- * unchanged, which is idempotent and helps them land before they expire.
+ * unchanged, which is idempotent and helps them land before they expire; one
+ * that a host already proved expired is not, since it can no longer land.
  */
 export async function resolveSolanaPendingSends(
   records: SolanaPendingSend[],
@@ -134,18 +142,21 @@ export async function resolveSolanaPendingSends(
     const unresolved: SolanaPendingSend[] = [];
     const unverified: SolanaPendingSend[] = [];
     const judgedAt = now();
+    const inFlight: SolanaPendingSend[] = [];
 
     records.forEach((record, index) => {
       const resolution = resolutions[index];
 
       if (resolution?.state === 'landed') resolved.push(record);
-      else if (resolution?.state === 'expired')
-        (isCorroboratedSolanaExpiry(resolution.provingHosts, record.createdAt, judgedAt) ? resolved : unverified).push(record);
-      else unresolved.push(record);
+      else if (resolution?.state !== 'expired') {
+        unresolved.push(record);
+        inFlight.push(record);
+      } else if (!isCheckableSolanaExpiry(record.createdAt, judgedAt)) unverified.push(record);
+      else (isCorroboratedSolanaExpiry(resolution.provingHosts, record.createdAt, judgedAt) ? resolved : unresolved).push(record);
     });
 
     await Promise.all(
-      (rebroadcast ? unresolved : []).map(async ({ transactionBase64 }) => {
+      (rebroadcast ? inFlight : []).map(async ({ transactionBase64 }) => {
         assertCurrent?.();
         try {
           await client.sendRawTransaction(transactionBase64, { maxRetries: 0, skipPreflight: true }, assertCurrent);

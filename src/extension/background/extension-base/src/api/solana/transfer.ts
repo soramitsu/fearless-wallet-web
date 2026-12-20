@@ -325,8 +325,8 @@ async function makeSolanaTransfer(
     // A Solana transaction cannot conflict with an earlier one, so a new send waits
     // until the previous one has landed or expired.
     if (unresolved.length) throw new Error('solana_previous_send_pending');
-    // An earlier send whose expiry is not corroborated may have landed. Its record is released so sends are never
-    // blocked for good, but this send stops: the user checks the history before sending again.
+    // An earlier send too old (or undated) for its expiry to be corroborated may have landed. Its record is released
+    // so sends are never blocked for good, but this send stops: the user checks the history before sending again.
     if (unknownOutcome.unverified.length || unverified.length) throw new Error('solana_previous_send_unverified');
 
     assertCurrent();

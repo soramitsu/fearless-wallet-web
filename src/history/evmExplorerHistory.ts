@@ -68,6 +68,22 @@ function movement(
   };
 }
 
+// An explorer page can list one row twice. An id names one transaction, or one log of it for a token, so a
+// repeat is listed once; two different rows under one id are not a page the wallet can show.
+function uniqueRows(rows: HistoryElement[]): HistoryElement[] {
+  const seen = new Map<string, string>();
+  return rows.filter((row) => {
+    const text = JSON.stringify(row);
+    const previous = seen.get(row.id);
+    if (previous === undefined) {
+      seen.set(row.id, text);
+      return true;
+    }
+    if (previous !== text) throw new Error('invalid_explorer_transaction');
+    return false;
+  });
+}
+
 export async function fetchBlockscoutHistory(
   url: string,
   address: string,
@@ -80,7 +96,7 @@ export async function fetchBlockscoutHistory(
       ...config,
       params: { type: 'ERC-20', token: contract },
     });
-    return data.items.map((row) => {
+    const rows = data.items.map((row) => {
       if (
         row.token.type !== 'ERC-20' ||
         (row.token.address_hash ?? row.token.address)?.toLowerCase() !== contract.toLowerCase() ||
@@ -100,9 +116,10 @@ export async function fetchBlockscoutHistory(
       );
       return { ...record, id: record.id + ':' + row.log_index };
     });
+    return uniqueRows(rows);
   }
   const { data } = await axios.get<{ items: BlockscoutTransaction[] }>(new URL('transactions', base).href, config);
-  return data.items
+  const rows = data.items
     .filter((row) => row.status !== null)
     .map((row) => {
       if (row.status !== 'ok' && row.status !== 'error') throw new Error('invalid_explorer_status');
@@ -117,6 +134,7 @@ export async function fetchBlockscoutHistory(
         row.status === 'ok'
       );
     });
+  return uniqueRows(rows);
 }
 
 export async function fetchVicscanHistory(url: string, address: string): Promise<HistoryElement[]> {
@@ -125,7 +143,7 @@ export async function fetchVicscanHistory(url: string, address: string): Promise
     ...dataApiRequestConfig(url),
     params: { account: address, offset: 0, limit: 50 },
   });
-  return data.data.map((row) => {
+  const rows = data.data.map((row) => {
     if (!['success', 'fail', 'error'].includes(row.status)) throw new Error('invalid_explorer_status');
     // Some records encode the fee as an unsafe JSON number.
     const fee = typeof row.fee === 'string' || Number.isSafeInteger(row.fee) ? unsigned(row.fee) : null;
@@ -140,4 +158,5 @@ export async function fetchVicscanHistory(url: string, address: string): Promise
       row.status === 'success'
     );
   });
+  return uniqueRows(rows);
 }

@@ -91,3 +91,54 @@ it('reads Vicscan account history in seconds and preserves unknown fees for unsa
   expect(await fetchHistory(api, owner, 'vicscan', 'Viction', token, false)).toBeUndefined();
   expect(get).toHaveBeenCalledTimes(1);
 });
+
+it.each([
+  [
+    'Blockscout transaction',
+    'blockscout',
+    '',
+    true,
+    { hash, status: 'ok', timestamp, from: { hash: owner }, to: { hash: other }, value: '5', fee: null },
+    (row: Record<string, unknown>) => ({ ...row, value: '6' }),
+    [hash],
+  ],
+  [
+    'Blockscout token transfer',
+    'blockscout',
+    token,
+    false,
+    {
+      transaction_hash: hash,
+      timestamp,
+      log_index: 1,
+      from: { hash: other },
+      to: { hash: owner },
+      token: { address_hash: token, type: 'ERC-20' },
+      total: { value: '5' },
+    },
+    (row: Record<string, unknown>) => ({ ...row, total: { value: '6' } }),
+    [hash + ':1'],
+  ],
+  [
+    'Vicscan transaction',
+    'vicscan',
+    '',
+    true,
+    { hash, from: owner, to: other, value: '5', status: 'success', timestamp: 1795068000, fee: '1' },
+    (row: Record<string, unknown>) => ({ ...row, value: '6' }),
+    [hash],
+  ],
+] as const)(
+  'lists a repeated %s row once and refuses two rows with one id',
+  async (_label, type, asset, isUtility, row, changed, ids) => {
+    const reply = (items: unknown[]) => ({ data: type === 'vicscan' ? { data: items } : { items } });
+    const get = vi.spyOn(axios, 'get').mockResolvedValue(reply([row, row, { ...row }]));
+    const read = () => fetchHistory(api, owner, type, 'Rootstock', asset, isUtility);
+    const rows = await read();
+    if (!Array.isArray(rows)) throw new Error('Expected explorer rows');
+    expect(rows.map(({ id }) => id)).toEqual(ids);
+    expect(getFormattedHistory(rows, type).nodes).toHaveLength(1);
+    get.mockResolvedValue(reply([row, changed(row)]));
+    expect(await read()).toBeUndefined();
+  }
+);

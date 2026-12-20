@@ -253,8 +253,8 @@ export default class SolanaBalanceService {
 
     return new Set(omitted.filter((item) => {
       const own = candidates.get(item.id) ?? [];
-      // Nothing to read again: the listing is all there is.
-      if (!own.length) return false;
+      // No account to read again, so nothing confirms the omission: keep the last amount, marked as not updated.
+      if (!own.length) return true;
       if (!reread) return true;
       const mint = item.solanaTokenMint ?? item.id;
 

@@ -684,6 +684,32 @@ describe('SolanaBalanceService omitted holdings', () => {
     expect(token).toMatchObject({ state: APIItemState.ERROR, total: '12.5' });
   });
 
+  it('keeps a left-out token marked as not updated when it has no account to read again', async () => {
+    // Not base58, so no associated account can be derived for it.
+    const mint = 'NotAMint0OIl';
+    const { state } = createState();
+    const client = {
+      getBalances: vi
+        .fn()
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [tokenBalance(mint, '3', 0, 'spl-token')]))
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [])),
+      getTokenAccounts: vi.fn(async (addresses: string[]) => addresses.map(() => null)),
+    };
+    const service = new SolanaBalanceService(state, client);
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+    const find = () => state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === mint)?.balances[0];
+    // An entry cached before its token accounts were recorded.
+    const cached = find();
+    expect(cached).toMatchObject({ total: '3' });
+    delete cached!.solanaTokenAccountAddress;
+    delete cached!.solanaTokenAccountAddresses;
+
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+
+    expect(client.getTokenAccounts).not.toHaveBeenCalled();
+    expect(find()).toMatchObject({ state: APIItemState.ERROR, total: '3' });
+  });
+
   it('zeros a left-out token whose account now holds none or belongs to someone else', async () => {
     const elsewhere = { ...tokenBalance(SPL_MINT, '12.5', 6, 'spl-token'), owner: 'AnotherOwner1111111111111111111111111111111' };
     const { token } = await scanTwice(async (addresses) => addresses.map(() => elsewhere));

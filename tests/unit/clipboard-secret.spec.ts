@@ -8,6 +8,8 @@ import {
 } from '@/util/clipboardSecret';
 
 const PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
+// A public test key only.
+const KEY = '0x' + '42'.repeat(32);
 let clipboard = '';
 let readable = true;
 const session = new Map<string, unknown>();
@@ -27,7 +29,13 @@ beforeEach(() => {
     remove: async (key: string) => { session.delete(key); },
   } } };
 });
-afterEach(() => {
+afterEach(async () => {
+  // Leave no tracked copy or armed retry for the next case.
+  readable = true;
+  clipboard = '';
+  await clearCopiedSecret();
+  window.dispatchEvent(new Event('focus'));
+  vi.restoreAllMocks();
   vi.useRealTimers();
   delete (globalThis as { chrome?: unknown }).chrome;
 });
@@ -63,5 +71,67 @@ describe('secret clipboard', () => {
     readable = true;
     await clearCopiedSecret();
     expect(clipboard).toBe('');
+  });
+
+  it('tries again when the page is focused if the clipboard could not be read when the minute ended', async () => {
+    await copySecretToClipboard(PHRASE);
+    readable = false;
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    expect(clipboard).toBe(PHRASE);
+    readable = true;
+    window.dispatchEvent(new Event('focus'));
+    await vi.waitFor(() => expect(clipboard).toBe(''));
+  });
+
+  it('leaves a wallet copy made while an earlier clear reads the clipboard, and clears it after its own minute', async () => {
+    await copySecretToClipboard(PHRASE);
+    let release!: () => void;
+    const read = vi.mocked(navigator.clipboard.readText);
+    read.mockImplementationOnce(async () => {
+      const value = clipboard;
+      await new Promise<void>((resolve) => { release = resolve; });
+      return value;
+    });
+    const clearing = clearCopiedSecret();
+    await vi.waitFor(() => expect(release).toBeTypeOf('function'));
+    await copySecretToClipboard(KEY);
+    release();
+    await clearing;
+    expect(clipboard).toBe(KEY);
+    expect(session.get(SECRET_CLIPBOARD_MARKER)).toBeTypeOf('string');
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    await vi.waitFor(() => expect(clipboard).toBe(''));
+  });
+
+  it('clears the last copy when an earlier copy finishes after it', async () => {
+    let finishFirst!: () => void;
+    const write = vi.mocked(navigator.clipboard.writeText);
+    write.mockImplementationOnce(async (text: string) => {
+      clipboard = text;
+      await new Promise<void>((resolve) => { finishFirst = resolve; });
+    });
+    const first = copySecretToClipboard(PHRASE);
+    await copySecretToClipboard(KEY);
+    finishFirst();
+    await first;
+    expect(clipboard).toBe(KEY);
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    await vi.waitFor(() => expect(clipboard).toBe(''));
+  });
+
+  it('clears a copy whose marker could not be saved over an older one', async () => {
+    await copySecretToClipboard(PHRASE);
+    const chrome = (globalThis as { chrome: { storage: { session: { set: unknown } } } }).chrome;
+    chrome.storage.session.set = async () => { throw new Error('quota'); };
+    await copySecretToClipboard(KEY);
+    await clearCopiedSecret();
+    expect(clipboard).toBe('');
+  });
+
+  it('tracks a copy even when WebCrypto is unavailable', async () => {
+    vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('unavailable'));
+    await copySecretToClipboard(PHRASE).catch(() => undefined);
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    await vi.waitFor(() => expect(clipboard).toBe(''));
   });
 });

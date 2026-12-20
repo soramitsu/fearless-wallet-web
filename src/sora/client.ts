@@ -194,7 +194,9 @@ export class SoraClient {
             const message = result.dispatchError ? 'SORA transaction failed on chain' : 'SORA operation failed on chain';
             return finish(new SoraDispatchError(message, transactionHash));
           }
-          finish(outcome === 'succeeded' ? undefined : unknown());
+          // Success must name the transaction it settles. Without a readable signed or reported hash it cannot be tied
+          // to these signed bytes, or looked up later, so it stays unresolved.
+          finish(outcome === 'succeeded' && transactionHash ? undefined : unknown());
         };
         const sent = checkpoint ? extrinsic.send(receive) : extrinsic.signAndSend(expectedPair, { nonce: -1 }, receive);
         Promise.resolve(sent).then((handle) => { unsubscribe = handle; if (settled) stop(handle); }, (error: unknown) => {

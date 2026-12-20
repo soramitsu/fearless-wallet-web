@@ -151,7 +151,7 @@ describe('local signing boundary', () => {
 
     const { client } = fixture();
     client.api.genesisHash = { toHex: () => `0x${SORA_MAINNET.toUpperCase()}` };
-    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { cb({ status: { isFinalized: true }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] }); return Promise.resolve(vi.fn()); }) };
+    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { cb({ status: { isFinalized: true }, txHash: { toHex: () => `0x${'ab'.repeat(32)}` }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] }); return Promise.resolve(vi.fn()); }) };
     await expect(client.submit(tx)).resolves.toBeUndefined();
   });
   it('waits for finalization and releases the subscription', async () => {
@@ -163,9 +163,21 @@ describe('local signing boundary', () => {
     await Promise.resolve();
     callback({ status: { isInBlock: true }, events: [] });
     expect(stop).not.toHaveBeenCalled();
-    callback({ status: { isFinalized: true }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
+    callback({ status: { isFinalized: true }, txHash: { toHex: () => `0x${'ab'.repeat(32)}` }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
     await pending;
     expect(stop).toHaveBeenCalledOnce();
+  });
+  it('does not report success for a finalized result whose transaction hash cannot be read', async () => {
+    const { client } = fixture();
+    const stop = vi.fn();
+    let callback: Runtime;
+    const tx = { signAndSend: vi.fn((_pair, _options, cb) => { callback = cb; return Promise.resolve(stop); }) };
+    const pending = client.submit(tx);
+    await Promise.resolve();
+    callback({ status: { isFinalized: true }, txHash: { toHex: () => 'unreadable' }, txIndex: 2, events: [terminal('ExtrinsicSuccess')] });
+    await expect(pending).rejects.toMatchObject({ name: 'SoraSubmissionUnknownError', outcome: 'unknown' });
+    expect(stop).toHaveBeenCalledOnce();
+    expect(tx.signAndSend).toHaveBeenCalledOnce();
   });
   it.each(['isReady', 'isFuture'])('reports swap progress from %s through retraction and reinclusion', async (first) => {
     const { client } = fixture();

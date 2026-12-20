@@ -359,25 +359,37 @@ describe('acknowledged master-password change', { timeout: 60_000 }, () => {
     expect(service.exportMnemonic({ address, password: NEW_PASSWORD, walletEcosystem: WalletEcosystem.Substrate }).seed).toBe(PHRASE);
   });
 
-  it('does not report a late password change success after the user locks', async () => {
+  // The records are stored, so the change is made: the lock leaves the wallet locked under the new password, and
+  // nothing that needs an open session starts.
+  it('reports a stored password change, with the wallet locked, when the user locks after the write', async () => {
     await native();
+    const authenticated = vi.fn();
+    Object.assign(service, { authenticatedSubject: { next: authenticated } });
     const changing = change();
     await vi.waitFor(() => expect(fixture.writes.length).toBeGreaterThan(0));
     expect(service.lockKeyring()).toBe(true);
     await drain();
-    expect(await changing).not.toEqual({ value: true });
+    expect(await changing).toEqual({ value: true });
     expect(service.getPassword()).toBe('');
     expect(service.keyringIsLocked).toBe(true);
+    expect(authenticated).not.toHaveBeenCalled();
+    const verifier = new Keyring();
+    verifier.setupMasterPassword((fixture.data['fw:keyring'] as unknown as { passwordHash: string }).passwordHash);
+    expect(() => verifier.unlockKeyring(PASSWORD)).toThrow();
+    verifier.unlockKeyring(NEW_PASSWORD);
   });
 
   // 3.0.6: once the batch is stored the new password is in force, whatever failed in memory afterwards.
   it('locks the wallet when memory cannot follow a stored password change', async () => {
     const address = await native();
+    const authenticated = vi.fn();
+    Object.assign(service, { authenticatedSubject: { next: authenticated } });
     vi.spyOn(keyring.keyring, 'addFromJson').mockImplementationOnce(() => { throw new Error('Public memory failure'); });
     const changing = change();
     await drain();
-    // Not confirmed, as after a lock during the change; the screen then suggests the new password first.
-    expect(await changing).not.toEqual({ value: true });
+    // Reported as made: the new password is in force, and the locked wallet opens with it.
+    expect(await changing).toEqual({ value: true });
+    expect(authenticated).not.toHaveBeenCalled();
     expect(service.getPassword()).toBe('');
     expect(service.keyringIsLocked).toBe(true);
     const verifier = new Keyring();

@@ -1395,15 +1395,19 @@ export class KeyringService {
             if (!password) this.lockSubject?.next();
             return true;
           });
+        // Stored, so the change is made. It left the wallet open only if no lock or memory failure followed the write.
+        const open = (this.authenticationRevision ?? 0) === revision && this.password === newPassword;
         this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
         // The new password is stored and in force, so a failed clear must not report the change as failed. A
         // WalletConnect session key the clear left behind came from the old password and salt, and cannot open the
         // vault this change re-sealed.
         if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
-        this.authenticatedSubject?.next();
         retained.forEach(address => this.access.flagPreviousMasterPair(address));
-        this.scheduleLegacyNetworkEnrollment();
-        this.access.scheduleScan(newPassword);
+        if (open) {
+          this.authenticatedSubject?.next();
+          this.scheduleLegacyNetworkEnrollment();
+          this.access.scheduleScan(newPassword);
+        }
         return true;
       } catch {
         if (clearing && !(await clearing)) console.error('Could not clear the protocol session');

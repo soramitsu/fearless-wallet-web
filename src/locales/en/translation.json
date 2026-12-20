@@ -1440,6 +1440,8 @@
     "estimateFee": "Estimated fee",
     "invalidRequest": "This request cannot be signed. Reject it and ask the app to try again.",
     "unknownAction": "Unreadable instruction",
+    "tonForwardAmount": "Passed on to the recipient",
+    "tonReturnTo": "Unused TON returns to",
     "typedData": "Structured message",
     "flagged": "Flagged as phishing",
     "checking": "Checking requester…",

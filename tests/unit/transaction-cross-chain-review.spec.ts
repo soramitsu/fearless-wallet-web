@@ -154,3 +154,45 @@ describe('cross-chain transfers in the signing review', () => {
     wrapper.unmount();
   });
 });
+
+describe('TON jetton transfers in the signing review', () => {
+  it('shows the TON passed on to the recipient and where the unused TON returns', async () => {
+    mocks.store.signAllRequests = {
+      substrate: [],
+      evm: {},
+      solana: {},
+      ton: {
+        'ton.1': {
+          account: { address: 'EQ-sender', name: 'TON one', publicKey: 'ab'.repeat(32) },
+          appName: 'Example dApp',
+          ecosystem: 'ton',
+          id: 'ton.1',
+          method: 'sendTransaction',
+          url: 'https://app.example',
+          origin: 'https://app.example',
+          messages: [
+            {
+              to: 'EQ-jetton-wallet',
+              bounce: true,
+              amount: '100000000',
+              kind: 'jettonTransfer',
+              deploysContract: false,
+              jetton: { amount: '7', destination: 'EQ-recipient', responseDestination: 'EQ-third-party', forwardTon: '60000000' },
+            },
+          ],
+        },
+      },
+    };
+    const wrapper = mount(Transaction, {
+      attachTo: document.body,
+      global: { stubs: { AboveForm: { template: '<main><slot /></main>' }, FButton, Checkbox, Icon: true, WalletInfo: true } },
+    });
+    await flushPromises();
+
+    const fields = wrapper.findAll('.signing-fields dt').map((term) => [term.text(), term.element.nextElementSibling?.textContent]);
+
+    expect(fields).toContainEqual(['signingReview.tonForwardAmount', '0.06 TON']);
+    expect(fields).toContainEqual(['signingReview.tonReturnTo', 'EQ-third-party']);
+    wrapper.unmount();
+  });
+});

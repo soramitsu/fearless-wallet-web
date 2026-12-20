@@ -1440,6 +1440,8 @@
     "estimateFee": "𒈪𒅅𒋢𒌝 𒈠𒉡𒌑𒌝",
     "invalidRequest": "𒁀𒀪𒋫𒄠 𒀭𒉌𒋫𒄠 𒅗𒈾𒅗𒄠 𒌌 𒉌𒇷𒀪𒀪𒂊. 𒂊 𒋫𒈠𒄴𒄩𒅈𒅆𒈠 𒅖𒌅 𒅁𒅆𒅎 𒊭𒉌𒅖 𒂊𒁉𒊭𒄠 𒂊𒊑𒅖.",
     "unknownAction": "𒍣𒅎𒁕𒌅𒌝: 𒋼𒅎𒊭 𒆷𒈠𒁕𒄠 𒌌 𒉌𒇷𒀪𒀪𒂊",
+    "tonForwardAmount": "TON 𒀀𒈾 𒈠𒄭𒊑𒅎",
+    "tonReturnTo": "TON 𒀸𒊏𒄠 𒋗𒌦𒉌",
     "typedData": "𒋼𒅕𒌅𒌝 𒊓𒀜𒊏𒌅𒌝",
     "flagged": "𒆠𒈠 𒍣𒁲𒅎 𒄿𒈾 𒊓𒅈𒊏𒋾𒅎 𒊭𒋾𒅕",
     "checking": "𒂊𒊑𒊭𒄠 𒉌𒈠𒅈…",

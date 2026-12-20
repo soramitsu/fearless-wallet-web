@@ -97,7 +97,10 @@
             </template>
             <template v-else>
               <p v-if="action.amount" class="signing-amount">{{ action.amount }}</p>
-              <dl v-if="action.from || action.to || action.asset" class="signing-fields">
+              <dl
+                v-if="action.from || action.to || action.asset || action.forwardAmount || action.returnTo"
+                class="signing-fields"
+              >
                 <template v-if="action.from"
                   ><dt>{{ t('historyDetails.from') }}</dt>
                   <dd dir="ltr">{{ action.from }}</dd></template
@@ -109,6 +112,14 @@
                 <template v-if="action.asset"
                   ><dt>{{ t('crossChainPage.asset') }}</dt>
                   <dd dir="ltr">{{ action.asset }}</dd></template
+                >
+                <template v-if="action.forwardAmount"
+                  ><dt>{{ t('signingReview.tonForwardAmount') }}</dt>
+                  <dd dir="ltr">{{ action.forwardAmount }}</dd></template
+                >
+                <template v-if="action.returnTo"
+                  ><dt>{{ t('signingReview.tonReturnTo') }}</dt>
+                  <dd dir="ltr">{{ action.returnTo }}</dd></template
                 >
               </dl>
               <pre v-if="action.text" class="signing-message" dir="auto">{{ action.text }}</pre>

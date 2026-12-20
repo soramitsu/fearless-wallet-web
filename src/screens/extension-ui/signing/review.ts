@@ -27,6 +27,10 @@ export type ReviewAction = {
   assets?: CrossChainCallAsset[];
   highRisk?: boolean;
   refusal?: RetiredDestinationCode;
+  /** TON passed on to the recipient with a jetton or NFT transfer, out of the TON the message carries. */
+  forwardAmount?: string;
+  /** Where a jetton or NFT transfer sends the TON it does not use. */
+  returnTo?: string;
 };
 export type SigningReview = {
   protocol: 'Ethereum' | 'Solana' | 'Substrate' | 'TON';
@@ -224,6 +228,12 @@ function solanaReview(request: SolanaRequestPayload, result: SigningReview): voi
 
 const TON_ACTIONS_THAT_SHOW_EVERYTHING = new Set(['transfer', 'comment']);
 const tonAmount = (nanotons: string): string => `${formatUnits(BigInt(nanotons), 9)} TON`;
+// A jetton or NFT transfer passes some of its TON on to the recipient and returns the rest to an address the request
+// chooses, which need not be the sender's. Both are signed, so both are shown.
+const tonForwarding = ({ forwardTon, responseDestination }: { forwardTon: string; responseDestination?: string }) => ({
+  ...(BigInt(forwardTon) > 0n ? { forwardAmount: tonAmount(forwardTon) } : {}),
+  ...(responseDestination ? { returnTo: responseDestination } : {}),
+});
 
 function tonReview(request: TonRequestPayload, result: SigningReview): void {
   result.network = request.network === '-3' ? 'TON Testnet' : 'TON Mainnet';
@@ -256,11 +266,18 @@ function tonReview(request: TonRequestPayload, result: SigningReview): void {
     if (message.kind === 'jettonTransfer' && message.jetton) {
       actions.push(
         { kind: 'transfer', from: request.account.address, to: message.jetton.destination, amount: message.jetton.amount, asset: message.to },
-        { kind: 'transfer', from: request.account.address, to: message.to, amount: value }
+        { kind: 'transfer', from: request.account.address, to: message.to, amount: value, ...tonForwarding(message.jetton) }
       );
       if (message.jetton.forwardComment) actions.push({ kind: 'message', text: message.jetton.forwardComment });
     } else if (message.kind === 'nftTransfer' && message.nft) {
-      actions.push({ kind: 'transfer', from: request.account.address, to: message.nft.newOwner, asset: message.to, amount: value });
+      actions.push({
+        kind: 'transfer',
+        from: request.account.address,
+        to: message.nft.newOwner,
+        asset: message.to,
+        amount: value,
+        ...tonForwarding(message.nft),
+      });
     } else {
       actions.push({
         kind: message.kind === 'unknown' ? 'unknown' : 'transfer',

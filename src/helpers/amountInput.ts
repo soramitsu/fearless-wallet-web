@@ -3,7 +3,9 @@
 // pads or reformats what the user typed.
 //
 // Only the field writes grouping commas. A comma the user enters (typed on a decimal-comma keypad, pasted, dropped,
-// filled in or committed by an input method) is the decimal point: "1,25" is 1.25, never 125.
+// filled in or committed by an input method) is the decimal point: "1,25" is 1.25, never 125. The one exception is
+// pasted or dropped text whose commas can only be grouping, as in an amount copied from a statement: "1,250.50" or
+// "1,234,567".
 
 // Digits with at most one decimal point. An empty field, "5." and "." are steps while typing.
 const PLAIN_DECIMAL = /^\d*(?:\.\d*)?$/u;
@@ -11,17 +13,44 @@ const PLAIN_DECIMAL = /^\d*(?:\.\d*)?$/u;
 // One thousands group after a comma reads two ways: 1250 in English, 1.250 with a decimal comma.
 const COMMA_THOUSANDS = /^[1-9]\d{0,2},\d{3}$/u;
 
+// Thousands groups by commas, as the field shows them, and an optional point and fraction.
+const COMMA_GROUPS = /^[1-9]\d{0,2}(?:,\d{3})+(?:\.\d*)?$/u;
+
 export function isAmountInputText(value: string): boolean {
   return PLAIN_DECIMAL.test(value);
 }
 
-// Validate the inserted text before the field reads it. Comma grouping is refused: "1,250" is ambiguous and
-// "1,250.5" mixes a comma with a point. One decimal comma is accepted ("1,25"), as is grouping by spaces.
+/**
+ * Text whose commas can only be grouping: thousands groups before a point ("1,250.50", "12,345.6") or more than one
+ * group ("1,234,567"). No decimal-comma amount is written so. A lone group ("1,250") is not: it is 1.250 as well.
+ */
+function isCommaGroupedText(value: string): boolean {
+  return COMMA_GROUPS.test(value) && !COMMA_THOUSANDS.test(value);
+}
+
+// Validate the inserted text before the field reads it. One decimal comma is accepted ("1,25"), as is grouping by
+// commas that cannot be a decimal comma ("1,250.50", "1,234,567") and grouping by spaces. A lone thousands group
+// ("1,250") is ambiguous and refused, as is any other comma beside a point ("1,2345.5", "1.234,56").
 export function isAmountInsertionText(text: string): boolean {
   const value = text.trim();
 
   return value !== '' && (isAmountInputText(value) || (/^\d*,\d*$/u.test(value) && !COMMA_THOUSANDS.test(value)) ||
-    /^[1-9]\d{0,2}([ \u00a0\u202f])\d{3}(?:\1\d{3})*(?:[.,]\d*)?$/u.test(value));
+    isCommaGroupedText(value) || /^[1-9]\d{0,2}([ \u00a0\u202f])\d{3}(?:\1\d{3})*(?:[.,]\d*)?$/u.test(value));
+}
+
+/**
+ * Text whose commas are all grouping: they are dropped, as is white space. A comma after the decimal point means
+ * another number format ("1.234,56"), so that text is refused.
+ */
+function readGroupedText(text: string, previous: string): string {
+  const compact = text.replace(/\s/gu, '');
+  const point = compact.indexOf('.');
+
+  if (point >= 0 && compact.includes(',', point)) return previous;
+
+  const value = compact.replaceAll(',', '');
+
+  return isAmountInputText(value) ? value : previous;
 }
 
 function groupWholePart(whole: string): string {
@@ -48,17 +77,7 @@ export function formatAmountInput(amount: string): string {
  * a lone thousands group is refused rather than read as a different amount.
  */
 export function readAmountEdit(before: string, entered: string, after: string, previous: string): string {
-  if (!entered.includes(',')) {
-    const compact = `${before}${entered}${after}`.replace(/\s/gu, '');
-    const point = compact.indexOf('.');
-
-    // A comma after the decimal point means another number format ("1.234,56").
-    if (point >= 0 && compact.includes(',', point)) return previous;
-
-    const value = compact.replaceAll(',', '');
-
-    return isAmountInputText(value) ? value : previous;
-  }
+  if (!entered.includes(',')) return readGroupedText(`${before}${entered}${after}`, previous);
 
   const typed = entered.replace(/\s/gu, '');
 
@@ -67,6 +86,17 @@ export function readAmountEdit(before: string, entered: string, after: string, p
   const value = `${before}${typed.replace(',', '.')}${after}`.replace(/[\s,]/gu, '');
 
   return isAmountInputText(value) ? value : previous;
+}
+
+/**
+ * The amount to keep after a paste or drop of `text` between `before` and `after`, what is left of the text the field
+ * showed. Text whose commas can only be grouping (isCommaGroupedText) is read as the field reads its own text, so
+ * "1,250.50" is 1250.50. Other text is read as entered (readAmountEdit): its comma is the decimal point.
+ */
+export function readAmountInsertion(before: string, text: string, after: string, previous: string): string {
+  return isCommaGroupedText(text.trim())
+    ? readGroupedText(`${before}${text}${after}`, previous)
+    : readAmountEdit(before, text, after, previous);
 }
 
 /** Splits `text` into the start and end it shares with `shown` and what was entered between them. */

@@ -5,7 +5,7 @@ import { describe, expect, it, vi } from 'vitest';
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ balances: [], fiatSymbol: '$' }) }));
 
 import SelectInput from '@/components/SelectInput.vue';
-import { formatAmountInput, isAmountInsertionText, readAmountEdit, readAmountInput } from '@/helpers/amountInput';
+import { formatAmountInput, isAmountInsertionText, readAmountEdit, readAmountInput, readAmountInsertion } from '@/helpers/amountInput';
 
 const global = {
   mocks: { $t: (key: string) => key, $n: (n: number) => String(n) },
@@ -233,12 +233,12 @@ describe('pasting an amount', () => {
     ['1 234,50', '1234.50'],
     ['1,250', '12'],
     ['12,345', '12'],
-    ['1,250.5', '12'],
+    ['1,250.5', '1250.5'],
     ['12 34', '12'],
     ['12\n34', '12'],
     ['1,2,3', '12'],
-    [' 1,234.50 ', '12'],
-    ['1,234,567', '12'],
+    [' 1,234.50 ', '1234.50'],
+    ['1,234,567', '1234567'],
     ['1\u202f234.50', '1234.50'],
     ['0.000000000000000001', '0.000000000000000001'],
   ])('accepts only unambiguous amounts when inserting %j', async (text, expected) => {
@@ -368,6 +368,115 @@ describe('pasting an amount', () => {
   );
 });
 
+describe('pasting an amount grouped by commas', () => {
+  // Amounts copied from a statement or another app. Commas before a point, or more than one group, can only be
+  // grouping: no decimal-comma amount is written so.
+  it.each([
+    ['1,250.50', '1250.50', '1,250.50'],
+    ['12,345.6', '12345.6', '12,345.6'],
+    ['1,234,567.89', '1234567.89', '1,234,567.89'],
+    ['1,234,567', '1234567', '1,234,567'],
+    ['999,999,999', '999999999', '999,999,999'],
+    ['1,000,000.5', '1000000.5', '1,000,000.5'],
+    ['1,250.', '1250.', '1,250.'],
+    [' 1,250.50\n', '1250.50', '1,250.50'],
+  ])('reads the commas of %j as grouping: the amount is %s, shown as %s', async (text, amount, shown) => {
+    for (const type of ['paste', 'drop'] as const) {
+      const wrapper = await mountHost({ initial: '12' });
+
+      await insert(wrapper, type, text);
+      expect(wrapper.vm.amount).toBe(amount);
+      expect(field(wrapper).element.value).toBe(shown);
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    ['1250', [0, 5], '1,234,567.89', '1234567.89', '1,234,567.89'],
+    ['1250.5', [0, 5], '1,234,567', '1234567.5', '1,234,567.5'],
+    ['5', [1, 1], '1,000,000', '51000000', '51,000,000'],
+    ['0.5', [0, 1], '1,234,567', '1234567.5', '1,234,567.5'],
+  ])('pastes into the selection of %s at %j the grouped %j: %s, shown as %s', async (initial, selection, text, amount, shown) => {
+    const wrapper = await mountHost({ initial });
+
+    await insert(wrapper, 'paste', text, selection as [number, number]);
+    expect(wrapper.vm.amount).toBe(amount);
+    expect(field(wrapper).element.value).toBe(shown);
+    wrapper.unmount();
+  });
+
+  // A lone thousands group is 1250 in English and 1.250 with a decimal comma. Other text with a comma and a point,
+  // or with groups not of three digits, is not an amount the field can read either way.
+  it.each([
+    '1,250',
+    '12,345',
+    '1.234,56',
+    '1,234.5,6',
+    '1,2345.5',
+    '1234,567.5',
+    '1,234,5',
+    '1,23,456',
+    '01,234.5',
+    '0,250.5',
+    ',250.5',
+    '1,250.5.0',
+    '1, 250.5',
+  ])('still refuses %j pasted, pasted over a selection or dropped', async (text) => {
+    for (const [type, selection] of [['paste', undefined], ['paste', [1, 1]], ['drop', undefined]] as const) {
+      const wrapper = await mountHost({ initial: '12' });
+
+      await insert(wrapper, type, text, selection as [number, number] | undefined);
+      expect(wrapper.vm.amount).toBe('12');
+      expect(wrapper.vm.updates).toEqual([]);
+      expect(field(wrapper).element.value).toBe('12');
+      wrapper.unmount();
+    }
+  });
+
+  it.each([
+    ['1250.5', [0, 5], '1,250', '1250.5'],
+    ['1250.5', [0, 5], '1,250.75', '1250.5'],
+    ['5.', [2, 2], '1,234,567', '5.'],
+  ])('refuses grouped text that leaves no amount in the selection of %s at %j: %j keeps %s', async (initial, selection, text, amount) => {
+    const wrapper = await mountHost({ initial });
+
+    await insert(wrapper, 'paste', text, selection as [number, number]);
+    expect(wrapper.vm.amount).toBe(amount);
+    expect(wrapper.vm.updates).toEqual([]);
+    wrapper.unmount();
+  });
+
+  it.each([
+    ['1,2345', '1.2345'],
+    ['1234,567', '1234.567'],
+    ['0,5', '0.5'],
+  ])('keeps reading one comma not followed by a thousands group as the decimal point: %j is %s', async (text, amount) => {
+    for (const type of ['paste', 'drop'] as const) {
+      const wrapper = await mountHost({ initial: '12' });
+
+      await insert(wrapper, type, text);
+      expect(wrapper.vm.amount).toBe(amount);
+      wrapper.unmount();
+    }
+  });
+
+  it('still refuses grouped text a keyboard announces or fills in, as typed text', async () => {
+    const wrapper = await mountHost({ initial: '12' });
+
+    await replaceWith(wrapper, '1,250.50');
+    expect(wrapper.vm.amount).toBe('12');
+
+    const input = field(wrapper).element;
+
+    input.setSelectionRange(0, 2);
+    input.dispatchEvent(new InputEvent('beforeinput', { inputType: 'insertText', data: '1,234,567', bubbles: true, cancelable: true }));
+    await replaceWith(wrapper, '1,234,567');
+    expect(wrapper.vm.amount).toBe('12');
+    expect(wrapper.vm.updates).toEqual([]);
+    wrapper.unmount();
+  });
+});
+
 describe('copying the field', () => {
   it('copies and drags its own grouped text as the plain amount, which pastes back as the same amount', async () => {
     const wrapper = await mountHost({ initial: '1250.5' });
@@ -458,11 +567,31 @@ describe('amount text helpers', () => {
     expect(readAmountEdit('1,2', '5', '0', '9')).toBe('1250');
   });
 
+  it('reads inserted text with commas that can only be grouping as grouped', () => {
+    expect(readAmountInsertion('', '1,250.50', '', '9')).toBe('1250.50');
+    expect(readAmountInsertion('', ' 1,234,567 ', '', '9')).toBe('1234567');
+    expect(readAmountInsertion('1', '2,000.5', '', '9')).toBe('12000.5');
+    expect(readAmountInsertion('5.', '1,234,567', '', '9')).toBe('9');
+    expect(readAmountInsertion('', '1,25', '', '9')).toBe('1.25');
+    expect(readAmountInsertion('', '1,250', '', '9')).toBe('9');
+    expect(readAmountInsertion('', '1,2345.5', '', '9')).toBe('9');
+  });
+
   it.each([
     ['1,25', true],
     ['1,250', false],
-    ['1,250.5', false],
-    ['1,234,567', false],
+    ['1,250.5', true],
+    ['1,234,567', true],
+    ['12,345.6', true],
+    ['1,234,567.89', true],
+    ['1,250.', true],
+    ['12,345', false],
+    ['1,2345.5', false],
+    ['1234,567.5', false],
+    ['1,234.5,6', false],
+    ['1,234,5', false],
+    ['01,234.5', false],
+    ['1.234,56', false],
     ['0,250', true],
     ['1234,567', true],
     ['1 234,5', true],

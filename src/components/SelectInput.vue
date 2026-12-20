@@ -76,7 +76,7 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-import { formatAmountInput, isAmountInsertionText, readAmountEdit, readAmountInput } from '@/helpers/amountInput';
+import { formatAmountInput, isAmountInsertionText, readAmountEdit, readAmountInput, readAmountInsertion } from '@/helpers/amountInput';
 import { useAccountsStore } from '@/stores/accounts';
 
 export default defineComponent({ name: 'SelectInput' ,
@@ -223,9 +223,9 @@ export default defineComponent({ name: 'SelectInput' ,
       if (this.readonly || !isAmountInsertionText(text)) return event.preventDefault();
       if (!text.includes(',')) return;
 
-      // A decimal comma is read here, where the inserted text is known: read back from the field, "1,25" pasted over
-      // "1,250" would look like a deleted digit. A paste replaces the selection; a drop, whose point is not known
-      // yet, replaces the whole field.
+      // A comma is read here, where the inserted text is known: read back from the field, "1,25" pasted over "1,250"
+      // would look like a deleted digit. It is the decimal point, unless the commas can only be grouping ("1,250.50",
+      // "1,234,567"). A paste replaces the selection; a drop, whose point is not known yet, replaces the whole field.
       event.preventDefault();
 
       const input = this.$refs.amountInput as HTMLInputElement;
@@ -233,7 +233,7 @@ export default defineComponent({ name: 'SelectInput' ,
       const start = paste ? input.selectionStart ?? input.value.length : 0;
       const end = paste ? input.selectionEnd ?? start : input.value.length;
 
-      this.keepAmount(readAmountEdit(input.value.slice(0, start), text, input.value.slice(end), this.syncedAmount ?? ''));
+      this.keepAmount(readAmountInsertion(input.value.slice(0, start), text, input.value.slice(end), this.syncedAmount ?? ''));
     },
     // The field's grouping never leaves it: copied, cut or dragged text carries the plain digits, which paste back as
     // the same amount, where "1,250" would be refused as ambiguous.

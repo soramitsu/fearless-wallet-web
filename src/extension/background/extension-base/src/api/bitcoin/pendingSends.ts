@@ -1,5 +1,6 @@
 import { Transaction } from 'bitcoinjs-lib';
 import { storage } from '@extension-base/stores/Storage';
+import { withJournalLock } from '@extension-base/stores/JournalLock';
 import type { BitcoinEsploraClient } from '@extension-base/services/bitcoin-indexer-service';
 import type { BitcoinNetworkKind } from '@/util/bitcoin';
 import type { BitcoinOutpoint } from '@/util/bitcoinSend';
@@ -69,7 +70,6 @@ const isPendingSend = (value: unknown): value is BitcoinPendingSend => {
 export function createStorageBitcoinPendingSendStore(
   backend: Pick<typeof storage, 'get' | 'set'> = storage
 ): BitcoinPendingSendStore {
-  let queue: Promise<unknown> = Promise.resolve();
   const read = async (): Promise<BitcoinPendingSend[]> => {
     const { bitcoinPendingSends } = await backend.get(['bitcoinPendingSends']);
 
@@ -78,14 +78,9 @@ export function createStorageBitcoinPendingSendStore(
       throw new Error('Invalid saved pending transaction records.');
     return bitcoinPendingSends;
   };
-  // Serialise read-modify-write so two sends never drop each other's record.
-  const update = (change: (records: BitcoinPendingSend[]) => BitcoinPendingSend[]): Promise<void> => {
-    const next = queue.then(async () => backend.set({ bitcoinPendingSends: change(await read()) }));
-
-    queue = next.catch(() => undefined);
-
-    return next;
-  };
+  // Serialise read-modify-write across every store over this storage, so two sends never drop each other's record.
+  const update = (change: (records: BitcoinPendingSend[]) => BitcoinPendingSend[]): Promise<void> =>
+    withJournalLock(backend, 'bitcoinPendingSends', async () => backend.set({ bitcoinPendingSends: change(await read()) }));
 
   return {
     list: read,

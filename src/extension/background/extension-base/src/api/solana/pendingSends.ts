@@ -1,6 +1,7 @@
 import { ed25519 } from '@noble/curves/ed25519';
 import { base58Decode, base58Encode } from '@polkadot/util-crypto';
 import { storage } from '@extension-base/stores/Storage';
+import { withJournalLock } from '@extension-base/stores/JournalLock';
 import { isConfirmedSolanaStatus } from '@extension-base/services/solana-rpc-service';
 import type { SolanaRpcClient, SolanaRpcNetwork } from '@extension-base/services/solana-rpc-service';
 import { parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
@@ -69,7 +70,6 @@ const isPendingSend = (value: unknown): value is SolanaPendingSend => {
 export function createStorageSolanaPendingSendStore(
   backend: Pick<typeof storage, 'get' | 'set'> = storage
 ): SolanaPendingSendStore {
-  let queue: Promise<unknown> = Promise.resolve();
   const read = async (): Promise<SolanaPendingSend[]> => {
     const { solanaPendingSends } = await backend.get(['solanaPendingSends']);
 
@@ -78,13 +78,9 @@ export function createStorageSolanaPendingSendStore(
       throw new Error('Invalid saved pending transaction records.');
     return solanaPendingSends;
   };
-  const update = (change: (records: SolanaPendingSend[]) => SolanaPendingSend[]): Promise<void> => {
-    const next = queue.then(async () => backend.set({ solanaPendingSends: change(await read()) }));
-
-    queue = next.catch(() => undefined);
-
-    return next;
-  };
+  // Serialise read-modify-write across every store over this storage, so two sends never drop each other's record.
+  const update = (change: (records: SolanaPendingSend[]) => SolanaPendingSend[]): Promise<void> =>
+    withJournalLock(backend, 'solanaPendingSends', async () => backend.set({ solanaPendingSends: change(await read()) }));
 
   return {
     list: read,

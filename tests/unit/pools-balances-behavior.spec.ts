@@ -200,6 +200,18 @@ describe('pool subscription and catalog lifecycle', () => {
     service.unsubscribePools(); expect(userUnsubscribe).toHaveBeenCalledOnce(); expect(updated.observed).toBe(false); expect(positions.observed).toBe(false); expect(locks.observed).toBe(false);
     expect(service.userPoolsSubscription).toBeNull();
   });
+  // pool-privacy supplement: positions are account data and stay out of the log.
+  it('does not log liquidity, farming or lock positions as they arrive', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    vi.spyOn(service, 'getAllReserves').mockResolvedValue([]);
+    vi.spyOn(apiSora.poolXyk, 'accountLiquidity', 'get').mockReturnValue(service.accountLiquidity);
+    await service.getPoolsParams({ networks: [SORA_NETWORK_NAME] });
+    updated.next();
+    positions.next([{ baseAsset: XOR, poolAsset: VAL, isFarm: true, pooledTokens: fp(3), rewardAsset: XOR, rewards: fp(0) }]);
+    locks.next([{ assetA: XOR, assetB: VAL, poolTokens: fp(1), unlockingTimestamp: 100 }]);
+    expect(service.demeterAccountPools).toHaveLength(1);
+    expect(logs.flatMap(log => log.mock.calls)).toEqual([]);
+  });
   it('drops cached positions when disconnecting so another account never sees stale liquidity', async () => {
     await service.accountLiquiditySubscribe('page');
     service.unsubscribePools();

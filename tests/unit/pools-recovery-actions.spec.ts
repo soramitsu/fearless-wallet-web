@@ -104,3 +104,55 @@ describe('legacy pool and farming recovery mutations', () => {
     expect(mocks.api.poolXyk.remove).not.toHaveBeenCalled();
   });
 });
+
+// pool-privacy and pool-outcome supplements: a failed pool action answers with fixed text and logs nothing, so
+// node error details and position data stay out of the log and the reply. An error that cannot be turned into text
+// still gives an ordinary failure instead of a rejected request.
+describe('pool failure replies', () => {
+  const detail = 'node detail 5GrwvaEF';
+  const unprintable = { [Symbol.toPrimitive]() { throw new TypeError('no text'); }, toString() { throw new TypeError('no text'); } };
+  const logs = () => [console.info, console.warn, console.error].flatMap(log => vi.mocked(log).mock.calls);
+
+  beforeEach(() => {
+    for (const level of ['info', 'warn', 'error'] as const) vi.spyOn(console, level).mockImplementation(() => undefined);
+  });
+
+  it.each([
+    ['a node error', new Error(detail)],
+    ['an error that cannot be printed', unprintable],
+  ])('answers a failed withdrawal after %s with fixed text and logs nothing', async (_, error) => {
+    const { service } = setup();
+    mocks.api.poolXyk.remove.mockRejectedValueOnce(error);
+    await expect(service.removeLiquidity(liquidity)).resolves.toEqual({
+      status: false, errors: [{ code: expect.anything(), message: 'Unable to remove liquidity.' }],
+    });
+    expect(logs()).toEqual([]);
+  });
+
+  it.each([
+    ['a node error', new Error(detail)],
+    ['an error that cannot be printed', unprintable],
+  ])('answers a failed deposit after %s with fixed text and logs nothing', async (_, error) => {
+    const { service, select } = setup();
+    select('fresh');
+    mocks.api.account = { pair: { address: 'fresh', meta: {} } };
+    mocks.api.poolXyk.add.mockRejectedValueOnce(error);
+    await expect(service.addLiquidity(liquidity)).resolves.toEqual({
+      status: false, errors: [{ code: expect.anything(), message: 'Unable to add liquidity.' }],
+    });
+    expect(logs()).toEqual([]);
+  });
+
+  it.each([
+    ['a node error', new Error(detail)],
+    ['an error that cannot be printed', unprintable],
+  ])('answers a failed farming action after %s with fixed text', async (_, error) => {
+    const { service } = setup();
+    mocks.api.demeterFarming.unstake.mockRejectedValueOnce(error);
+    await expect(service.mutateDemeter(withdraw)).resolves.toEqual({
+      status: false, errors: [{ code: expect.anything(), message: 'Unable to complete the farming action.' }],
+    });
+    expect(logs()).toEqual([]);
+  });
+
+});

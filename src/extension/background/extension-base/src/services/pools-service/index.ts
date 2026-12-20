@@ -246,16 +246,12 @@ export class PoolsService {
         this.liquidityReady = true;
         this.accountLiquidity = apiSora.poolXyk.accountLiquidity;
         this.accountLiquiditySubject.next(this.accountLiquidity);
-
-        console.info('accountLiquidity subscription: ', this.accountLiquidity);
       });
     }
 
     if (this.demeterFarmingSubscription === null) {
       this.demeterFarmingSubscription = apiSora.demeterFarming.getAccountPoolsObservable().subscribe((accountPools) => {
         this.demeterAccountPools = accountPools;
-
-        console.info('demeterAccountPools subscription: ', this.demeterAccountPools);
       });
     }
 
@@ -264,8 +260,6 @@ export class PoolsService {
         .getLockerDataObservable()
         .subscribe((data) => {
           this.ceresLockedPools = data;
-
-          console.info('ceresLockedPools subscription: ', this.ceresLockedPools);
         });
     }
 
@@ -411,9 +405,7 @@ export class PoolsService {
         fees: refreshedFees ?? this.getDemeterFees(),
         pools: result,
       };
-    } catch (error) {
-      console.warn('Unable to load Demeter farming catalog', error);
-
+    } catch {
       return {
         available: false,
         reason: 'The Demeter catalog is temporarily unavailable. Existing positions are preserved on-chain.',
@@ -645,7 +637,7 @@ export class PoolsService {
       if (unknown) return unknown;
       return {
         status: false,
-        errors: [{ message: `[DEMETER] ${String(error)}`, code: TransferErrorCode.TRANSFER_ERROR }],
+        errors: [{ message: 'Unable to complete the farming action.', code: TransferErrorCode.TRANSFER_ERROR }],
       };
     }
   }
@@ -1362,9 +1354,7 @@ export class PoolsService {
     } catch (ex) {
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
-      const message = `[POOLS] Add Liquidity failed: ${ex}`;
-
-      console.info(message);
+      const message = 'Unable to add liquidity.';
 
       return {
         status: false,
@@ -1460,9 +1450,7 @@ export class PoolsService {
     } catch (ex) {
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
-      const message = `[POOLS] Remove Liquidity failed: ${ex}`;
-
-      console.info(message);
+      const message = 'Unable to remove liquidity.';
 
       return {
         status: false,

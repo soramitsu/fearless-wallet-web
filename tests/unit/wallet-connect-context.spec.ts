@@ -346,6 +346,45 @@ describe('WalletConnect captures and revalidates asynchronous boundaries', () =>
     const response = vi.mocked(state.walletConnectService.responseRequest).mock.calls[0][0];
     expect((response.response as { error?: unknown }).error).toBeDefined();
   });
+  it.each([
+    ['a session revision', () => (revision += 1)],
+    [
+      'an account rename',
+      () =>
+        vi.mocked(state.keyringService.getAllAccounts).mockReturnValue([
+          {
+            address: 'root',
+            meta: {
+              name: 'Renamed',
+              ethereumAddress: address,
+              walletSecurityGeneration: CURRENT_WALLET_SECURITY_GENERATION,
+            },
+          },
+        ] as never),
+    ],
+    ['a provider change', () => (network.currentProvider = 'https://other.public.invalid')],
+    ['request expiry', () => vi.spyOn(state.walletConnectService, 'isRequestExpired').mockReturnValue(true)],
+  ] as const)(
+    "replies with a broadcast transaction's hash after %s in the queue completion microtask",
+    async (_name, change) => {
+      const approvalId = await admit(event('eth_sendTransaction', [{ from: address, to: address, value: '0x1' }]));
+      const provider = providerFixture();
+      vi.mocked(state.getEvmApi).mockReturnValue({ api: provider } as never);
+      const queued = queue.getSignWCRequest(approvalId)!;
+      const resolve = queued.resolve;
+      queued.resolve = (value) => {
+        resolve(value);
+        change();
+      };
+      await expect(extension.wcRequestApprove({ address, approvalId })).resolves.toBe(true);
+      expect(provider.send).toHaveBeenCalledOnce();
+      const hash = Transaction.from(provider.send.mock.calls[0][1][0]).hash;
+      await vi.waitFor(() => expect(state.walletConnectService.responseRequest).toHaveBeenCalledOnce());
+      const response = vi.mocked(state.walletConnectService.responseRequest).mock.calls[0][0];
+      expect(response.topic).toBe('public-topic');
+      expect(response.response).toEqual({ id: 7, jsonrpc: '2.0', result: hash });
+    }
+  );
   it('accepts a chain-keyed approved namespace and preserves exact message bytes', async () => {
     session.namespaces = { 'eip155:1': { ...session.namespaces.eip155, chains: undefined } };
     const approvalId = await admit();

@@ -87,7 +87,13 @@ type PendingConnect = TonConnectApprovalRequest & {
   request: ParsedConnectRequest;
   resolve: (event: TonConnectEvent) => void;
   approving: boolean;
+  /** Set when the prompt was cancelled while an approval owned it; the approval ends it. */
+  cancelled?: string;
 };
+
+/** Same grant: a reconnect or a new approval in between replaces it even when the address is the same. */
+const sameGrant = (a: TonConnectSession, b: TonConnectSession) =>
+  a.address === b.address && (a.network ?? '-239') === (b.network ?? '-239') && a.connectedAt === b.connectedAt;
 
 const MAX_PENDING_CONNECTS = 8;
 
@@ -185,12 +191,12 @@ export class TonConnectService {
     }
 
     // A page connected before connects again without a prompt, unless it asks for a new proof, which is a signature.
-    const existing = await this.session(origin);
+    let existing = await this.session(origin);
 
     if (existing && !parsed.proof) {
-      await this.saveSession({ ...existing, manifest, lastRequestId: undefined });
-
-      return this.connectEvent(existing.address, parsed, undefined, existing.network);
+      if (await this.refreshSession(existing, manifest)) return this.connectEvent(existing.address, parsed, undefined, existing.network);
+      // Disconnected or reset since it was read: the page is not connected, so it is asked as a new page.
+      existing = undefined;
     }
 
     if (this.pending.size >= MAX_PENDING_CONNECTS)
@@ -281,13 +287,25 @@ export class TonConnectService {
       const session = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
 
       if (!session) throw new TonConnectError(RPC_ERROR.UNKNOWN_APP, 'The app is not connected');
-      if (!requestIdFollows(parsed.id, session.lastRequestId))
-        throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Request ids must increase');
+
+      // The ID is tested against the stored value and consumed in one serialized store change. Testing the snapshot
+      // read above let two concurrent requests with the same or an older ID both reach the approval queue.
+      let consumed = 'gone' as 'ok' | 'stale' | 'gone';
+
       await this.store.mutateSessions((record) => {
         const saved = record.sessions[origin];
 
-        if (saved && saved.address === session.address) saved.lastRequestId = parsed.id;
+        if (!saved || !sameGrant(saved, session)) return;
+        if (!requestIdFollows(parsed.id, saved.lastRequestId)) {
+          consumed = 'stale';
+
+          return;
+        }
+        saved.lastRequestId = parsed.id;
+        consumed = 'ok';
       });
+      if (consumed === 'gone') throw new TonConnectError(RPC_ERROR.UNKNOWN_APP, 'The app is not connected');
+      if (consumed === 'stale') throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Request ids must increase');
 
       switch (parsed.method) {
         case 'disconnect':
@@ -431,14 +449,18 @@ export class TonConnectService {
     if (!pending) throw new Error('Unable to find request');
     if (pending.approving) throw new Error('Connect approval already pending');
 
-    const accounts = await this.readyAccounts();
-
-    if (!accounts.some((account) => account.address === address)) throw new Error('TON wallet not found');
-    this.assertNormalWalletUse(address);
-
+    // Claimed before the first await. Claimed after it, two approvals could both pass the check and both sign a
+    // proof, and the first to finish cleared the flag while the other still saved, so a cancel could slip between.
     pending.approving = true;
 
+    const live = () => this.pending.get(id) === pending && pending.cancelled === undefined;
+
     try {
+      const accounts = await this.readyAccounts();
+
+      if (!accounts.some((account) => account.address === address)) throw new Error('TON wallet not found');
+      this.assertNormalWalletUse(address);
+
       if (await checkIfDenied(pending.origin)) {
         pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, 'The site is flagged as phishing'));
 
@@ -452,6 +474,8 @@ export class TonConnectService {
           pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, 'TON dApp signing is paused'));
           throw new DappSigningPausedError('ton');
         }
+        // A prompt cancelled (lock, reset) while this approval waited gets no signature.
+        if (!live()) return false;
         proof = await signTonProof(this.state, {
           address,
           domain: pending.proofDomain!,
@@ -460,20 +484,33 @@ export class TonConnectService {
         });
       }
 
-      if (this.pending.get(id) !== pending) return false;
+      if (!live()) return false;
 
-      await this.saveSession({
+      const session: TonConnectSession = {
         origin: pending.origin,
         address,
         network,
         manifest: pending.manifest,
         connectedAt: Date.now(),
+      };
+      let saved = false;
+
+      // Tested inside the serialized store change, so a cancel that ran before it (a reset cancels first, then
+      // removes the sessions) leaves no session behind.
+      await this.store.mutateSessions((record) => {
+        if (!live()) return;
+        record.sessions[session.origin] = session;
+        saved = true;
       });
+      void this.listSessions().catch(() => undefined);
+      if (!saved) return false;
       pending.resolve(this.connectEvent(address, pending.request, proof, network));
 
       return true;
     } finally {
       pending.approving = false;
+      // The approval held the prompt when it was cancelled; it ends now with the cancellation.
+      if (pending.cancelled !== undefined) pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, pending.cancelled));
     }
   }
 
@@ -565,7 +602,9 @@ export class TonConnectService {
 
   cancelPending(error: Error): void {
     this.pending.forEach((pending) => {
-      if (!pending.approving) pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, error.message));
+      // An approval in progress owns the prompt: it sees the cancellation before signing or saving and ends it.
+      if (pending.approving) pending.cancelled ??= error.message;
+      else pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, error.message));
     });
   }
 
@@ -576,11 +615,23 @@ export class TonConnectService {
 
   // -------------------------------------------------------------------------------------------------------------
 
-  private async saveSession(session: TonConnectSession): Promise<void> {
+  /**
+   * Renews the session that was read, never one that replaced it, and never recreates one removed since: a
+   * disconnect or a reset that ran in between stays in force.
+   */
+  private async refreshSession(read: TonConnectSession, manifest: TonConnectManifest): Promise<boolean> {
+    let kept = false;
+
     await this.store.mutateSessions((record) => {
-      record.sessions[session.origin] = session;
+      const saved = record.sessions[read.origin];
+
+      if (!saved || !sameGrant(saved, read)) return;
+      record.sessions[read.origin] = { ...saved, manifest, lastRequestId: undefined };
+      kept = true;
     });
     void this.listSessions().catch(() => undefined);
+
+    return kept;
   }
 
   private async removeSessions(match: (session: TonConnectSession) => boolean, notify: boolean): Promise<void> {

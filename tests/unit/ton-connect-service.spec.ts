@@ -89,9 +89,10 @@ function setup(options: { signingAllowed?: boolean; deployed?: boolean } = {}) {
 
   requestService.tonRequestHandler = new TonRequestHandler(requestService as never);
 
-  const service = new TonConnectService(state as never, async () => manifest, () => NOW, memoryStore());
+  const store = memoryStore();
+  const service = new TonConnectService(state as never, async () => manifest, () => NOW, store);
 
-  return { service, state, provider, sent, tonAccounts, handler: requestService.tonRequestHandler as TonRequestHandler };
+  return { service, state, provider, sent, tonAccounts, store, handler: requestService.tonRequestHandler as TonRequestHandler };
 }
 
 async function connectWithProof(service: TonConnectService, origin = ORIGIN) {
@@ -228,6 +229,77 @@ describe('TON Connect service: connect', () => {
     expect(await flaggedConnect.event).toMatchObject({ event: 'connect_error' });
     expect(await flagged.service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
   });
+
+  it('signs one proof when the same prompt is approved twice at once', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+    const results = await Promise.allSettled([service.approveConnect(request.id, ADDRESS), service.approveConnect(request.id, ADDRESS)]);
+
+    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected']);
+    expect(state.keyringService.tonKeyring.decodeMnemonicVerified).toHaveBeenCalledOnce();
+    expect((await event).event).toBe('connect');
+  });
+
+  it('signs nothing and connects nothing when the prompt is cancelled while its approval checks the site', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+
+    phishing.denied.mockImplementationOnce(async () => {
+      service.cancelPending(new Error('Wallet locked'));
+
+      return false;
+    });
+    expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
+    expect(state.keyringService.tonKeyring.decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Wallet locked' } });
+    expect(await service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
+  });
+
+  it('leaves no session behind when the wallet is reset while a proof is being signed', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+    let reset: Promise<void> | undefined;
+    const sign = state.keyringService.tonKeyring.mnemonicToKeyPair.getMockImplementation()!;
+
+    state.keyringService.tonKeyring.mnemonicToKeyPair.mockImplementationOnce(async (...args: Parameters<typeof sign>) => {
+      reset = service.resetWallet();
+
+      return sign(...args);
+    });
+    expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
+    await reset;
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Reset wallet' } });
+    expect(await service.listSessions()).toEqual([]);
+  });
+
+  it('does not bring back a session the person disconnected while the page was reconnecting', async () => {
+    const { service, store } = setup();
+    const first = await connectWithProof(service);
+
+    await service.approveConnect(first.request.id, ADDRESS);
+    await first.event;
+
+    const read = store.readSessions;
+
+    // The disconnect lands after the reconnect read the session and before it saves it.
+    store.readSessions = async () => {
+      const record = await read();
+
+      store.readSessions = read;
+      await service.disconnectSession(ORIGIN);
+
+      return record;
+    };
+
+    const reply = service.connect(ORIGIN, 2, { manifestUrl: `${ORIGIN}/m.json`, items: [{ name: 'ton_addr' }] });
+
+    // Not reconnected silently: the page is asked about as a new one.
+    await vi.waitFor(() => expect(service.connectRequestsSubject.value).toHaveLength(1));
+    expect((await read()).sessions).toEqual({});
+    service.rejectConnect(service.connectRequestsSubject.value[0].id);
+    expect(await reply).toMatchObject({ event: 'connect_error', payload: { code: 300 } });
+    expect(await service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
+  });
 });
 
 describe('TON Connect service: requests', () => {
@@ -360,6 +432,24 @@ describe('TON Connect service: requests', () => {
     expect(await response).toMatchObject({ id: '5', error: { code: 300 } });
     expect(await context.service.send(ORIGIN, { id: '5', method: 'disconnect', params: [] })).toMatchObject({ id: '5', error: { code: 1 } });
     expect(await context.service.send(ORIGIN, { id: '6', method: 'signMessage', params: ['{}'] })).toMatchObject({ id: '6', error: { code: 400 } });
+  });
+
+  it.each([
+    ['the same id', '5'],
+    ['an older id', '4'],
+  ])('lets one of two concurrent requests reach the review when the second carries %s', async (_, secondId) => {
+    const context = await connected();
+    const request = (id: string) => ({ id, method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+    const first = context.service.send(ORIGIN, request('5'));
+    const second = context.service.send(ORIGIN, request(secondId));
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1);
+    expect(await second).toMatchObject({ id: secondId, error: { code: 1 } });
+    context.handler.getTonSignRequest(Object.keys(context.handler.signTonSubject.value)[0])!.reject(new Error('Cancelled'));
+    expect(await first).toMatchObject({ id: '5', error: { code: 300 } });
+    expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(0);
   });
 
   it('answers a page that is not connected with code 100', async () => {

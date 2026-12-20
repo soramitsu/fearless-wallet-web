@@ -641,6 +641,8 @@ export class KeyringService {
   // A wallet's Substrate account and its EVM child are created from the same words; either may hold the
   // password (rule: Substrate first). Signing still follows the stored address, so a wrong candidate only fails.
   universalWalletPassphraseCandidates(address: string): string[] {
+    // Every read below may expire the session. Passwords opened before that must not outlive it.
+    const revision = this.authenticationRevision ?? 0;
     const pair = this.getPair(address);
 
     if (!pair) return [];
@@ -652,14 +654,15 @@ export class KeyringService {
           isSameString((meta as FWKeyringMeta).ethereumAddress ?? '', pair.address)))
       .map(({ address: other }) => other);
     const ordered = isEthereumAddress(pair.address) ? [...linked, pair.address] : [pair.address, ...linked];
-
-    return [...new Set(ordered.map((candidate) => {
+    const candidates = [...new Set(ordered.map((candidate) => {
       try {
         return this.universalWalletPassphraseOf(candidate);
       } catch {
         return '';
       }
     }).filter(Boolean))];
+
+    return this.getPassword() && (this.authenticationRevision ?? 0) === revision ? candidates : [];
   }
 
   /** Which Universal Wallet accounts of a wallet still open with its recovery words alone. */

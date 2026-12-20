@@ -54,7 +54,9 @@ describe('Substrate send outcome', () => {
     vi.restoreAllMocks();
   });
 
-  it('answers success only once the extrinsic is in a block, not when it is broadcast', async () => {
+  const success = [{ event: { section: 'system', method: 'ExtrinsicSuccess', data: [] } }];
+
+  it('answers success only once a finalized block reports the extrinsic succeeded, not when it is broadcast or in a block', async () => {
     vi.useFakeTimers();
     const { extrinsic, push, unsubscribe } = fakeExtrinsic();
     const { callback, sending } = startSend(extrinsic);
@@ -65,7 +67,12 @@ describe('Substrate send outcome', () => {
     await vi.advanceTimersByTimeAsync(10_000);
     expect(callback).not.toHaveBeenCalled();
 
-    push({ status: status('InBlock'), events: [] });
+    // An including block can still be retracted.
+    push({ status: status('InBlock'), events: success });
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(callback).not.toHaveBeenCalled();
+
+    push({ status: status('Finalized'), events: success });
     await sending;
 
     expect(callback).toHaveBeenCalledOnce();
@@ -73,6 +80,23 @@ describe('Substrate send outcome', () => {
     expect(getTransactionOutcome(response(callback))).toBe('success');
     expect(unsubscribe).toHaveBeenCalledOnce();
   });
+
+  it.each([[[]], [undefined], [[{ event: { section: 'balances', method: 'Transfer', data: [] } }]]])(
+    'answers unknown with the hash for a finalized block without the success event (%j)',
+    async (events) => {
+      vi.useFakeTimers();
+      const { extrinsic, push } = fakeExtrinsic();
+      const { callback, sending } = startSend(extrinsic);
+
+      await vi.advanceTimersByTimeAsync(0);
+      push({ status: status('Finalized'), events });
+      await sending;
+
+      expect(callback).toHaveBeenCalledOnce();
+      expect(response(callback)).toMatchObject({ status: false, outcome: 'unknown', transactionHash: HASH });
+      expect(getTransactionOutcome(response(callback))).toBe('unconfirmed');
+    }
+  );
 
   it.each([
     // 0.5 DOT to an empty account, or 0.5 USDT on Asset Hub below its minimum balance.
@@ -86,7 +110,7 @@ describe('Substrate send outcome', () => {
     await vi.advanceTimersByTimeAsync(0);
     push({ status: status('Broadcast') });
     push({
-      status: status('InBlock'),
+      status: status('Finalized'),
       dispatchError,
       events: [{ event: { section: 'system', method: 'ExtrinsicFailed', data: [] } }],
     });

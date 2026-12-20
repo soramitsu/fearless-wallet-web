@@ -11,18 +11,21 @@ interface SendExtrinsicProps {
   apiProps: ApiProps;
 }
 
-/** Long enough for inclusion on a slow parachain; after it the send is reported unknown, never failed. */
+/** Long enough for finality on a slow parachain; after it the send is reported unknown, never failed. */
 export const SUBSTRATE_SEND_TIMEOUT_MS = 120_000;
 
 /**
- * Answers once the outcome is known, as the cross-chain send does. A broadcast extrinsic can still fail at dispatch
- * (an amount below the existential deposit or the asset's minimum balance) with the fee charged, so success needs a
- * block without a dispatch error. What the node took may still be included: a lost subscription, a timeout or a pool
- * verdict is unknown, with the hash. Only an explicit refusal at submission throws, as before.
+ * Answers once the outcome is known. A broadcast extrinsic can still fail at dispatch (an amount below the existential
+ * deposit or the asset's minimum balance) with the fee charged, and a block that includes it can be retracted, so
+ * success needs a finalized block with the extrinsic's own ExtrinsicSuccess event. What the node took may still be
+ * included: a lost subscription, a timeout, missing events or a pool verdict is unknown, with the hash. Only an
+ * explicit refusal at submission throws, as before.
  */
 export const sendExtrinsic = async ({ callback, extrinsic, txState }: SendExtrinsicProps) => {
   const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic, {
     timeoutMs: SUBSTRATE_SEND_TIMEOUT_MS,
+    finalizedOnly: true,
+    requireSuccessEvent: true,
   });
 
   // The node refused it outright: nothing was sent.

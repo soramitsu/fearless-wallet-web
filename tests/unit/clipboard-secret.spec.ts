@@ -128,6 +128,35 @@ describe('secret clipboard', () => {
     expect(clipboard).toBe('');
   });
 
+  it('still clears an earlier copy after a minute when a later copy started meanwhile could not be written', async () => {
+    vi.mocked(navigator.clipboard.writeText).mockImplementation(async (text: string) => {
+      if (text === KEY) throw new Error('Document is not focused');
+      clipboard = text;
+    });
+    await Promise.all([copySecretToClipboard(PHRASE), copySecretToClipboard(KEY).catch(() => undefined)]);
+    expect(clipboard).toBe(PHRASE);
+    await vi.advanceTimersByTimeAsync(SECRET_CLIPBOARD_LIFETIME_MS);
+    await vi.waitFor(() => expect(clipboard).toBe(''));
+  });
+
+  it('clears a copy when the wallet next opens even if its page closed as the text reached the clipboard', async () => {
+    // The popup closes as the write lands: the closing page's later storage requests never arrive.
+    let closed = false;
+    const chrome = (globalThis as { chrome: { storage: { session: { set: (items: Record<string, unknown>) => Promise<void> } } } }).chrome;
+    const set = chrome.storage.session.set;
+    chrome.storage.session.set = async (items) => { if (!closed) await set(items); };
+    vi.mocked(navigator.clipboard.writeText).mockImplementationOnce(async (text: string) => { clipboard = text; closed = true; });
+    await copySecretToClipboard(PHRASE);
+    expect(clipboard).toBe(PHRASE);
+    vi.resetModules();
+    const reopened = await import('@/util/clipboardSecret');
+
+    closed = false;
+    await reopened.clearCopiedSecret();
+    expect(clipboard).toBe('');
+    expect(session.has(SECRET_CLIPBOARD_MARKER)).toBe(false);
+  });
+
   it('tracks a copy even when WebCrypto is unavailable', async () => {
     vi.spyOn(crypto.subtle, 'digest').mockRejectedValue(new Error('unavailable'));
     await copySecretToClipboard(PHRASE).catch(() => undefined);

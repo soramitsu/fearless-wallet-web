@@ -1,8 +1,8 @@
 // A recovery phrase or private key copied to the clipboard must not stay there: other apps read the clipboard, and
 // clipboard history or Universal Clipboard can keep or sync it. The copy is cleared after a minute, when its screen
-// closes, and, if the wallet closed or reloaded before that, the next time the wallet opens. Only a SHA-256 of the
-// copied text is remembered, in memory-only extension session storage or, on the web, in the tab's sessionStorage; the
-// clipboard is cleared only while it still holds that text.
+// closes, and, if the wallet closed or reloaded before that, the next time the wallet opens. Only SHA-256s of the
+// copied texts are remembered, in memory-only extension session storage or, on the web, in the tab's sessionStorage;
+// the clipboard is cleared only while it still holds one of those texts.
 import { sha256 } from '@noble/hashes/sha256';
 import { bytesToHex } from '@noble/hashes/utils';
 
@@ -10,8 +10,8 @@ export const SECRET_CLIPBOARD_MARKER = 'fearless:copied-secret-sha256';
 export const SECRET_CLIPBOARD_LIFETIME_MS = 60_000;
 
 let timer: ReturnType<typeof setTimeout> | undefined;
-// SHA-256s of what this page copied and has not yet seen cleared. A failed marker write must not hide a newer copy
-// behind an older marker.
+// SHA-256s of what this page copied, or found stored, and has not yet seen cleared. The store holds the same list, so
+// a copy whose own write failed, or a failed marker write, cannot hide an earlier copy still in the clipboard.
 const copiedHere = new Set<string>();
 // Bumped synchronously by every copy. A cleanup that sees it change leaves the clipboard and markers to that copy.
 let generation = 0;
@@ -22,7 +22,7 @@ function digest(text: string): string {
   return bytesToHex(sha256(new TextEncoder().encode(text)));
 }
 
-// Where the latest copy's SHA-256 waits for the clear. The extension uses memory-only extension session storage. The
+// Where the SHA-256s wait for the clear, comma-separated. The extension uses memory-only extension session storage. The
 // web wallet has none, and its page reloads, on every lock for one, which loses page memory: it uses the tab's
 // sessionStorage, which a reload keeps and closing the tab drops.
 interface MarkerStore {
@@ -71,25 +71,36 @@ function retryWhenFocused(): void {
   }, { once: true });
 }
 
+// Stores every marker this page still answers for, or removes the entry when there is none. Store requests complete
+// in the order they are made, so the store ends with the list as the last request saw it.
+async function saveMarkers(): Promise<void> {
+  try {
+    if (copiedHere.size) await markerStore()?.set([...copiedHere].join(','));
+    else await markerStore()?.remove();
+  } catch {
+    // This page's own markers and timer still apply; the next save writes the full list again.
+  }
+}
+
 /** Copies `secret` and arranges for the clipboard to be cleared again. */
 export async function copySecretToClipboard(secret: string): Promise<void> {
   if (!secret || !navigator.clipboard?.writeText) return;
-  // The marker exists before the text reaches the clipboard, so no cleanup can find the text untracked.
   const marker = digest(secret);
   const copy = ++generation;
 
   copiedHere.add(marker);
-  await navigator.clipboard.writeText(secret);
-  // A later copy owns the stored marker and the timer.
-  if (copy !== generation) return;
+  // The marker is stored before the text reaches the clipboard, so a reload or a closed popup right after the write
+  // still finds it.
+  await saveMarkers();
   try {
-    await markerStore()?.set(marker);
-  } catch {
-    // Without a stored marker the copy is still cleared by the timer and when the screen closes.
+    await navigator.clipboard.writeText(secret);
+  } finally {
+    // The last copy owns the timer, written or not: an earlier copy may still be in the clipboard.
+    if (copy === generation) {
+      clearTimeout(timer);
+      timer = setTimeout(() => void clearCopiedSecret(), SECRET_CLIPBOARD_LIFETIME_MS);
+    }
   }
-  if (copy !== generation) return;
-  clearTimeout(timer);
-  timer = setTimeout(() => void clearCopiedSecret(), SECRET_CLIPBOARD_LIFETIME_MS);
 }
 
 /**
@@ -107,7 +118,13 @@ export async function clearCopiedSecret(): Promise<void> {
   try {
     const stored = await markerStore()?.get();
 
-    if (typeof stored === 'string') expected.add(stored);
+    // Markers a closed or reloaded page left behind become this page's to clear.
+    if (typeof stored === 'string') {
+      stored.split(',').filter(Boolean).forEach((marker) => {
+        expected.add(marker);
+        copiedHere.add(marker);
+      });
+    }
   } catch {
     // This page's own markers still apply.
   }
@@ -134,9 +151,5 @@ export async function clearCopiedSecret(): Promise<void> {
   // Only the markers this clear decided on are retired; a copy made during the write keeps its own.
   if (generation !== start) return;
   expected.forEach((marker) => copiedHere.delete(marker));
-  try {
-    await markerStore()?.remove();
-  } catch {
-    // The next attempt finds the clipboard no longer holding the secret and removes the marker then.
-  }
+  await saveMarkers();
 }

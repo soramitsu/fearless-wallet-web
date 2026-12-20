@@ -15,8 +15,12 @@
           @focus="setFocusValue(true)"
           @blur="setFocusValue(false)"
           @keypress="IsNumber"
+          @beforeinput="noteEdit"
           @paste="checkAmountInsertion"
           @drop="checkAmountInsertion"
+          @copy="copyPlainAmount"
+          @cut="copyPlainAmount"
+          @dragstart="copyPlainAmount"
         />
 
         <div v-if="priceUnavailable" class="price" data-testid="fiatAmount">{{ $t('portfolioPage.priceUnavailable') }}</div>
@@ -72,7 +76,7 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-import { formatAmountInput, isAmountInsertionText, readAmountInput } from '@/helpers/amountInput';
+import { formatAmountInput, isAmountInsertionText, readAmountEdit, readAmountInput } from '@/helpers/amountInput';
 import { useAccountsStore } from '@/stores/accounts';
 
 export default defineComponent({ name: 'SelectInput' ,
@@ -100,6 +104,8 @@ export default defineComponent({ name: 'SelectInput' ,
     return {
       accountsStore: useAccountsStore(),
       inputIsFocused: false,
+      // The edit the browser announced in beforeinput: what is left before it, what it inserts, what is left after.
+      pendingEdit: null as [string, string, string] | null,
     };
   },
   computed: {
@@ -118,19 +124,15 @@ export default defineComponent({ name: 'SelectInput' ,
         return this.showOriginValue ? amount : formatAmountInput(amount);
       },
       set(text: string) {
-        const amount = readAmountInput(text, this.syncedAmount ?? '');
+        const edit = this.pendingEdit;
+        const previous = this.syncedAmount ?? '';
 
-        if (amount !== this.syncedAmount) {
-          this.syncedAmount = amount;
-
-          return;
-        }
-
-        // A refused edit (or one that only removed a grouping comma) shows the kept amount again. Vue rewrites the
-        // field only when the amount changes, and the field sits in FCorners' slot, so a re-render would not reach it.
-        const input = this.$refs.amountInput as HTMLInputElement | undefined;
-
-        if (input && input.value !== this.amountInternal) input.value = this.amountInternal;
+        this.pendingEdit = null;
+        // An edit the browser announced is read as such. Otherwise the text is read against the text the field showed,
+        // so its own grouping commas are told from a comma the user entered.
+        this.keepAmount(edit && edit.join('') === text
+          ? readAmountEdit(edit[0], edit[1], edit[2], previous)
+          : readAmountInput(text, previous, this.amountInternal));
       },
     },
     header() {
@@ -190,13 +192,72 @@ export default defineComponent({ name: 'SelectInput' ,
     },
   },
   methods: {
+    keepAmount(amount: string) {
+      if (amount !== this.syncedAmount) {
+        this.syncedAmount = amount;
+
+        return;
+      }
+
+      // A refused edit (or one that only removed a grouping comma) shows the kept amount again. Vue rewrites the
+      // field only when the amount changes, and the field sits in FCorners' slot, so a re-render would not reach it.
+      const input = this.$refs.amountInput as HTMLInputElement | undefined;
+
+      if (input && input.value !== this.amountInternal) input.value = this.amountInternal;
+    },
+    // Typing, a keyboard's or input method's commit and a fill say what they insert and where. Read back from the
+    // field, "1,25" put over "1,250" from a keyboard's clipboard strip would look like a deleted digit.
+    noteEdit(event: InputEvent) {
+      const input = event.target as HTMLInputElement;
+      const entered = event.inputType.startsWith('insert') ? event.data ?? event.dataTransfer?.getData('text/plain') : null;
+      const { selectionStart: start, selectionEnd: end } = input;
+
+      this.pendingEdit = entered == null || start === null || end === null
+        ? null
+        : [input.value.slice(0, start), entered, input.value.slice(end)];
+    },
     checkAmountInsertion(event: ClipboardEvent | DragEvent) {
       const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
+      const text = data?.getData('text/plain') ?? '';
 
-      if (!isAmountInsertionText(data?.getData('text/plain') ?? '')) event.preventDefault();
+      if (this.readonly || !isAmountInsertionText(text)) return event.preventDefault();
+      if (!text.includes(',')) return;
+
+      // A decimal comma is read here, where the inserted text is known: read back from the field, "1,25" pasted over
+      // "1,250" would look like a deleted digit. A paste replaces the selection; a drop, whose point is not known
+      // yet, replaces the whole field.
+      event.preventDefault();
+
+      const input = this.$refs.amountInput as HTMLInputElement;
+      const paste = event.type === 'paste';
+      const start = paste ? input.selectionStart ?? input.value.length : 0;
+      const end = paste ? input.selectionEnd ?? start : input.value.length;
+
+      this.keepAmount(readAmountEdit(input.value.slice(0, start), text, input.value.slice(end), this.syncedAmount ?? ''));
+    },
+    // The field's grouping never leaves it: copied, cut or dragged text carries the plain digits, which paste back as
+    // the same amount, where "1,250" would be refused as ambiguous.
+    copyPlainAmount(event: ClipboardEvent | DragEvent) {
+      const input = this.$refs.amountInput as HTMLInputElement;
+      const data = 'clipboardData' in event ? event.clipboardData : event.dataTransfer;
+      const start = input.selectionStart ?? 0;
+      const end = input.selectionEnd ?? start;
+      const selected = input.value.slice(start, end);
+
+      if (!data || !selected.includes(',')) return;
+
+      data.setData('text/plain', selected.replaceAll(',', ''));
+      if (event.type === 'dragstart') return;
+
+      event.preventDefault();
+      if (event.type === 'cut' && !this.readonly) {
+        input.setRangeText('', start, end, 'end');
+        input.dispatchEvent(new Event('input'));
+      }
     },
     IsNumber(event: KeyboardEvent) {
-      if (!/\d/.test(event.key) && event.key !== '.') return event.preventDefault();
+      // A comma is the decimal point of comma-locale keyboards; the field reads it as one (readAmountInput).
+      if (!/\d/.test(event.key) && event.key !== '.' && event.key !== ',') return event.preventDefault();
     },
     setFocusValue(value: boolean) {
       this.inputIsFocused = value;

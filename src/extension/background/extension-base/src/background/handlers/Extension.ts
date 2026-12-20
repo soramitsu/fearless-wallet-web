@@ -2044,8 +2044,6 @@ export default class Extension extends FWExtensionBase {
         const plan = requireTonTransferPlan(request, this.state);
         if (request.approvedMaxFee !== plan.fee) throw new Error('ton_transfer_review_required');
       }
-      // A local EVM send only needs a key after its public call and fees have been checked.
-      if (!evm) this.state.keyringService.unlockPair(request.from);
     } catch (error) {
       // eslint-disable-next-line preserve-caught-error -- A keyring cause may contain private data.
       if (isNativeEVMNetwork(request.networkKey)) throw new Error(publicEvmTransferError(error));
@@ -2217,7 +2215,15 @@ export default class Extension extends FWExtensionBase {
       }
     } else if (isTonNetwork(networkKey)) {
       transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender }, this.state);
-    } else transferProm = makeTransfer({ ...params, approvedMaxFee: request.approvedMaxFee });
+    } else {
+      // As for EVM, the local key opens only once the call's fee is within the reviewed one, and a key that does
+      // not open stops the send. Mobile signing does not use the local key.
+      const unlockKey = () => {
+        if (!isMobile && !this.state.keyringService.unlockPair(from)) throw new Error('transfer_failed');
+      };
+
+      transferProm = makeTransfer({ ...params, approvedMaxFee: request.approvedMaxFee, unlockKey });
+    }
 
     await transferProm;
   }

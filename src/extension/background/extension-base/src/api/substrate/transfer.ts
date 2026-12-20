@@ -100,6 +100,8 @@ export interface MakeTransferParams {
   callback?: (data: BasicTxResponse) => void;
   isMobile: boolean;
   state: State;
+  /** Opens the signing key. Called only after the fee was checked against the approved one. */
+  unlockKey?: () => void;
 }
 
 export async function makeTransfer({
@@ -112,6 +114,7 @@ export async function makeTransfer({
   callback,
   isMobile,
   state,
+  unlockKey,
 }: MakeTransferParams): Promise<void> {
   const finalGuard = captureWalletResetGuard(state);
   if (typeof approvedMaxFee !== 'string' || !/^\d+(?:\.\d+)?$/u.test(approvedMaxFee)) {
@@ -123,6 +126,8 @@ export async function makeTransfer({
   const { apiProps, extrinsic, fee } = await pricedTransfer({ amount, tokenBalance, to, networkKey }, address, state);
   finalGuard();
   if (fee.gt(approvedMaxFee)) throw new Error('transfer_fee_changed');
+  unlockKey?.();
+  finalGuard();
 
   await signAndSendExtrinsic(
     {

@@ -30,9 +30,9 @@ function setup() {
     },
   } as unknown as State;
   const quote = () => estimateFee(network, 'recipient', '2', token, state, 'sender');
-  const send = (approvedMaxFee: string) => makeTransfer({
+  const send = (approvedMaxFee: string, unlockKey?: () => void) => makeTransfer({
     state, isMobile: false, networkKey: network, from: 'sender', to: 'recipient', assetId: balance.id,
-    amount: '2', approvedMaxFee,
+    amount: '2', approvedMaxFee, unlockKey,
   });
   return { connection, extrinsic, keyringService, paymentInfo, quote, send, transfer };
 }
@@ -72,6 +72,22 @@ describe('Substrate transfer pricing and confirmation', () => {
     await expect(quote()).rejects.toThrow('transfer_fee_unavailable');
     await expect(send('1')).rejects.toThrow('transfer_fee_unavailable');
     expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+  });
+
+  it('opens the key only after the fee is within the approved one, and a key that does not open sends nothing', async () => {
+    const { send } = setup();
+    const unlockKey = vi.fn();
+    await expect(send('0.009007199254740992', unlockKey)).rejects.toThrow('transfer_fee_changed');
+    await expect(send('not a fee', unlockKey)).rejects.toThrow('transfer_fee_approval_required');
+    expect(unlockKey).not.toHaveBeenCalled();
+
+    unlockKey.mockImplementationOnce(() => { throw new Error('transfer_failed'); });
+    await expect(send('0.009007199254740993', unlockKey)).rejects.toThrow('transfer_failed');
+    expect(signAndSendExtrinsic).not.toHaveBeenCalled();
+
+    await send('0.009007199254740993', unlockKey);
+    expect(unlockKey).toHaveBeenCalledTimes(2);
+    expect(signAndSendExtrinsic).toHaveBeenCalledOnce();
   });
 
   it('rejects an increase by one native unit before signing', async () => {

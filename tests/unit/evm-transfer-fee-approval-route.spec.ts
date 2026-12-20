@@ -147,6 +147,29 @@ describe('background transfer results and fee approval', () => {
     expect(exportKey).not.toHaveBeenCalled();
   });
 
+  it('opens a Substrate key only after the adapter checked the fee, and stops when it does not open', async () => {
+    vi.useFakeTimers();
+    const unlockPair = vi.fn(() => false);
+    const extension = extensionWith(vi.fn(), vi.fn(), vi.fn(), { unlockPair });
+    const substrateRequest = (extra: Record<string, unknown> = {}) => request({ networkKey: 'relay', approvedMaxFee: '1', ...extra });
+
+    substrate.makeTransfer.mockImplementationOnce(async () => { throw new Error('transfer_fee_changed'); });
+    expect(await extension.makeTransfer('id', substrateRequest())).toMatchObject({ status: false, errors: [{ message: 'transfer_fee_changed' }] });
+    expect(unlockPair).not.toHaveBeenCalled();
+
+    substrate.makeTransfer.mockImplementationOnce(async (params: { unlockKey: () => void }) => { params.unlockKey(); });
+    expect(await extension.makeTransfer('id', substrateRequest())).toMatchObject({ status: false, errors: [{ message: 'transfer_failed' }] });
+    expect(unlockPair).toHaveBeenCalledExactlyOnceWith(from);
+
+    // Mobile signing does not open the local key.
+    substrate.makeTransfer.mockImplementationOnce(async (params: { unlockKey: () => void; callback: (response: BasicTxResponse) => void }) => {
+      params.unlockKey();
+      params.callback({ status: true });
+    });
+    expect(await extension.makeTransfer('id', substrateRequest({ isMobile: true }))).toEqual({ status: true });
+    expect(unlockPair).toHaveBeenCalledOnce();
+  });
+
   it('reports a failed unlock once to the subscriber and stops before export', async () => {
     vi.useFakeTimers();
     const exportKey = vi.fn();

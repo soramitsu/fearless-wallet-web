@@ -24,6 +24,10 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   evm_previous_send_pending: 'assets.evmPreviousSendPending',
   // The earlier EVM send went through, and this was another transfer: nothing was signed. The next one is sent.
   evm_previous_send_confirmed: 'assets.evmPreviousSendConfirmed',
+  // The earlier EVM send was cancelled: its cancel was included. Nothing was signed; the next send goes.
+  evm_previous_send_cancelled: 'assets.evmPreviousSendCancelled',
+  // A cancel was asked with no earlier EVM send left to cancel on the network. Nothing was signed.
+  evm_no_previous_send: 'assets.evmNoPreviousSend',
   invalid_bitcoin_recipient: 'assets.incorrectAddress',
   invalid_solana_recipient: 'assets.incorrectAddress',
   solana_amount_below_rent: 'assets.solanaAmountBelowRent',
@@ -82,6 +86,7 @@ export function publicEvmTransferError(error: unknown): string {
     case 'transfer_fee_changed':
     case 'transfer_fee_unavailable':
     case 'evm_previous_send_pending':
+    case 'evm_no_previous_send':
     case 'Wallet changed during transfer. Start again after unlocking.':
       return message;
     default:

@@ -21,6 +21,53 @@
           @click="openAccountAccess"
         />
 
+        <!-- An earlier EVM send of unknown outcome holds the account on this network: offer to cancel it. -->
+        <template v-if="evmCancelTarget">
+          <template v-if="evmCancel.fee">
+            <p class="transaction-unconfirmed-message" data-testid="evmCancelConfirm">
+              {{ $t('assets.evmCancelPreviousSendConfirm') }}
+            </p>
+            <div class="transfer-value" data-testid="evmCancelFee">
+              {{ $t('assets.networkFee') }} ≤ {{ formatTransferAmount(evmCancel.fee, $i18n?.locale) }} {{ evmCancelSymbol }}
+            </div>
+            <div class="evm-cancel-actions">
+              <FButton
+                text="common.no"
+                width="48%"
+                size="small"
+                fontSize="small"
+                type="secondary"
+                data-testid="evmCancelNoBtn"
+                :border="false"
+                @click="evmCancel.fee = ''"
+              />
+              <FButton
+                text="common.yes"
+                width="48%"
+                size="small"
+                fontSize="small"
+                data-testid="evmCancelYesBtn"
+                :disabled="evmCancel.busy"
+                @click="confirmEvmCancel"
+              />
+            </div>
+          </template>
+          <FButton
+            v-else-if="!evmCancel.sent"
+            text="assets.evmCancelPreviousSend"
+            width="100%"
+            size="small"
+            fontSize="small"
+            type="secondary"
+            data-testid="evmCancelPreviousSendBtn"
+            :disabled="evmCancel.busy"
+            @click="quoteEvmCancel"
+          />
+          <p v-if="evmCancel.message" class="transaction-unconfirmed-message" data-testid="evmCancelMessage">
+            {{ $t(evmCancel.message) }}
+          </p>
+        </template>
+
         <p v-if="isUnconfirmed && !unknownTransactionHash" class="transaction-unconfirmed-message" data-testid="transactionUnconfirmedMessage">
           {{ transactionErrorText }}
         </p>
@@ -191,12 +238,22 @@ import type {
   SwapProgress,
   ResponseNftTransfer,
   BasicTxResponse,
+  RequestEvmCancelPreviousSend,
 } from '@extension-base/background/types/types';
 import type { SwapReceiptRequest } from '@extension-base/stores/SoraSwapJournal';
 import type { RequestPool } from '@extension-base/services/pools-service/types';
 import type { PoolsOperation } from '@/interfaces/pools';
 import { type StakingOperation } from '@/interfaces';
-import { makeSwap, makeTransfer, makeCrossChain, makeStaking, makePool, swapReceiptStatus } from '@/extension/messaging';
+import {
+  checkEvmCancel,
+  makeSwap,
+  makeTransfer,
+  makeCrossChain,
+  makeEvmCancel,
+  makeStaking,
+  makePool,
+  swapReceiptStatus,
+} from '@/extension/messaging';
 import { withTimeout } from '@/util/endpointFailover';
 import BaseApi from '@/util/BaseApi';
 import { addNumbers, formatTransferAmount } from '@/helpers/numbers';
@@ -253,6 +310,9 @@ export default defineComponent({
       swapWalletAddress: '',
       closing: false,
       transactionResponse: null as BasicTxResponse | ResponseNftTransfer | null,
+      // The cancel of an earlier EVM send that holds the account: its quoted fee while the user confirms, whether it
+      // was sent, and the message about it.
+      evmCancel: { busy: false, fee: '', sent: false, message: '' },
       // Small enough to stay inside the popup's scroll box around the success mark.
       IGNITE_SIZE: 112,
       // Two tokens (a swap, a pool, a cross-chain send) make a pill as wide as that figure: a larger one keeps them
@@ -326,6 +386,22 @@ export default defineComponent({
     },
     unknownTransactionHash() {
       return getUnknownTransactionHash(this.transactionResponse);
+    },
+    // The account and network of a send stopped by an earlier EVM send of unknown outcome, which the user can cancel.
+    evmCancelTarget(): RequestEvmCancelPreviousSend | null {
+      if (!this.isFailed || (this.extrinsicType !== 'transfer' && this.extrinsicType !== 'nft')) return null;
+      if (getTransactionFailurePresentation(this.transactionResponse).key !== 'assets.evmPreviousSendPending') return null;
+
+      const tx = (this.tx ?? {}) as { from?: unknown; networkKey?: unknown; network?: unknown };
+      const networkKey = this.extrinsicType === 'nft' ? tx.network : tx.networkKey;
+
+      return typeof tx.from === 'string' && typeof networkKey === 'string' ? { address: tx.from, networkKey } : null;
+    },
+    evmCancelSymbol(): string {
+      const networkKey = this.evmCancelTarget?.networkKey;
+      const network = networkKey ? this.networksStore.getNetwork(networkKey) : undefined;
+
+      return network?.assets?.find(({ isUtility }) => isUtility)?.symbol?.toUpperCase() ?? '';
     },
     fixedSwapOutput() {
       return this.extrinsicType === 'swap' && this.tx?.isExchangeB === true;
@@ -559,6 +635,43 @@ export default defineComponent({
           params: this.request as RequestPool,
         });
     },
+    /** Prices the cancel of the earlier send, then asks the user to confirm it with that fee. Nothing is signed. */
+    async quoteEvmCancel() {
+      const target = this.evmCancelTarget;
+      if (!target || this.evmCancel.busy) return;
+      this.evmCancel = { busy: true, fee: '', sent: false, message: '' };
+      try {
+        const quote = await checkEvmCancel(target);
+
+        if (typeof quote?.fee === 'string' && !quote.errors?.length) this.evmCancel.fee = quote.fee;
+        else this.evmCancel.message = getTransactionFailurePresentation({ status: false, errors: quote?.errors ?? [] }).key;
+      } catch {
+        this.evmCancel.message = 'assets.transactionFailedDetails';
+      } finally {
+        this.evmCancel.busy = false;
+      }
+    },
+    /** Cancels the earlier send within the fee the user confirmed. */
+    async confirmEvmCancel() {
+      const target = this.evmCancelTarget;
+      const approvedMaxFee = this.evmCancel.fee;
+      if (!target || !approvedMaxFee || this.evmCancel.busy) return;
+      this.evmCancel.busy = true;
+      try {
+        const result = await makeEvmCancel({ ...target, approvedMaxFee });
+
+        // Sent, or perhaps sent: the next send learns whether the cancel or the earlier transfer went through.
+        if (getTransactionOutcome(result) !== 'failed') {
+          this.evmCancel.sent = true;
+          this.evmCancel.message = 'assets.evmCancelSent';
+        } else this.evmCancel.message = getTransactionFailurePresentation(result).key;
+      } catch {
+        this.evmCancel.message = 'assets.transactionFailedDetails';
+      } finally {
+        this.evmCancel.busy = false;
+        this.evmCancel.fee = '';
+      }
+    },
     openHistory() {
       if (this.historyRoute) this.$router.push(this.historyRoute);
     },
@@ -689,6 +802,12 @@ export default defineComponent({
 
   .staking-fee {
     overflow-wrap: anywhere;
+  }
+
+  .evm-cancel-actions {
+    display: flex;
+    justify-content: space-between;
+    width: 100%;
   }
 
   .transfer-room {

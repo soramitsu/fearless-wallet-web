@@ -47,6 +47,12 @@ describe('transfer error locale mapping', () => {
   it('says why an EVM transfer stopped at an earlier send of the account', () => {
     expect(getTransferErrorLocaleKey('evm_previous_send_pending')).toBe('assets.evmPreviousSendPending');
     expect(getTransferErrorLocaleKey('evm_previous_send_confirmed')).toBe('assets.evmPreviousSendConfirmed');
+    expect(getTransferErrorLocaleKey('evm_previous_send_cancelled')).toBe('assets.evmPreviousSendCancelled');
+    expect(getTransferErrorLocaleKey('evm_no_previous_send')).toBe('assets.evmNoPreviousSend');
+    for (const key of ['evmPreviousSendCancelled', 'evmNoPreviousSend', 'evmCancelPreviousSend', 'evmCancelPreviousSendConfirm', 'evmCancelSent'])
+      expect(en.assets).toHaveProperty(key);
+    // The cancel's confirmation says what it costs and when it can work.
+    expect(en.assets.evmCancelPreviousSendConfirm).toMatch(/network fee.*only succeeds if the earlier transfer has not gone through/u);
   });
 
   it('offers no direct Substrate send while an earlier one from the account on that network is unresolved or running', () => {

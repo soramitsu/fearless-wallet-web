@@ -5,8 +5,10 @@ import {
   EvmPreviousSendError,
   type EvmInDoubtCall,
   type EvmInDoubtClient,
+  type EvmInDoubtSend,
   type EvmInDoubtSendStore,
   getDefaultEvmInDoubtSendStore,
+  openEvmInDoubtSend,
   resolveEvmInDoubtSend,
 } from '@extension-base/api/evm/inDoubtSends';
 import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
@@ -354,6 +356,176 @@ export async function signAndSendEvmTransaction({
     const confirmation = confirm ? await confirm(transactionHash).catch((): EvmSendConfirmation => 'unknown') : undefined;
     if (confirmation !== 'unknown') await forget([transactionHash, ...earlier]);
     return confirmation ? { accepted, transactionHash, confirmation } : { accepted, transactionHash };
+  });
+}
+
+/** A cancel's gas: a plain transfer of nothing to the sender. */
+export const EVM_CANCEL_GAS_LIMIT = 21_000n;
+
+/** At least 10% above a price, rounded up: what nodes take as a replacement at the same nonce. */
+export const bumpedEvmFee = (price: bigint): bigint => (price * 110n + 99n) / 100n;
+
+const RPC_QUANTITY = /^0x(?:0|[1-9a-f][0-9a-f]{0,63})$/iu;
+
+/**
+ * The highest fee cap and priority fee of the record's transactions that the node still knows, or undefined when it
+ * knows none of them. A legacy transaction's gas price counts as both. A failed lookup, or a transaction the node
+ * describes without its fees, throws: a cancel priced below one of them would be refused.
+ */
+async function knownEvmFees(api: EvmProvider, hashes: string[]): Promise<{ maxFee: bigint; tip: bigint } | undefined> {
+  let known: { maxFee: bigint; tip: bigint } | undefined;
+
+  for (const hash of hashes) {
+    const answer: unknown = await prepareWithin(api.send('eth_getTransactionByHash', [hash]));
+
+    if (answer === null) continue;
+    if (typeof answer !== 'object' || String((answer as { hash?: unknown }).hash).toLowerCase() !== hash)
+      throw new Error('evm_lookup_unavailable');
+    const quantity = (value: unknown) => typeof value === 'string' && RPC_QUANTITY.test(value) ? BigInt(value) : undefined;
+    const { gasPrice, maxFeePerGas, maxPriorityFeePerGas } = answer as Record<string, unknown>;
+    const maxFee = quantity(maxFeePerGas) ?? quantity(gasPrice);
+    const tip = quantity(maxPriorityFeePerGas) ?? quantity(gasPrice);
+
+    if (maxFee === undefined || tip === undefined) throw new Error('evm_lookup_unavailable');
+    known = { maxFee: known && known.maxFee > maxFee ? known.maxFee : maxFee, tip: known && known.tip > tip ? known.tip : tip };
+  }
+
+  return known;
+}
+
+const atLeast = (value: bigint, floor: bigint | undefined) => floor !== undefined && floor > value ? floor : value;
+
+interface EvmCancelParams {
+  api?: EvmProvider;
+  networkKey: string;
+  /** The account, checksummed or not. */
+  owner: string;
+  chainId: bigint;
+  finalGuard?: () => void;
+  inDoubt?: EvmInDoubtSendStore;
+}
+
+/**
+ * The cancel of the account's earlier send on the chain, unsigned: 0 to the account itself, empty data, 21000 gas,
+ * with the record's nonce, so that the network includes at most one of the call and the cancel. Each fee is at least
+ * the current estimate and, for each earlier transaction the node still has, at least 10% above it, so that the node
+ * takes the cancel as their replacement. Read under the account's lock (`withLocalTransferLock`).
+ */
+async function prepareEvmCancel(
+  api: EvmProvider,
+  owner: string,
+  chainId: bigint,
+  inDoubt: EvmInDoubtSendStore
+): Promise<{ record: EvmInDoubtSend; transaction: Transaction }> {
+  // Only a node of this chain may settle or price its record.
+  if ((await prepareWithin(api.getNetwork())).chainId !== chainId) throw new Error('transfer_failed');
+  const record = await openEvmInDoubtSend(inDoubt, owner, chainId.toString(), inDoubtClient(api, owner));
+
+  let known: { maxFee: bigint; tip: bigint } | undefined;
+  try {
+    known = await knownEvmFees(api, record.hashes);
+  } catch {
+    // The node could not say what the earlier transactions pay: nothing is signed, and the record stays.
+    throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
+  }
+  const estimate = await prepareWithin(api.getFeeData());
+  const fields = { type: 2, chainId, nonce: record.nonce, to: owner, value: 0n, data: '0x', gasLimit: EVM_CANCEL_GAS_LIMIT };
+
+  if (estimate.maxFeePerGas != null && estimate.maxPriorityFeePerGas != null) {
+    const tip = atLeast(estimate.maxPriorityFeePerGas, known && bumpedEvmFee(known.tip));
+    const maxFee = atLeast(atLeast(estimate.maxFeePerGas, known && bumpedEvmFee(known.maxFee)), tip);
+
+    return { record, transaction: Transaction.from({ ...fields, maxFeePerGas: maxFee, maxPriorityFeePerGas: tip }) };
+  }
+  if (estimate.gasPrice == null) throw new Error('transfer_fee_unavailable');
+
+  const gasPrice = atLeast(estimate.gasPrice, known && bumpedEvmFee(known.maxFee));
+  return { record, transaction: Transaction.from({ ...fields, type: 0, gasPrice }) };
+}
+
+/** Whether the unsigned transaction is a cancel of this record: nothing to the account itself, at its nonce. */
+function isEvmCancel(owner: string, chainId: bigint, nonce: number, transaction: Transaction): boolean {
+  return chainId > 0n && transaction.chainId === chainId && transaction.nonce === nonce && transaction.to === owner &&
+    transaction.value === 0n && transaction.data === '0x' && transaction.gasLimit === EVM_CANCEL_GAS_LIMIT &&
+    (transaction.type === 0 || transaction.type === 2) && (transaction.accessList?.length ?? 0) === 0 &&
+    transaction.authorizationList == null && transaction.signature == null;
+}
+
+/**
+ * The most the cancel of the account's earlier send on the chain would pay in network fees now, for the user to
+ * approve. Nothing is signed. Throws as `cancelEvmInDoubtSend` does before it signs.
+ */
+export async function quoteEvmCancel({
+  api,
+  networkKey,
+  owner: address,
+  chainId,
+  inDoubt = getDefaultEvmInDoubtSendStore(),
+}: EvmCancelParams): Promise<bigint> {
+  if (!api) throw new Error(`Unknown network ${networkKey}`);
+  const owner = getAddress(address);
+
+  return withLocalTransferLock(JSON.stringify(['evm', owner, chainId.toString()]), EVM_PREVIOUS_SEND_PENDING, async () =>
+    maximumEvmNetworkFee((await prepareEvmCancel(api, owner, chainId, inDoubt)).transaction));
+}
+
+/**
+ * Cancels the account's earlier send on the chain whose outcome is unknown: signs a 0-value self-send with empty data
+ * at the record's nonce and broadcasts it. Only while that send can still be included; otherwise nothing is signed
+ * (see `openEvmInDoubtSend`). The fee cap and the key handling are those of a send: a cancel that would pay more than
+ * `approvedMaxFee` is refused before a key is opened (`transfer_fee_changed`). The cancel joins the record before it
+ * is broadcast, and the record stays whatever the node answers, because the call may still be included instead: the
+ * next send of the account on the chain learns which one was. A cancel the node refused is forgotten.
+ */
+export async function cancelEvmInDoubtSend({
+  api,
+  networkKey,
+  owner: address,
+  chainId,
+  acquireKey,
+  approvedMaxFee,
+  finalGuard,
+  inDoubt = getDefaultEvmInDoubtSendStore(),
+}: EvmCancelParams & Pick<MakeTransferParams, 'acquireKey' | 'approvedMaxFee'>): Promise<EvmSendResult> {
+  finalGuard?.();
+  if (!api) throw new Error(`Unknown network ${networkKey}`);
+  // A decimal amount of the native coin, as the quote gives it.
+  if (typeof approvedMaxFee !== 'string' || !/^\d+(?:\.\d{1,18})?$/u.test(approvedMaxFee))
+    throw new Error('transfer_fee_approval_required');
+  const cap = parseEther(approvedMaxFee);
+  const owner = getAddress(address);
+  const account = chainId.toString();
+
+  // The same lock as a send of the account on the chain: a cancel never runs beside one.
+  return withLocalTransferLock(JSON.stringify(['evm', owner, account]), EVM_PREVIOUS_SEND_PENDING, async () => {
+    const { record, transaction } = await prepareEvmCancel(api, owner, chainId, inDoubt);
+
+    if (maximumEvmNetworkFee(transaction) > cap) throw new Error('transfer_fee_changed');
+    if (!isEvmCancel(owner, chainId, record.nonce, transaction)) throw new Error('transfer_failed');
+    const digest = transaction.unsignedHash;
+    finalGuard?.();
+    transaction.signature = signCheckedCall(owner, digest, acquireKey, finalGuard);
+    finalGuard?.();
+    const transactionHash = transaction.hash!;
+
+    // Recorded before it leaves the wallet, like a send. An unchanged cancel signed again is the earlier one itself.
+    const forgetUnsent = () => record.hashes.includes(transactionHash) ? Promise.resolve()
+      : inDoubt.remove(owner, account, [transactionHash]).catch(() => undefined);
+    await inDoubt.addCancel(owner, account, record.nonce, transactionHash);
+    try {
+      finalGuard?.();
+    } catch (error) {
+      await forgetUnsent();
+      throw error;
+    }
+
+    try {
+      return { accepted: await sendEvmTransaction(api, networkKey, transaction.serialized, transactionHash), transactionHash };
+    } catch (error) {
+      // The node refused the cancel. The earlier send stays as it was.
+      await forgetUnsent();
+      throw error;
+    }
   });
 }
 

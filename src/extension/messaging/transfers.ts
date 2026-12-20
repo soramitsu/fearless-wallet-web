@@ -13,6 +13,8 @@ import type {
   SwapProgress,
   RequestCheckScam,
   ResponseCheckScam,
+  RequestEvmCancelPreviousSend,
+  ResponseCheckEvmCancel,
 } from '@extension-base/background/types/types';
 import type { SwapReceiptRequest, SwapReceiptStatus } from '@extension-base/stores/SoraSwapJournal';
 import type { SoraFees } from '@/interfaces';
@@ -53,6 +55,16 @@ export function makeTransfer(
   callback: (data: BasicTxResponse) => void
 ): Promise<BasicTxResponse> {
   return transferResult((receive) => sendMessageWithProgress('pri(accounts.makeTransfer)', request, receive), callback);
+}
+
+/** The most the cancel of the account's EVM send of unknown outcome on the network would cost. Signs nothing. */
+export function checkEvmCancel(request: RequestEvmCancelPreviousSend): Promise<ResponseCheckEvmCancel> {
+  return sendMessage('pri(accounts.checkEvmCancel)', request);
+}
+
+/** Cancels the account's EVM send of unknown outcome on the network, within the approved fee. */
+export function makeEvmCancel(request: RequestEvmCancelPreviousSend): Promise<BasicTxResponse> {
+  return sendMessage('pri(accounts.makeEvmCancel)', request);
 }
 
 export function checkCrossChain(request: RequestCheckCrossChain): Promise<ResponseCheckCrossChain> {

@@ -11,7 +11,8 @@ import {
   type JsonRpcResult,
 } from 'ethers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { handleTransfer, makeEVMTransfer } from '@extension-base/api/evm/transfer';
+import { cancelEvmInDoubtSend, handleTransfer, makeEVMTransfer, quoteEvmCancel } from '@extension-base/api/evm/transfer';
+import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import { WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import type State from '@extension-base/background/handlers/State';
 import {
@@ -63,7 +64,9 @@ type Chain = {
   broadcasts: Transaction[];
 };
 let chain: Chain;
-const journal = () => (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; nonce: number }>;
+const journal = () =>
+  (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; cancelHashes?: string[]; nonce: number }>;
+const hex = (value: bigint) => '0x' + value.toString(16);
 
 const block = {
   number: '0x10', hash: '0x' + '33'.repeat(32), parentHash: '0x' + '44'.repeat(32), timestamp: '0x1',
@@ -122,10 +125,15 @@ class FakeNode extends JsonRpcProvider {
         case 'eth_blockNumber': return { id, error: { code: -32005, message: 'rate limited' } };
         case 'eth_getTransactionByHash': {
           const [hash] = params as string[];
+          // What the node says about a transaction in its pool: the fees it pays, as a node reports them.
+          const tx = chain.broadcasts.find((sent) => sent.hash === hash);
+          const fees = !tx ? {} : tx.type === 2
+            ? { type: '0x2', maxFeePerGas: hex(tx.maxFeePerGas!), maxPriorityFeePerGas: hex(tx.maxPriorityFeePerGas!), gasPrice: hex(tx.maxFeePerGas!) }
+            : { type: hex(BigInt(tx.type!)), gasPrice: hex(tx.gasPrice!) };
 
           this.lookups += 1;
 
-          return { id, result: this.pool.has(hash) ? { hash, nonce: '0x7' } : null };
+          return { id, result: this.pool.has(hash) ? { hash, nonce: '0x' + (tx?.nonce ?? 7).toString(16), ...fees } : null };
         }
         case 'eth_sendRawTransaction': {
           if (this.behaviour.kind === 'error') return { id, error: this.behaviour.error };
@@ -660,5 +668,422 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(chain.broadcasts).toHaveLength(2);
     expect(chain.broadcasts[1].nonce).toBe(8);
     expect(response).toEqual({ status: true });
+  });
+});
+
+describe('cancelling an EVM send whose outcome is unknown', () => {
+  const gwei = 1_000_000_000n;
+
+  /**
+   * A first send of 0.01 ETH that never reached a pool (its broadcast went unanswered and the network does not have
+   * it): the account's nonce stays 7, and no receipt will ever come.
+   */
+  async function stuckFirst(node = new FakeNode(new Set(), { kind: 'http', pooled: false })) {
+    background(node);
+    const { response } = await attempt();
+    const [first] = chain.broadcasts;
+
+    expect(response).toMatchObject({ status: false, outcome: 'unknown', transactionHash: first.hash });
+    // The fee cap is twice the 1 gwei base fee, plus the tip.
+    if (first.type === 2) expect([first.maxFeePerGas, first.maxPriorityFeePerGas]).toEqual([2n * gwei + chain.fee, chain.fee]);
+    chain.reads = [];
+
+    return first;
+  }
+
+  /** A node of a network without EIP-1559: its blocks have no base fee. */
+  function legacyNode(pool: Set<string>, behaviour?: SendBehaviour) {
+    const node = new FakeNode(pool, behaviour);
+    const rpc = node.send.bind(node);
+
+    vi.spyOn(node, 'send').mockImplementation(async (method, params) =>
+      method === 'eth_getBlockByNumber' ? { ...block, baseFeePerGas: undefined } : rpc(method, params));
+
+    return node;
+  }
+
+  type Cancelled = { result?: Awaited<ReturnType<typeof cancelEvmInDoubtSend>>; error?: unknown };
+
+  /** What `work` gives, with the nodes' batching and timeouts run on the fake clock. */
+  async function settle<T>(work: Promise<T>): Promise<{ value?: T; error?: unknown }> {
+    let settled = false;
+    const outcome = work.then((value) => ({ value }), (error: unknown) => ({ error }));
+
+    void outcome.then(() => (settled = true));
+    for (let waited = 0; !settled && waited < 120_000; waited += 250) await vi.advanceTimersByTimeAsync(250);
+
+    return outcome;
+  }
+
+  /** Cancels through `node` within `approvedMaxFee`, with the transfer module given (a restarted one, say). */
+  async function cancel(node: FakeNode, approvedMaxFee = '1', module = { cancelEvmInDoubtSend }) {
+    background(node);
+    const acquireKey = vi.fn(() => sender.privateKey);
+    const { value, error } = await settle(module.cancelEvmInDoubtSend({
+      api: node, networkKey: 'Ethereum', owner: sender.address.toLowerCase(), chainId: 1n, acquireKey, approvedMaxFee,
+    }));
+
+    return { result: value, error, acquireKey } as Cancelled & { acquireKey: typeof acquireKey };
+  }
+
+  /** The signed cancel: nothing to the account itself, at the first send's nonce, with 21000 gas. */
+  function expectCancel(tx: Transaction, nonce = 7) {
+    expect(tx.from).toBe(sender.address);
+    expect(tx.to).toBe(sender.address);
+    expect(tx.value).toBe(0n);
+    expect(tx.data).toBe('0x');
+    expect(tx.gasLimit).toBe(21_000n);
+    expect(tx.nonce).toBe(nonce);
+    expect(tx.chainId).toBe(1n);
+  }
+
+  it('signs a self-send at the earlier nonce, each fee 10% above the earlier transaction the node still has', async () => {
+    const first = await stuckFirst();
+    const node = new FakeNode(new Set([first.hash!]));
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const { result, acquireKey } = await cancel(node);
+    const cancelTx = chain.broadcasts[1];
+
+    expect(acquireKey).toHaveBeenCalledOnce();
+    expect(sign).toHaveBeenCalledOnce();
+    expect(chain.broadcasts).toHaveLength(2);
+    expectCancel(cancelTx);
+    // The current estimate is the earlier transaction's fee again: the node takes only a 10% higher replacement.
+    expect(cancelTx.maxFeePerGas).toBe(3_300_000_000n);
+    expect(cancelTx.maxPriorityFeePerGas).toBe(1_100_000_000n);
+    expect(cancelTx.maxFeePerGas! * 100n).toBeGreaterThanOrEqual(first.maxFeePerGas! * 110n);
+    expect(cancelTx.maxPriorityFeePerGas! * 100n).toBeGreaterThanOrEqual(first.maxPriorityFeePerGas! * 110n);
+    expect(result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
+    // Accepted is not settled: the first send may still be included instead, so the record keeps both.
+    expect(journal()).toEqual([expect.objectContaining({ nonce: 7, hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('rounds each 10% up', async () => {
+    chain.fee = gwei + 1n;
+    const first = await stuckFirst();
+
+    chain.fee = gwei;
+    const { result } = await cancel(new FakeNode(new Set([first.hash!])));
+    const cancelTx = chain.broadcasts[1];
+
+    expect(result?.accepted).toBe(true);
+    // 110% of 3000000001 is 3300000001.1, and of 1000000001 is 1100000001.1.
+    expect(cancelTx.maxFeePerGas).toBe(3_300_000_002n);
+    expect(cancelTx.maxPriorityFeePerGas).toBe(1_100_000_002n);
+  });
+
+  it('bumps the gas price on a network without EIP-1559', async () => {
+    const first = await stuckFirst(legacyNode(new Set(), { kind: 'http', pooled: false }));
+
+    expect(first.type).toBe(0);
+    expect(first.gasPrice).toBe(gwei);
+    const { result } = await cancel(legacyNode(new Set([first.hash!])));
+    const cancelTx = chain.broadcasts[1];
+
+    expectCancel(cancelTx);
+    expect(cancelTx.type).toBe(0);
+    expect(cancelTx.gasPrice).toBe(1_100_000_000n);
+    expect(result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
+
+    // Neither is known to this node: the current gas price.
+    const again = await cancel(legacyNode(new Set()));
+    expect(chain.broadcasts[2].gasPrice).toBe(gwei);
+    expect(again.result).toEqual({ accepted: true, transactionHash: chain.broadcasts[2].hash });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash, chain.broadcasts[2].hash] })]);
+  });
+
+  it('keeps a current estimate that is higher than the 10% bump', async () => {
+    const first = await stuckFirst();
+
+    // The base fee is still 1 gwei; the tip is now 1.5 gwei: the cap estimate 3.5 gwei is above 3.3.
+    chain.fee = 1_500_000_000n;
+    const { result } = await cancel(new FakeNode(new Set([first.hash!])));
+    const cancelTx = chain.broadcasts[1];
+
+    expect(result?.accepted).toBe(true);
+    expect(cancelTx.maxFeePerGas).toBe(3_500_000_000n);
+    expect(cancelTx.maxPriorityFeePerGas).toBe(1_500_000_000n);
+  });
+
+  it.each([
+    ['the same fees as the earlier one', 1_000_000_000n, 3n * gwei, gwei],
+    ['a higher current estimate', 2_000_000_000n, 4n * gwei, 2n * gwei],
+  ])('pays the current estimate when the node knows no earlier transaction: %s', async (_name, fee, maxFee, tip) => {
+    const first = await stuckFirst();
+
+    chain.fee = fee;
+    const node = new FakeNode(new Set());
+    const { result } = await cancel(node);
+    const cancelTx = chain.broadcasts[1];
+
+    expect(node.lookups).toBeGreaterThan(0);
+    expectCancel(cancelTx);
+    expect([cancelTx.maxFeePerGas, cancelTx.maxPriorityFeePerGas]).toEqual([maxFee, tip]);
+    expect(result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+  });
+
+  it('quotes the most the cancel pays, and refuses before opening a key when that is above the approved fee', async () => {
+    const first = await stuckFirst();
+    const node = new FakeNode(new Set([first.hash!]));
+
+    background(node);
+    // 21000 gas at 3.3 gwei.
+    expect(await settle(quoteEvmCancel({ api: node, networkKey: 'Ethereum', owner: sender.address, chainId: 1n })))
+      .toEqual({ value: 69_300n * gwei });
+    expect(chain.broadcasts).toHaveLength(1);
+
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const { error, acquireKey } = await cancel(node, '0.0000692999');
+
+    expect(error).toHaveProperty('message', 'transfer_fee_changed');
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(sign).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
+    expect(journal()[0]).not.toHaveProperty('cancelHashes');
+
+    const approved = await cancel(node, '0.0000693');
+    expect(approved.result?.accepted).toBe(true);
+  });
+
+  it.each([null, '', '1e-3', '-1', '0.0000000000000000001'])('requires an approved fee in the native coin (%j)', async (fee) => {
+    await stuckFirst();
+    const { error, acquireKey } = await cancel(new FakeNode(new Set()), fee as unknown as string);
+
+    expect(error).toHaveProperty('message', 'transfer_fee_approval_required');
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
+  it('refuses without a record of the account on the chain, and signs nothing', async () => {
+    const node = new FakeNode(new Set());
+    const sign = vi.spyOn(SigningKey.prototype, 'sign');
+    const none = await cancel(node);
+
+    expect(none.error).toHaveProperty('message', 'evm_no_previous_send');
+    expect(none.acquireKey).not.toHaveBeenCalled();
+
+    // A record of the account on another chain is not one to cancel here, and a node of another chain settles nothing.
+    await stuckFirst();
+    const goerli = new FakeNode(new Set());
+    vi.spyOn(goerli, 'getNetwork').mockResolvedValue(Network.from(5n));
+    for (const [api, chainId, message] of [[goerli, 5n, 'evm_no_previous_send'], [goerli, 1n, 'transfer_failed']] as const) {
+      background(api);
+      chain.latest = 9;
+      const elsewhere = await settle(cancelEvmInDoubtSend({
+        api, networkKey: 'Ethereum', owner: sender.address, chainId, acquireKey: () => sender.privateKey, approvedMaxFee: '1',
+      }));
+
+      expect(elsewhere.error).toHaveProperty('message', message);
+    }
+    expect(journal()).toHaveLength(1);
+    expect(sign).toHaveBeenCalledOnce();
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
+  it.each([
+    ['the nonce moved past it', { receipt: undefined, latest: 8 }, 'evm_no_previous_send'],
+    ['it failed on chain', { receipt: '0x0', latest: 8 }, 'evm_no_previous_send'],
+    ['it went through', { receipt: '0x1', latest: 8 }, 'evm_previous_send_confirmed'],
+  ])('signs no cancel once the earlier send is settled: %s', async (_name, { receipt, latest }, message) => {
+    const first = await stuckFirst();
+
+    if (receipt) chain.receipts.set(first.hash!, receipt);
+    chain.latest = latest;
+    const { error, acquireKey } = await cancel(new FakeNode(new Set()));
+
+    expect(error).toHaveProperty('message', message);
+    if (message === 'evm_previous_send_confirmed') expect(error).toHaveProperty('transactionHash', first.hash);
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(journal()).toEqual([]);
+  });
+
+  it.each(['nonce', 'receipt'] as const)('signs nothing and keeps the record when the %s lookup fails', async (fail) => {
+    const first = await stuckFirst();
+
+    chain.fail = fail;
+    const { error, acquireKey } = await cancel(new FakeNode(new Set()));
+
+    expect(EvmPreviousSendError.is(error)).toBe(true);
+    expect(error).toHaveProperty('code', 'evm_previous_send_pending');
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
+  });
+
+  it('signs nothing when the node cannot say what the earlier transaction pays', async () => {
+    const first = await stuckFirst();
+    const node = new FakeNode(new Set([first.hash!]));
+    const rpc = node.send.bind(node);
+
+    vi.spyOn(node, 'send').mockImplementation(async (method, params) =>
+      method === 'eth_getTransactionByHash' ? { hash: (params as string[])[0], nonce: '0x7' } : rpc(method, params));
+    const { error, acquireKey } = await cancel(node);
+
+    expect(error).toHaveProperty('code', 'evm_previous_send_pending');
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+  });
+
+  it('cannot run beside a send of the account on the chain', async () => {
+    await stuckFirst();
+    // A send of the same transfer, pinned to nonce 7, whose node never answers.
+    const node = new FakeNode(new Set(), { kind: 'silent', pooled: false });
+
+    background(node);
+    let settled = false;
+    const sending = startSend(vi.fn(), () => sender.privateKey).finally(() => (settled = true));
+    await vi.advanceTimersByTimeAsync(1_000);
+    const { error, acquireKey } = await cancel(node);
+    while (!settled) await vi.advanceTimersByTimeAsync(1_000);
+    await sending;
+
+    expect(error).toHaveProperty('message', 'evm_previous_send_pending');
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts.filter(({ to }) => to === sender.address)).toEqual([]);
+  });
+
+  it('reports the cancel once when it is included, refusing that send, and then sends', async () => {
+    const first = await stuckFirst();
+    const { result } = await cancel(new FakeNode(new Set([first.hash!])));
+    const cancelTx = chain.broadcasts[1];
+
+    expect(result?.accepted).toBe(true);
+    // Until the network settles nonce 7, nothing is signed: not even the same transfer, which the user cancelled.
+    background(new FakeNode(new Set()));
+    for (const amount of ['0.01', '0.02']) {
+      const held = await attempt(amount);
+
+      expect(held.acquireKey).not.toHaveBeenCalled();
+      expect(held.response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }] });
+      expect(getTransactionFailurePresentation(held.response)).toEqual({ key: 'assets.evmPreviousSendPending' });
+    }
+    expect(chain.broadcasts).toHaveLength(2);
+
+    // The cancel is included.
+    chain.receipts.set(cancelTx.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    const stopped = await attempt('0.02');
+
+    expect(stopped.acquireKey).not.toHaveBeenCalled();
+    expect(stopped.response).toStrictEqual({
+      status: false, transactionHash: cancelTx.hash, errors: [{ code: 'transferError', message: 'evm_previous_send_cancelled' }],
+    });
+    expect(getTransactionOutcome(stopped.response)).toBe('failed');
+    expect(getTransactionFailurePresentation(stopped.response)).toEqual({ key: 'assets.evmPreviousSendCancelled' });
+    expect(journal()).toEqual([]);
+
+    const { response } = await attempt('0.02');
+
+    expect(response).toEqual({ status: true });
+    expect(chain.broadcasts).toHaveLength(3);
+    expect(chain.broadcasts[2].nonce).toBe(8);
+    expect(chain.broadcasts[2].value).toBe(20_000_000_000_000_000n);
+  });
+
+  it('reports the earlier send as gone through when it is included instead of the cancel', async () => {
+    const first = await stuckFirst();
+    const { result } = await cancel(new FakeNode(new Set([first.hash!])));
+
+    expect(result?.accepted).toBe(true);
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    // The same transfer as the earlier one: the user cancelled it, so it is reported, not taken as this send.
+    const stopped = await attempt();
+
+    expect(stopped.acquireKey).not.toHaveBeenCalled();
+    expect(stopped.response).toStrictEqual({
+      status: false, transactionHash: first.hash, errors: [{ code: 'transferError', message: 'evm_previous_send_confirmed' }],
+    });
+    expect(getTransactionFailurePresentation(stopped.response)).toEqual({ key: 'assets.evmPreviousSendConfirmed' });
+    expect(journal()).toEqual([]);
+    expect((await attempt()).response).toEqual({ status: true });
+    expect(chain.broadcasts[2].nonce).toBe(8);
+  });
+
+  it('keeps both hashes when the cancel’s own outcome is unknown, and cancels again with the same nonce', async () => {
+    const first = await stuckFirst();
+    const unknown = await cancel(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    const cancelTx = chain.broadcasts[1];
+
+    expectCancel(cancelTx);
+    expect(unknown.result).toEqual({ accepted: false, transactionHash: cancelTx.hash });
+    expect(journal()).toEqual([expect.objectContaining({ nonce: 7, hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+
+    // Signed again unchanged, it is the same transaction: the record does not grow.
+    const again = await cancel(new FakeNode(new Set()));
+    expect(again.result).toEqual({ accepted: true, transactionHash: cancelTx.hash });
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+
+    // A node that has both prices the next cancel above both.
+    chain.fee = 1_000_000_000n;
+    const third = await cancel(new FakeNode(new Set([first.hash!, cancelTx.hash!])));
+    const replacement = chain.broadcasts[3];
+
+    expectCancel(replacement);
+    expect(replacement.maxFeePerGas).toBe(3_300_000_000n);
+    expect(third.result).toEqual({ accepted: true, transactionHash: replacement.hash });
+    expect(journal()).toEqual([expect.objectContaining({
+      hashes: [first.hash, cancelTx.hash, replacement.hash], cancelHashes: [cancelTx.hash, replacement.hash],
+    })]);
+
+    // Either cancel being included settles the send.
+    chain.receipts.set(cancelTx.hash!, '0x1');
+    chain.latest = 8;
+    expect((await attempt('0.02')).response).toMatchObject({ errors: [{ message: 'evm_previous_send_cancelled' }] });
+    expect(journal()).toEqual([]);
+  });
+
+  it('forgets a cancel the node refuses, and keeps the earlier send as it was', async () => {
+    const first = await stuckFirst();
+    const { error } = await cancel(new FakeNode(new Set(), {
+      kind: 'error', pooled: false, error: { code: -32000, message: 'replacement transaction underpriced' },
+    }));
+
+    expect(error).toBeDefined();
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
+    expect(journal()[0]).not.toHaveProperty('cancelHashes');
+    expect(console.warn).not.toHaveBeenCalled();
+  });
+
+  it('cancels a send recorded before a background restart, and settles it after another', async () => {
+    const first = await stuckFirst();
+
+    // A replacement worker: fresh modules, stores and locks. Only wallet storage remains.
+    vi.resetModules();
+    const restarted = await import('@extension-base/api/evm/transfer');
+    const { result } = await cancel(new FakeNode(new Set()), '1', restarted);
+    const cancelTx = chain.broadcasts[1];
+
+    expectCancel(cancelTx);
+    expect(result?.accepted).toBe(true);
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash, cancelTx.hash], cancelHashes: [cancelTx.hash] })]);
+
+    chain.receipts.set(cancelTx.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    vi.resetModules();
+    const again = await import('@extension-base/api/evm/transfer');
+    const callbacks = [vi.fn(), vi.fn()];
+
+    for (const callback of callbacks) {
+      const sending = again.makeEVMTransfer({
+        from: sender.address, to: recipient, networkKey: 'Ethereum', approvedChainId: 1n, amount: '0.02',
+        acquireKey: () => sender.privateKey, balance: { isUtility: true, id: 'ETH' } as never, callback, approvedMaxFee: '1',
+      }, fixture.state as unknown as State);
+      await vi.advanceTimersByTimeAsync(1_000);
+      await sending;
+    }
+
+    expect(callbacks[0]).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+      status: false, errors: [expect.objectContaining({ message: 'evm_previous_send_cancelled' })],
+    }));
+    expect(callbacks[1]).toHaveBeenCalledExactlyOnceWith({ status: true });
+    expect(chain.broadcasts[2].nonce).toBe(8);
   });
 });

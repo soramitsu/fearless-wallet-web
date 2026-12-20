@@ -11,6 +11,10 @@ import { withJournalLock } from '@extension-base/stores/JournalLock';
  * same reviewed call (recipient, value and data) is signed again, with the recorded nonce, so that the network
  * includes at most one of them. `hashes` holds every transaction signed with that nonce, the first send and each
  * replacement, because any one of them can be the one included. The record holds only public data.
+ *
+ * A send that never reached a pool would hold the account forever, so the user can cancel it: a self-send of nothing,
+ * signed with the recorded nonce, joins the record (`cancelHashes`), and at most one of the call and the cancel is
+ * included. Once a record holds a cancel, the call is not signed again: every send waits for the network to settle it.
  */
 export type EvmInDoubtSend = {
   /** Checksummed sender address. */
@@ -22,6 +26,11 @@ export type EvmInDoubtSend = {
   nonce: number;
   /** Transaction hashes, each 0x and 64 lowercase hex characters, in the order they were signed. */
   hashes: string[];
+  /**
+   * The hashes in `hashes` that cancel the call: 0-value self-sends with empty data at the same nonce. Absent when
+   * there is none; never every hash of the record.
+   */
+  cancelHashes?: string[];
   createdAt: number;
 };
 
@@ -31,24 +40,31 @@ export type EvmInDoubtSendStore = {
   list: () => Promise<EvmInDoubtSend[]>;
   /** Adds a signed transaction: to the account's record when it has this call and nonce, otherwise as its record. */
   add: (call: EvmInDoubtCall, nonce: number, hash: string, createdAt: number) => Promise<void>;
-  /** Forgets these transactions of the account, and its record once it holds none. */
+  /** Adds a signed cancel to the account's record with this nonce. Throws, and changes nothing, when there is none. */
+  addCancel: (owner: string, chainId: string, nonce: number, hash: string) => Promise<void>;
+  /** Forgets these transactions of the account, and its record once it holds none of the call's own. */
   remove: (owner: string, chainId: string, hashes: string[]) => Promise<void>;
 };
 
 /** A send was stopped before anything was signed, because of an earlier send of the account on the chain. */
 export const EVM_PREVIOUS_SEND_PENDING = 'evm_previous_send_pending';
 export const EVM_PREVIOUS_SEND_CONFIRMED = 'evm_previous_send_confirmed';
+/** The earlier send was cancelled: the cancel was included, so the call never will be. Reported once. */
+export const EVM_PREVIOUS_SEND_CANCELLED = 'evm_previous_send_cancelled';
+/** A cancel was asked for an account and chain with no earlier send left to cancel. Nothing was signed. */
+export const EVM_NO_PREVIOUS_SEND = 'evm_no_previous_send';
 
 const previousSendErrors = new WeakSet<object>();
 
 /**
  * Nothing was signed. `pending`: the earlier send can still be included, or the network could not be asked.
- * `confirmed`: the earlier send was included and succeeded, and this send is another call. `sameCall` says whether
- * the earlier send is this very transfer, whose outcome is then the earlier one's.
+ * `confirmed`: the earlier send was included and succeeded, and this send is another call. `cancelled`: its cancel
+ * was included instead. `sameCall` says whether the earlier send is this very transfer, whose outcome is then the
+ * earlier one's.
  */
 export class EvmPreviousSendError extends Error {
   constructor(
-    readonly code: typeof EVM_PREVIOUS_SEND_PENDING | typeof EVM_PREVIOUS_SEND_CONFIRMED,
+    readonly code: typeof EVM_PREVIOUS_SEND_PENDING | typeof EVM_PREVIOUS_SEND_CONFIRMED | typeof EVM_PREVIOUS_SEND_CANCELLED,
     readonly transactionHash: string,
     readonly sameCall: boolean
   ) {
@@ -65,6 +81,10 @@ export class EvmPreviousSendError extends Error {
 const HASH = /^0x[0-9a-f]{64}$/u;
 const DECIMAL = /^(?:0|[1-9][0-9]*)$/u;
 const DATA = /^0x(?:[0-9a-f]{2})*$/u;
+
+const isHashList = (value: unknown): value is string[] =>
+  Array.isArray(value) && value.length > 0 && value.every((hash) => typeof hash === 'string' && HASH.test(hash)) &&
+  new Set(value).size === value.length;
 
 const isChecksummed = (value: unknown): value is string => {
   if (typeof value !== 'string' || !/^0x[0-9a-fA-F]{40}$/u.test(value)) return false;
@@ -89,12 +109,16 @@ const isInDoubtSend = (value: unknown): value is EvmInDoubtSend => {
     typeof call.value === 'string' && DECIMAL.test(call.value) &&
     typeof call.data === 'string' && DATA.test(call.data) &&
     Number.isSafeInteger(record.nonce) && (record.nonce as number) >= 0 &&
-    Array.isArray(record.hashes) && record.hashes.length > 0 &&
-    record.hashes.every((hash) => typeof hash === 'string' && HASH.test(hash)) &&
-    new Set(record.hashes).size === record.hashes.length &&
+    isHashList(record.hashes) &&
+    // Each cancel is one of the record's transactions, and at least one of them is the call's own.
+    (record.cancelHashes === undefined || (isHashList(record.cancelHashes) &&
+      record.cancelHashes.every((hash) => (record.hashes as string[]).includes(hash)) &&
+      record.cancelHashes.length < record.hashes.length)) &&
     Number.isSafeInteger(record.createdAt) && (record.createdAt as number) >= 0
   );
 };
+
+const cancelsOf = (record: EvmInDoubtSend): string[] => record.cancelHashes ?? [];
 
 const sameAccount = (record: Pick<EvmInDoubtSend, 'owner' | 'chainId'>, owner: string, chainId: string) =>
   record.owner === owner && record.chainId === chainId;
@@ -132,10 +156,24 @@ export function createStorageEvmInDoubtSendStore(
       }
       return [...others, { ...call, call: { ...call.call }, nonce, hashes: [hash], createdAt }];
     }),
+    addCancel: (owner, chainId, nonce, hash) => update((records) => {
+      const existing = records.find((record) => sameAccount(record, owner, chainId));
+
+      if (!existing || existing.nonce !== nonce || !HASH.test(hash)) throw new Error(EVM_NO_PREVIOUS_SEND);
+      if (cancelsOf(existing).includes(hash)) return records;
+      // A cancel is never the call's own transaction: a hash recorded as one cannot become the other.
+      if (existing.hashes.includes(hash)) throw new Error(EVM_NO_PREVIOUS_SEND);
+      return records.map((record) => record !== existing ? record
+        : { ...existing, hashes: [...existing.hashes, hash], cancelHashes: [...cancelsOf(existing), hash] });
+    }),
     remove: (owner, chainId, hashes) => update((records) => records.flatMap((record) => {
       if (!sameAccount(record, owner, chainId)) return [record];
       const left = record.hashes.filter((hash) => !hashes.includes(hash));
-      return left.length ? [{ ...record, hashes: left }] : [];
+      const cancels = cancelsOf(record).filter((hash) => !hashes.includes(hash));
+      // A record left with only cancels guards nothing: a cancel moves no funds.
+      if (left.length === cancels.length) return [];
+      const { cancelHashes: _, ...rest } = record;
+      return [cancels.length ? { ...rest, hashes: left, cancelHashes: cancels } : { ...rest, hashes: left }];
     })),
   };
 }
@@ -160,25 +198,27 @@ export type EvmInDoubtResolution =
   /** The earlier send of this call can still be included: sign with its nonce, so that at most one of them is. */
   | { kind: 'pinned'; nonce: number; hash: string; hashes: string[] };
 
+/** What the network said about a record: it can still be included, or it is settled and was removed. */
+type Settlement =
+  | { settled: false }
+  /** `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. */
+  | { settled: true; landed?: string; cancelled?: string };
+
 /**
- * Resolves the account's earlier send on the chain before a new one is signed. A transaction with a receipt was
- * included, and settles the nonce for every transaction signed with it; without one, a latest nonce above the
- * recorded one means another transaction used it, so none of them can be included any more. A settled record is
- * removed. While the earlier send can still be included, only the same call goes on, with its nonce; any other send is
- * refused. A success is reported once: as this send's outcome for the same call, otherwise by refusing this send.
- * Any lookup failure signs nothing and keeps the record.
+ * Reads the latest nonce, then each recorded transaction's receipt. A transaction with a receipt was included, and
+ * settles the nonce for every transaction signed with it; without one, a latest nonce above the recorded one means
+ * another transaction used it, so none of them can be included any more. A settled record is removed. Any lookup
+ * failure throws `pending` with the earlier hash and keeps the record.
  */
-export async function resolveEvmInDoubtSend(
+async function settleEvmInDoubtSend(
   store: EvmInDoubtSendStore,
-  call: EvmInDoubtCall,
-  client: EvmInDoubtClient
-): Promise<EvmInDoubtResolution> {
-  const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
-
-  if (!record) return { kind: 'none' };
-
-  const sameCall = sameEvmCall(record, call);
+  record: EvmInDoubtSend,
+  client: EvmInDoubtClient,
+  sameCall: boolean
+): Promise<Settlement> {
+  const cancels = cancelsOf(record);
   let landed: string | undefined;
+  let cancelled: string | undefined;
   let included = false;
   let latest: number;
 
@@ -190,19 +230,71 @@ export async function resolveEvmInDoubtSend(
       const status = await client.receiptStatus(hash);
 
       if (status !== null) included = true;
-      if (status === 1) landed ??= hash;
+      if (status === 1 && cancels.includes(hash)) cancelled ??= hash;
+      else if (status === 1) landed ??= hash;
     }
   } catch {
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
   }
 
-  if (included || latest > record.nonce) {
-    // A record that stays only makes the next send ask the network again.
-    await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
-    if (landed === undefined) return { kind: 'none' };
-    if (sameCall) return { kind: 'landed', hash: landed };
-    throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, landed, false);
+  if (!included && latest <= record.nonce) return { settled: false };
+  // A record that stays only makes the next send ask the network again.
+  await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
+  return { settled: true, landed, cancelled };
+}
+
+/**
+ * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
+ * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
+ * cancel; any other send is refused. A success is reported once: as this send's outcome for the same call, otherwise
+ * by refusing this send. An included cancel is reported once, by refusing this send. Any lookup failure signs nothing
+ * and keeps the record.
+ */
+export async function resolveEvmInDoubtSend(
+  store: EvmInDoubtSendStore,
+  call: EvmInDoubtCall,
+  client: EvmInDoubtClient
+): Promise<EvmInDoubtResolution> {
+  const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
+
+  if (!record) return { kind: 'none' };
+
+  // After a cancel the user no longer wants the call: it is not signed again, even unchanged.
+  const sameCall = cancelsOf(record).length === 0 && sameEvmCall(record, call);
+  const outcome = await settleEvmInDoubtSend(store, record, client, sameCall);
+
+  if (outcome.settled) {
+    if (outcome.landed !== undefined) {
+      if (sameCall) return { kind: 'landed', hash: outcome.landed };
+      throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, outcome.landed, false);
+    }
+    if (outcome.cancelled !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, outcome.cancelled, false);
+    return { kind: 'none' };
   }
   if (!sameCall) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
   return { kind: 'pinned', nonce: record.nonce, hash: record.hashes[0], hashes: record.hashes };
+}
+
+/**
+ * The account's record on the chain, before a cancel is signed for it: only while its send can still be included.
+ * Throws `evm_no_previous_send` without a record, or when the network settled it without a success to report (the
+ * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `pending` when a
+ * lookup failed. Nothing is signed in any of these cases.
+ */
+export async function openEvmInDoubtSend(
+  store: EvmInDoubtSendStore,
+  owner: string,
+  chainId: string,
+  client: EvmInDoubtClient
+): Promise<EvmInDoubtSend> {
+  const record = (await store.list()).find((entry) => sameAccount(entry, owner, chainId));
+
+  if (!record) throw new Error(EVM_NO_PREVIOUS_SEND);
+
+  const outcome = await settleEvmInDoubtSend(store, record, client, false);
+
+  if (!outcome.settled) return record;
+  if (outcome.landed !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, outcome.landed, false);
+  if (outcome.cancelled !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, outcome.cancelled, false);
+  throw new Error(EVM_NO_PREVIOUS_SEND);
 }

@@ -11,11 +11,14 @@ import { useNetworksStore } from '@/stores/networks';
 import { sendNft } from '@/extension/messaging/nfts';
 import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
 
-const { makeTransfer, makeSwap, makePool, makeStaking, swapReceiptStatus } = vi.hoisted(() => ({
+const { makeTransfer, makeSwap, makePool, makeStaking, swapReceiptStatus, checkEvmCancel, makeEvmCancel } = vi.hoisted(() => ({
   swapReceiptStatus: vi.fn(), makeTransfer: vi.fn(), makeSwap: vi.fn(), makePool: vi.fn(), makeStaking: vi.fn(),
+  checkEvmCancel: vi.fn(), makeEvmCancel: vi.fn(),
 }));
 
 vi.mock('@/extension/messaging', () => ({
+  checkEvmCancel,
+  makeEvmCancel,
   makeCrossChain: vi.fn(),
   makePool,
   makeStaking,
@@ -592,6 +595,133 @@ describe('a send from an account that waits for a password', () => {
 
     expect(wrapper.get('[data-testid="transactionErrorMessage"]').text()).toBe('assets.transactionFailedDetails');
     expect(wrapper.find('[data-testid="unlockAccountBtn"]').exists()).toBe(false);
+  });
+});
+
+describe('cancelling an earlier EVM send that holds the account', () => {
+  const from = '0x9858EfFD232B4033E47d90003D41EC34EcaEda94';
+  const target = { address: from, networkKey: 'Ethereum' };
+  const held = { status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }] } as BasicTxResponse;
+  beforeEach(() => vi.clearAllMocks());
+
+  async function heldSend() {
+    const wrapper = await mountPopup(false, { tx: { from, networkKey: 'Ethereum' } });
+
+    transferCallback?.(held);
+    await nextTick();
+    expect(wrapper.get('[data-testid="transactionErrorMessage"]').text()).toBe('assets.evmPreviousSendPending');
+
+    return wrapper;
+  }
+
+  it('asks to confirm with the quoted fee, then cancels within it', async () => {
+    checkEvmCancel.mockResolvedValueOnce({ fee: '0.0000693', errors: [] });
+    makeEvmCancel.mockResolvedValueOnce({ status: true, transactionHash: '0x' + 'cd'.repeat(32) });
+    const wrapper = await heldSend();
+
+    expect(wrapper.find('[data-testid="evmCancelConfirm"]').exists()).toBe(false);
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+
+    // Only the account and network go to the background: never a hash or a call.
+    expect(checkEvmCancel).toHaveBeenCalledExactlyOnceWith(target);
+    expect(makeEvmCancel).not.toHaveBeenCalled();
+    expect(wrapper.get('[data-testid="evmCancelConfirm"]').text()).toBe('assets.evmCancelPreviousSendConfirm');
+    expect(wrapper.get('[data-testid="evmCancelFee"]').text()).toContain('0.0000693');
+
+    await wrapper.get('[data-testid="evmCancelYesBtn"]').trigger('click');
+    await flushPromises();
+
+    expect(makeEvmCancel).toHaveBeenCalledExactlyOnceWith({ ...target, approvedMaxFee: '0.0000693' });
+    expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe('assets.evmCancelSent');
+    expect(wrapper.find('[data-testid="evmCancelPreviousSendBtn"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="evmCancelConfirm"]').exists()).toBe(false);
+  });
+
+  it('says the cancel was sent when its own broadcast went unanswered', async () => {
+    checkEvmCancel.mockResolvedValueOnce({ fee: '0.0000693', errors: [] });
+    makeEvmCancel.mockResolvedValueOnce({
+      status: false, outcome: 'unknown', transactionHash: '0x' + 'cd'.repeat(32), errors: [{ message: 'evm_broadcast_ambiguous' }],
+    });
+    const wrapper = await heldSend();
+
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="evmCancelYesBtn"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe('assets.evmCancelSent');
+  });
+
+  it('sends nothing when the user declines', async () => {
+    checkEvmCancel.mockResolvedValueOnce({ fee: '0.0000693', errors: [] });
+    const wrapper = await heldSend();
+
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="evmCancelNoBtn"]').trigger('click');
+    await flushPromises();
+
+    expect(makeEvmCancel).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="evmCancelConfirm"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="evmCancelPreviousSendBtn"]').exists()).toBe(true);
+  });
+
+  it.each([
+    [{ errors: [{ code: 'transferError', message: 'evm_no_previous_send' }] }, 'assets.evmNoPreviousSend'],
+    [{ errors: [{ code: 'transferError', message: 'evm_previous_send_cancelled' }] }, 'assets.evmPreviousSendCancelled'],
+    [{ errors: [{ code: 'transferError', message: 'evm_previous_send_confirmed' }] }, 'assets.evmPreviousSendConfirmed'],
+    [{ errors: [{ code: 'transferError', message: 'synthetic private detail 0xabc' }] }, 'assets.transactionFailedDetails'],
+  ])('shows why no cancel is offered (%j)', async (quote, message) => {
+    checkEvmCancel.mockResolvedValueOnce(quote);
+    const wrapper = await heldSend();
+
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe(message);
+    expect(wrapper.find('[data-testid="evmCancelConfirm"]').exists()).toBe(false);
+    expect(makeEvmCancel).not.toHaveBeenCalled();
+  });
+
+  it('shows the refusal when the fee rose above the confirmed one', async () => {
+    checkEvmCancel.mockResolvedValueOnce({ fee: '0.0000693', errors: [] });
+    makeEvmCancel.mockResolvedValueOnce({ status: false, errors: [{ code: 'transferError', message: 'transfer_fee_changed' }] });
+    const wrapper = await heldSend();
+
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+    await wrapper.get('[data-testid="evmCancelYesBtn"]').trigger('click');
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe('assets.transferFeeChanged');
+    expect(wrapper.find('[data-testid="evmCancelPreviousSendBtn"]').exists()).toBe(true);
+  });
+
+  it.each([
+    ['another failure', { tx: { from, networkKey: 'Ethereum' } }, { status: false, errors: [{ message: 'transfer_failed' }] }],
+    ['an unknown outcome of the same transfer', { tx: { from, networkKey: 'Ethereum' } }, {
+      status: false, outcome: 'unknown', transactionHash: '0x' + 'ab'.repeat(32), errors: [{ message: 'evm_previous_send_pending' }],
+    }],
+    ['no sender', { tx: { networkKey: 'Ethereum' } }, held],
+  ])('offers no cancel after %s', async (_name, props, response) => {
+    const wrapper = await mountPopup(false, props);
+
+    transferCallback?.(response as BasicTxResponse);
+    await nextTick();
+
+    expect(wrapper.find('[data-testid="evmCancelPreviousSendBtn"]').exists()).toBe(false);
+  });
+
+  it('offers the cancel when an NFT send is held', async () => {
+    vi.mocked(sendNft).mockResolvedValueOnce(held as never);
+    const wrapper = await mountPopup(false, { extrinsicType: 'nft', tx: { from, network: 'Ethereum' } });
+
+    expect(wrapper.find('[data-testid="evmCancelPreviousSendBtn"]').exists()).toBe(true);
+    checkEvmCancel.mockResolvedValueOnce({ errors: [] });
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+    expect(checkEvmCancel).toHaveBeenCalledExactlyOnceWith(target);
   });
 });
 

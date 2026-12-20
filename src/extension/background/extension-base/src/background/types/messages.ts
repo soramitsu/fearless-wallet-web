@@ -104,6 +104,8 @@ import type {
   RequestSwap,
   RequestTransfer,
   ResponseCheckTransfer,
+  RequestEvmCancelPreviousSend,
+  ResponseCheckEvmCancel,
   SigningRequest,
   RequestAccountCreateSuri,
   RequestAddressCreate,
@@ -337,6 +339,9 @@ export interface RequestSignatures {
   // Transfer, CrossChain, Sora Swap
   'pri(accounts.checkTransfer)': [RequestCheckTransfer, ResponseCheckTransfer];
   'pri(accounts.makeTransfer)': [RequestTransfer, BasicTxResponse, BasicTxResponse];
+  // The cancel of an EVM send whose outcome is unknown: its fee, then the cancel itself.
+  'pri(accounts.checkEvmCancel)': [RequestEvmCancelPreviousSend, ResponseCheckEvmCancel];
+  'pri(accounts.makeEvmCancel)': [RequestEvmCancelPreviousSend, BasicTxResponse];
 
   'pri(accounts.checkCrossChain)': [RequestCheckCrossChain, ResponseCheckCrossChain];
   'pri(accounts.makeCrossChain)': [RequestCrossChain, BasicTxResponse, BasicTxResponse];

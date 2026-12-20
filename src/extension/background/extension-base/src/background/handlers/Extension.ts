@@ -10,7 +10,15 @@ import {
   validateSubstrateSigningAccount,
 } from '@extension-base/services/request-service/handlers/substrateSigningAccount';
 import { ethers, formatUnits, VoidSigner, Wallet } from 'ethers';
-import { makeEVMTransfer, quoteEVMTransfer, sendDappEvmTransaction } from '@extension-base/api/evm/transfer';
+import {
+  cancelEvmInDoubtSend,
+  evmPreviousSendResponse,
+  makeEVMTransfer,
+  quoteEvmCancel,
+  quoteEVMTransfer,
+  sendDappEvmTransaction,
+} from '@extension-base/api/evm/transfer';
+import { EVM_NO_PREVIOUS_SEND, EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import { currentEvmAsset, reviewedEvmAsset } from '@extension-base/api/evm/assetReview';
 import {
   isBitcoinTransferNetwork,
@@ -141,6 +149,8 @@ import type {
   PriceJson,
   NotificationResponse,
   ResponseCheckTransfer,
+  RequestEvmCancelPreviousSend,
+  ResponseCheckEvmCancel,
   SigningRequest,
   ActiveTabAuthorizeStatus,
   BalanceJson,
@@ -2249,6 +2259,77 @@ export default class Extension extends FWExtensionBase {
     await transferProm;
   }
 
+  /**
+   * The account and network an EVM cancel is for: an account of the wallet, and a network with an EVM node and a
+   * chain ID. The cancel signs only for the record of that pair (`cancelEvmInDoubtSend`).
+   */
+  private evmCancelTarget({ address, networkKey }: RequestEvmCancelPreviousSend) {
+    if (typeof address !== 'string' || !isEthereumAddress(address) || typeof networkKey !== 'string' ||
+      !isNativeEVMNetwork(networkKey))
+      throw new Error(EVM_NO_PREVIOUS_SEND);
+    const owner = ethers.getAddress(address);
+    this.assertNormalWalletUse(owner);
+    const chainId = this.state.networkService.networkMap[networkKey]?.chainId;
+    const id = typeof chainId === 'string' ? chainId.trim() : '';
+    if (!/^(\d+|0x[\da-f]+)$/iu.test(id) || BigInt(id) <= 0n) throw new Error(EVM_NO_PREVIOUS_SEND);
+
+    return { owner, networkKey, chainId: BigInt(id), api: this.state.getEvmApi(networkKey)?.api };
+  }
+
+  /** What the page is told when a cancel, or its quote, stops before anything is sent. Only public codes. */
+  private evmCancelFailure(error: unknown): BasicTxResponse & { status: false; errors: BasicTxError[] } {
+    if (EvmPreviousSendError.is(error)) return evmPreviousSendResponse(error, TransferErrorCode.TRANSFER_ERROR);
+
+    return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: publicEvmTransferError(error) }] };
+  }
+
+  /** The most the cancel of the account's EVM send of unknown outcome on the network would pay now. Signs nothing. */
+  private async checkEvmCancel(request: RequestEvmCancelPreviousSend): Promise<ResponseCheckEvmCancel> {
+    try {
+      return { fee: formatUnits(await quoteEvmCancel(this.evmCancelTarget(request)), 18), errors: [] };
+    } catch (error) {
+      return { errors: this.evmCancelFailure(error).errors };
+    }
+  }
+
+  /**
+   * Cancels the account's EVM send of unknown outcome on the network within the approved fee. The key opens only for
+   * that account, once the cancel is priced within the approval, as for a send.
+   */
+  private async makeEvmCancel(request: RequestEvmCancelPreviousSend): Promise<BasicTxResponse> {
+    try {
+      const target = this.evmCancelTarget(request);
+      const { owner, networkKey, chainId, api } = target;
+      const assertUnlocked = captureWalletResetGuard(this.state);
+      const finalGuard = () => {
+        assertUnlocked();
+        if (this.state.getEvmApi(networkKey)?.api !== api || this.evmCancelTarget(request).chainId !== chainId)
+          throw new Error('transfer_failed');
+      };
+      const acquireKey = () => {
+        finalGuard();
+        if (!this.state.keyringService.unlockPair(owner)) throw new Error('transfer_failed');
+        finalGuard();
+        return this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey;
+      };
+      const { accepted, transactionHash } = await cancelEvmInDoubtSend({
+        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard,
+      });
+
+      // Either way the earlier send stays recorded until the network includes the cancel or the call.
+      return accepted
+        ? { status: true, transactionHash }
+        : {
+            status: false,
+            outcome: 'unknown',
+            transactionHash,
+            errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'evm_broadcast_ambiguous' }],
+          };
+    } catch (error) {
+      return this.evmCancelFailure(error);
+    }
+  }
+
   private async checkCrossChain(request: RequestCheckCrossChain): Promise<ResponseCheckCrossChain> {
     const { from, originNet, destinationNet, to, assetId, assetKey, routeId, routeProviderId, relayChain, amount } =
       request;
@@ -3392,6 +3473,12 @@ export default class Extension extends FWExtensionBase {
 
       case 'pri(accounts.makeTransfer)':
         return this.makeTransfer(id, request as RequestTransfer, port);
+
+      case 'pri(accounts.checkEvmCancel)':
+        return this.checkEvmCancel(request as RequestEvmCancelPreviousSend);
+
+      case 'pri(accounts.makeEvmCancel)':
+        return this.makeEvmCancel(request as RequestEvmCancelPreviousSend);
 
       case 'pri(accounts.checkCrossChain)':
         return this.checkCrossChain(request as RequestCheckCrossChain);

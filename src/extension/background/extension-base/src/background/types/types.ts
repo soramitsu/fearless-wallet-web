@@ -520,6 +520,24 @@ export interface ResponseCheckTransfer {
   solana?: ResponseSolanaTransferQuote;
 }
 
+/**
+ * Cancels the account's EVM send on the network whose outcome is unknown (`api/evm/inDoubtSends.ts`). Only the account
+ * and the network: the background signs the cancel of its own record, never a hash or a call from the page.
+ */
+export interface RequestEvmCancelPreviousSend {
+  /** The EVM account. */
+  address: string;
+  networkKey: NetworkName;
+  /** The fee the user approved for the cancel, in the native coin. Required to cancel; not read by the quote. */
+  approvedMaxFee?: string;
+}
+
+/** The most the cancel would pay in network fees, in the native coin, or why there is none to sign. */
+export interface ResponseCheckEvmCancel {
+  fee?: string;
+  errors: BasicTxError[];
+}
+
 export interface ResponseCheckCrossChain {
   estimateFee?: string;
   destEstimateFee?: string;

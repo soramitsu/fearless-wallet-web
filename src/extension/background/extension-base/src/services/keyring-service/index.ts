@@ -1372,7 +1372,7 @@ export class KeyringService {
     return this.tonKeyring.vault.exclusive(async () => {
       // The form enforces the same rule; this refuses a weak password however the request was sent.
       if (!newPassword || !isAcceptableNewMasterPassword(newPassword)) return false;
-      let clearing: Promise<void> | undefined;
+      let clearing: Promise<boolean> | undefined;
       try {
         await flushWalletWrites();
         assertCurrent();
@@ -1380,7 +1380,7 @@ export class KeyringService {
           .filter((pair): pair is KeyringPair => !!pair);
         const retained = await commitMasterPasswordChange(pairs, this.tonKeyring, this.hasMasterPassword,
           oldPassword, newPassword, assertCurrent, password => {
-            clearing ??= this.clearProtocolSession?.();
+            clearing ??= this.startProtocolSessionClear();
             if ((this.authenticationRevision ?? 0) !== revision) {
               this.password = '';
               this.lockSubject?.next();
@@ -1391,14 +1391,17 @@ export class KeyringService {
             return true;
           });
         this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
-        await clearing;
+        // The new password is stored and in force, so a failed clear must not report the change as failed. A
+        // WalletConnect session key the clear left behind came from the old password and salt, and cannot open the
+        // vault this change re-sealed.
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
         this.authenticatedSubject?.next();
         retained.forEach(address => this.access.flagPreviousMasterPair(address));
         this.scheduleLegacyNetworkEnrollment();
         this.access.scheduleScan(newPassword);
         return true;
       } catch {
-        await clearing?.catch(() => console.error('Could not clear the protocol session'));
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
         console.error('Could not change the wallet password');
         return false;
       }

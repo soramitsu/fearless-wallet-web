@@ -331,6 +331,22 @@ describe('acknowledged master-password change', { timeout: 60_000 }, () => {
     expect(service.exportMnemonic({ address, password: NEW_PASSWORD, walletEcosystem: WalletEcosystem.Substrate }).seed).toBe(PHRASE);
   });
 
+  it.each([
+    ['rejects', async (): Promise<void> => { throw new Error('Public clear failure'); }],
+    ['throws', (): Promise<void> => { throw new Error('Public clear failure'); }],
+  ])('reports a stored password change as done when the protocol session clear %s', async (_kind, clear) => {
+    const address = await native();
+    const authenticated = vi.fn();
+    Object.assign(service, { clearProtocolSession: vi.fn(clear), authenticatedSubject: { next: authenticated } });
+    const changing = change();
+    await drain();
+    expect(await changing).toEqual({ value: true });
+    expect(service.clearProtocolSession).toHaveBeenCalledOnce();
+    expect(service.getPassword()).toBe(NEW_PASSWORD);
+    expect(authenticated).toHaveBeenCalledOnce();
+    expect(service.exportMnemonic({ address, password: NEW_PASSWORD, walletEcosystem: WalletEcosystem.Substrate }).seed).toBe(PHRASE);
+  });
+
   it('preserves latest stored metadata and unknown fields while changing ciphertext', async () => {
     const address = await native();
     const entry = Object.entries(fixture.data).find(([key, record]) => key.startsWith('fw:account:') && record.address === address)!;

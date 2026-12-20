@@ -186,4 +186,43 @@ describe('Polkaswap final execution guard', () => {
     expect(validatePolkaswapExecution({ balances: lowFee, networkFee: '0.01', request })?.message)
       .toBe('Add enough XOR to pay the current SORA network fee.');
   });
+
+  // 0.0000000000000000011 is 11 units of a 19-decimal asset. Parsed at 18 places it became 10, which the balance covers.
+  it('checks a source asset with more than 18 decimals against every reviewed unit', () => {
+    const amountA = '0.0000000000000000011';
+    const authoritative = (transferable: string) => validateAuthoritativePolkaswapExecution({
+      source: { address: 'fine-address', decimals: 19, balance: { transferable } },
+      destination: { address: XOR, decimals: 18, balance: { transferable: '0' } },
+      xor: { address: XOR, decimals: 18, balance: { transferable: '100000000000000000' } },
+      sourceAddress: 'fine-address',
+      destinationAddress: XOR,
+      sourceAmount: amountA,
+      networkFee: '0.01',
+    });
+    expect(authoritative('10')?.message).toBe('The selected SORA asset balance is insufficient.');
+    expect(authoritative('11')).toBeNull();
+
+    const fine = (transferable: string) => {
+      const group = asset('kusd-group', 'exact-kusd-id', 'FINE', transferable);
+      group.balances[0].precision = 19;
+      return [group, asset('xor-group', SORA_XOR_ASSET_ID, 'XOR', '0.1')];
+    };
+    expect(validatePolkaswapExecution({ balances: fine('0.000000000000000001'), networkFee: '0.01', request: { ...request, amountA } })?.message)
+      .toBe('The selected SORA asset balance is insufficient.');
+    expect(validatePolkaswapExecution({ balances: fine('0.0000000000000000011'), networkFee: '0.01', request: { ...request, amountA } }))
+      .toBeNull();
+  });
+
+  it('refuses a source amount with more decimals than its asset', () => {
+    const result = validateAuthoritativePolkaswapExecution({
+      source: { address: 'six-address', decimals: 6, balance: { transferable: '5000000' } },
+      destination: { address: XOR, decimals: 18, balance: { transferable: '0' } },
+      xor: { address: XOR, decimals: 18, balance: { transferable: '100000000000000000' } },
+      sourceAddress: 'six-address',
+      destinationAddress: XOR,
+      sourceAmount: '1.0000001',
+      networkFee: '0.01',
+    });
+    expect(result?.message).toBe('Refresh the SORA quote and current network fee.');
+  });
 });

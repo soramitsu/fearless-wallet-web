@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cryptoWaitReady } from '@polkadot/util-crypto';
+import { cryptoWaitReady, mnemonicToEntropy } from '@polkadot/util-crypto';
 import { keyring } from '@subwallet/ui-keyring';
 import { BehaviorSubject } from 'rxjs';
 import { compareSync, getRounds } from 'bcryptjs';
@@ -22,6 +22,16 @@ vi.mock('@subwallet/keyring/pair/decode', async (original) => {
   return { ...actual, decodePair: (...args: Parameters<typeof actual.decodePair>) => {
     const decoded = actual.decodePair(...args);
     recordKeyBytes(decoded.secretKey, decoded.entropy);
+    return decoded;
+  } };
+});
+// The service's own decodes (Polkadot's decodePair): the plaintext from the secret key to the end of its buffer.
+const plaintexts = vi.hoisted(() => ({ arrays: [] as Uint8Array[] }));
+vi.mock('@polkadot/keyring/pair/decode', async (original) => {
+  const actual = await original<typeof import('@polkadot/keyring/pair/decode')>();
+  return { ...actual, decodePair: (...args: Parameters<typeof actual.decodePair>) => {
+    const decoded = actual.decodePair(...args);
+    plaintexts.arrays.push(new Uint8Array(decoded.secretKey.buffer, decoded.secretKey.byteOffset));
     return decoded;
   } };
 });
@@ -67,8 +77,10 @@ vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosig
 vi.mock('@extension-base/services/keyring-service/LegacyNetworkEnrollment', () => ({ enrollLegacyAccountNetworks: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
+vi.mock('@/extension/background/extension-base/src/background/handlers/utils', () => ({ isNativeEVMNetwork: () => false }));
 
 import { Keyring } from '@subwallet/keyring/keyring';
+import FWExtensionBase from '@extension-base/background/handlers/ExtensionBase';
 import { accountStorageKey } from '@extension-base/services/keyring-service/AccountMetadata';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
@@ -251,6 +263,80 @@ describe('key material after a lock', { timeout: 60_000 }, () => {
     pair.lock();
     expect(zeroed()).toBe(true);
     expect(pair.haveEntropy).toBe(true);
+  });
+});
+
+describe('key material after a one-off use', { timeout: 60_000 }, () => {
+  const zeroed = () => keyBytes.arrays.every((bytes) => bytes.every((byte) => byte === 0));
+  const substrate = WalletEcosystem.Substrate;
+
+  it('wipes a key that an export, a backup or a check opened in a locked wallet, also when it fails', async () => {
+    const address = await native();
+    const pair = keyring.getPair(address);
+    expect(service.lockKeyring()).toBe(true);
+    const uses: Array<[string, () => void]> = [
+      ['phrase export', () => expect(service.exportMnemonic({ address, password: PASSWORD, walletEcosystem: substrate }).seed).toBe(PHRASE)],
+      ['raw seed check', () => expect(service.accountRawSeedAvailable({ address, password: PASSWORD })).toBe(true)],
+      ['JSON backup', () => expect(service.backupAccount(address, PASSWORD)?.address).toBe(address)],
+      ['wrong password', () => expect(service.exportMnemonic({ address, password: 'Public incorrect password', walletEcosystem: substrate }).seed).toBe('')],
+      ['backup that fails once the key is open', () => {
+        vi.spyOn(pair, 'toJson').mockImplementationOnce(() => { throw new Error('fixture encoding failure'); });
+        expect(() => service.backupAccount(address, PASSWORD)).toThrow('fixture encoding failure');
+      }],
+    ];
+
+    for (const [use, run] of uses) {
+      keyBytes.arrays = [];
+      run();
+      // Nothing waits for a next lock: the key is closed and every array it decrypted is zero when the use returns.
+      expect(pair.isLocked, use).toBe(true);
+      expect(zeroed(), use).toBe(true);
+    }
+    expect(keyBytes.arrays.length).toBeGreaterThan(0);
+    expect(pair.haveEntropy).toBe(true);
+  });
+
+  it('wipes a key it opened in an unlocked wallet, and leaves a key that was open as it was', async () => {
+    const address = await native();
+    const pair = keyring.getPair(address);
+    expect(pair.isLocked).toBe(true);
+    keyBytes.arrays = [];
+    expect(service.exportMnemonic({ address, walletEcosystem: substrate }).seed).toBe(PHRASE);
+    expect(service.backupAccount(address, PASSWORD)?.address).toBe(address);
+    expect(pair.isLocked).toBe(true);
+    expect(zeroed()).toBe(true);
+
+    expect(service.unlockPair(address)).toBe(true);
+    expect(service.exportMnemonic({ address, walletEcosystem: substrate }).seed).toBe(PHRASE);
+    expect(service.backupAccount(address, PASSWORD)?.address).toBe(address);
+    expect(pair.isLocked).toBe(false);
+    const message = new TextEncoder().encode('Public one-off use fixture message');
+    expect(pair.verify(message, pair.sign(message), pair.publicKey)).toBe(true);
+    expect(service.lockKeyring()).toBe(true);
+    expect(zeroed()).toBe(true);
+  });
+
+  it('zeroes the whole plaintext a private-key export decrypts, the recovery-phrase entropy included', async () => {
+    const address = await native();
+    const entropy = mnemonicToEntropy(PHRASE);
+    const holdsEntropy = (bytes: Uint8Array) => bytes.some((_, start) => entropy.every((byte, at) => bytes[start + at] === byte));
+    plaintexts.arrays = [];
+    expect(service.accountExportPrivateKey({ address, password: PASSWORD }).privateKey).toMatch(/^0x[0-9a-f]{128}$/);
+    expect(plaintexts.arrays).toHaveLength(1);
+    expect(plaintexts.arrays.some(holdsEntropy)).toBe(false);
+    expect(plaintexts.arrays.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
+    expect(keyring.getPair(address).isLocked).toBe(true);
+  });
+
+  it('wipes the key a JSON file check decrypts', async () => {
+    const address = await native();
+    const json = service.backupAccount(address, PASSWORD)!;
+    const extension = Object.create(FWExtensionBase.prototype) as FWExtensionBase;
+    Object.assign(extension, { state: { keyringService: service } });
+    keyBytes.arrays = [];
+    expect(extension.jsonValid({ file: structuredClone(json), password: PASSWORD, isSubstrate: true })).toEqual({ value: true });
+    expect(keyBytes.arrays.length).toBeGreaterThan(0);
+    expect(zeroed()).toBe(true);
   });
 });
 

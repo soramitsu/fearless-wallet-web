@@ -148,6 +148,13 @@ function sameSessionPassword(typed: string, session: string): boolean {
 
 type LegacyMigrationResult = 'migrated' | 'wrong_password' | 'not_found' | 'storage_failed';
 
+// Polkadot's decodePair returns views into the decrypted plaintext, which after the public key also holds the
+// recovery-phrase entropy that it does not return. The plaintext runs from the secret key to the end of a buffer of
+// its own (naclSecretboxOpen allocates it), so this zeroes all of it, the entropy included.
+function zeroDecodedPair({ secretKey }: { secretKey: Uint8Array }) {
+  new Uint8Array(secretKey.buffer, secretKey.byteOffset).fill(0);
+}
+
 // Resolves once every wallet write queued so far has landed, and rejects if one of them failed.
 async function flushWalletWrites(): Promise<void> {
   if (IS_EXTENSION) return BaseExtensionStore.flush();
@@ -599,13 +606,14 @@ export class KeyringService {
 
   // The seal key comes from this account's own secret, which its password derived.
   private sealUniversalWalletPassphrase(pair: KeyringPair, passphrase: string) {
-    const json = pair.toJson(this.password);
+    // toJson decrypts a locked key to encrypt it again.
+    const json = this.withKeyOpenedOnce(pair, () => pair.toJson(this.password));
     const decoded = decodePair(this.password, base64Decode(json.encoded), json.encoding.type);
 
     try {
       return sealUniversalWalletPassphrase(passphrase, decoded.secretKey, decoded.publicKey);
     } finally {
-      decoded.secretKey.fill(0);
+      zeroDecodedPair(decoded);
     }
   }
 
@@ -634,7 +642,7 @@ export class KeyringService {
 
       return passphrase;
     } finally {
-      decoded.secretKey.fill(0);
+      zeroDecodedPair(decoded);
     }
   }
 
@@ -720,7 +728,8 @@ export class KeyringService {
       let standard: KeyringPair | undefined;
 
       try {
-        standard = this.pairFromPhrase(pair, keyring.getPair(pair.address).exportMnemonic(this.password));
+        standard = this.pairFromPhrase(pair,
+          this.withKeyOpenedOnce(pair, () => keyring.getPair(pair.address).exportMnemonic(this.password)));
       } catch {
         // Words this password cannot read are asked about like any others.
       }
@@ -960,15 +969,30 @@ export class KeyringService {
       return;
     }
 
-    try {
-      return keyring.backupAccount(pair, password);
-    } catch (error) {
-      // backupAccount locks the pair before decoding it. A failure after it
-      // opened (for example, encoding the backup) is a separate export error.
-      if (pair.isLocked && this.flagIfPreviousMasterPassword(pair, password)) {
-        throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+    return this.withKeyOpenedOnce(pair, () => {
+      try {
+        return keyring.backupAccount(pair, password);
+      } catch (error) {
+        // backupAccount locks the pair before decoding it. A failure after it
+        // opened (for example, encoding the backup) is a separate export error.
+        if (pair.isLocked && this.flagIfPreviousMasterPassword(pair, password)) {
+          throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+        }
+        throw error;
       }
-      throw error;
+    });
+  }
+
+  // An export, a backup or a check may decrypt a key that is not open: in a locked wallet, with a typed password.
+  // Unless the key was already open in an unlocked session, it is wiped again before this returns, as a lock wipes
+  // it, whether the use succeeded or not. A locked wallet may not lock again for a long time.
+  private withKeyOpenedOnce<T>(pair: KeyringPair | null | undefined, use: () => T): T {
+    const wasOpen = !!pair && !pair.isLocked;
+
+    try {
+      return use();
+    } finally {
+      if (pair && (!wasOpen || !this.password || keyring.keyring.isLocked)) pair.lock();
     }
   }
 
@@ -1494,6 +1518,10 @@ export class KeyringService {
 
     if (needsLegacyPasswordMigration(accountPair)) throw new Error(LEGACY_PASSWORD_REQUIRED);
 
+    return this.withKeyOpenedOnce(accountPair, () => this.readMnemonic(address, passphrase, accountPair));
+  }
+
+  private readMnemonic(address: string, passphrase: string, accountPair: KeyringPair | null): ResponseExportSeed {
     try {
       const pair = keyring.getPair(address);
       const seed = pair.exportMnemonic(passphrase);
@@ -1557,7 +1585,7 @@ export class KeyringService {
 
         return { privateKey, publicKey };
       } finally {
-        decoded.secretKey.fill(0);
+        zeroDecodedPair(decoded);
       }
     } finally {
       if (restoreLock) pair.lock();

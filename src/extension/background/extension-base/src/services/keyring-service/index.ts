@@ -1148,7 +1148,9 @@ export class KeyringService {
       throw new Error('Recovery copy has no primary wallet key.');
     }
     if (wallet.ton) {
-      if (!/^[0-9a-f]{64}$/i.test(wallet.ton.publicKeyHex) || !wallet.ton.cipherSeed) {
+      // The row goes back under `ton:<address>` exactly as archived, and startup loads it only when its own address
+      // is that key. A row that names another address would be restored, lose its recovery copy, then be skipped.
+      if (!/^[0-9a-f]{64}$/i.test(wallet.ton.publicKeyHex) || !wallet.ton.cipherSeed || wallet.ton.address !== wallet.address) {
         throw new Error('Recovery copy has an invalid TON key.');
       }
       const contract = this.tonKeyring.createContractV4(hexToU8a(`0x${wallet.ton.publicKeyHex}`));

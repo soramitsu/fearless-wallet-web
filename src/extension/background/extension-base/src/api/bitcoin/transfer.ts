@@ -271,11 +271,14 @@ export async function makeBitcoinTransfer(
       outpoints.every(({ txid, vout }) => spent.has(`${txid.toLowerCase()}:${vout}`))
     );
 
-    await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
-      .catch((error: unknown) => console.warn('Failed to clear a settled Bitcoin pending send', error));
     invalidateBitcoinQuoteCache(source.accountAddress, network);
 
+    // The record is forgotten only after the caller has the result. If reporting it throws, the caller may
+    // retry: the kept record then holds that retry until this transaction resolves, so it cannot pay twice.
     callback?.({ status: true });
+
+    await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
+      .catch((error: unknown) => console.warn('Failed to clear a settled Bitcoin pending send', error));
 
     setTimeout(() => {
       state.balanceService

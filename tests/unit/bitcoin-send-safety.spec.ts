@@ -426,6 +426,28 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records).toEqual([]);
   }, 15_000);
 
+  it('keeps the record of a relayed send when reporting its success throws, so a retry cannot pay twice', async () => {
+    const store = memoryPendingStore();
+    const relayed: string[] = [];
+    const client = transferClient({
+      broadcast: async (txHex) => {
+        relayed.push(txHex);
+        return bitcoin.Transaction.fromHex(txHex).getId();
+      },
+    });
+    const callback = vi.fn(() => { throw new Error('reply port closed'); });
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store)).rejects.toThrow('reply port closed');
+    const first = bitcoin.Transaction.fromHex(relayed[0]);
+    expect(store.records).toEqual([expect.objectContaining({ txid: first.getId() })]);
+
+    // The first transaction waits in the mempool. A retry for another amount signs nothing.
+    client.getTransactionStatus.mockImplementation(async (txid: string) => (txid === first.getId() ? { confirmed: false } : null));
+    await expect(makeBitcoinTransfer(params(createState(), { amount: '0.0001' }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_unconfirmed');
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+  }, 15_000);
+
   it('sends nothing new while the earlier transaction waits in the mempool', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     // Esplora no longer lists a coin spent by a mempool transaction, so a new

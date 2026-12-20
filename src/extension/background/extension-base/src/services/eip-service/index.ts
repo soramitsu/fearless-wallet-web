@@ -175,6 +175,9 @@ export class EipService {
     let currentChainId = (await this.getEvmState(url)).chainId;
     let chainLookup: symbol | undefined;
     let chainSettled: Promise<unknown> = Promise.resolve();
+    // Whether the latest chain lookup failed, and whether a new account waits for one that succeeds.
+    let chainUnknown = false;
+    let accountsWaiting = false;
 
     /**
      * Reads the site's chain and announces a change. Only the latest lookup announces. A failed lookup is tried again
@@ -184,12 +187,25 @@ export class EipService {
       const ticket = Symbol();
       chainLookup = ticket;
       const lookup = this.getEvmState(url).then((evmState) => {
-        if (ticket === chainLookup && evmState.chainId !== currentChainId) {
-          emitEvent('chainChanged', evmState.chainId);
-          currentChainId = evmState.chainId;
+        if (ticket === chainLookup) {
+          chainUnknown = false;
+
+          if (evmState.chainId !== currentChainId) {
+            emitEvent('chainChanged', evmState.chainId);
+            currentChainId = evmState.chainId;
+          }
+
+          if (accountsWaiting) {
+            accountsWaiting = false;
+            refreshAccounts();
+          }
         }
 
         return evmState;
+      }, (error: unknown) => {
+        if (ticket === chainLookup) chainUnknown = true;
+
+        throw error;
       });
 
       chainSettled = lookup.catch(() => undefined);
@@ -220,6 +236,14 @@ export class EipService {
           await settled;
         } while (settled !== chainSettled);
         if (ticket !== latest || !publishable()) return;
+
+        // The latest lookup failed, so the site may be on a chain it has not heard of yet. The new account goes out
+        // after the next lookup that succeeds, which announces that chain first.
+        if (chainUnknown) {
+          accountsWaiting = true;
+
+          return;
+        }
       }
 
       emitEvent('accountsChanged', newAccountList);

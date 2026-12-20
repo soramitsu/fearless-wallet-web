@@ -118,6 +118,39 @@ describe("a site's EVM event subscription checking its network", () => {
     error.mockRestore();
   });
 
+  it('holds a new account behind a failed chain lookup until the retry has told the site the chain', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await subscribe('events');
+    await vi.advanceTimersByTimeAsync(0);
+    grant.evmAuthorizedAccount = '0x5678';
+    state.requestService.getEvmNetworkInfo.mockReturnValue({ name: 'Ethereum', chainId: 56 });
+    state.requestService.getEvmNetworkInfo.mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([]);
+
+    await vi.advanceTimersByTimeAsync(CRON_GET_API_MAP_STATUS);
+    expect(sent.filter(({ type }) => type !== 'connect')).toEqual([
+      { type: 'chainChanged', payload: '0x38' },
+      { type: 'accountsChanged', payload: ['0x5678'] },
+    ]);
+    error.mockRestore();
+  });
+
+  it('still revokes at once while a failed chain lookup holds back new accounts', async () => {
+    const { subscribe, sent, grant, state } = fixture();
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    await subscribe('events');
+    await vi.advanceTimersByTimeAsync(0);
+    state.requestService.getEvmNetworkInfo.mockImplementationOnce(() => { throw new Error('storage unavailable'); });
+    grant.isAllowed = false;
+    state.requestService.subscribeAuthorizeUrlSubject.next(null);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(sent).toEqual([{ type: 'accountsChanged', payload: [] }]);
+    error.mockRestore();
+  });
+
   it('checks every few seconds while the wallet is connected', async () => {
     const { subscribe, getBlock, sent } = fixture();
     await subscribe('events');

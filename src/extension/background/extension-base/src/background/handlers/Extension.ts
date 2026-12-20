@@ -774,7 +774,8 @@ export default class Extension extends FWExtensionBase {
 
     const { request, resolve } = queued;
 
-    this.state.saveMetadata(request);
+    // Answered only once stored; a failed save leaves the request open for the person to try again or reject.
+    await this.state.saveMetadata(request);
 
     resolve(true);
 

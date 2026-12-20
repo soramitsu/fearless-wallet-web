@@ -156,8 +156,8 @@ export class RequestService {
     return this.metadataRequestHandler.getMetaRequest(id);
   }
 
-  public saveMetadata(meta: MetadataDef): void {
-    this.metadataRequestHandler.saveMetadata(meta);
+  public saveMetadata(meta: MetadataDef): Promise<void> {
+    return this.metadataRequestHandler.saveMetadata(meta);
   }
 
   // Auth

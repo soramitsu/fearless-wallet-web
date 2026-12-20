@@ -36,20 +36,21 @@ export class MetadataRequestHandler {
     return this.metaRequests[id];
   }
 
-  public saveMetadata(meta: MetadataDef): void {
+  public async saveMetadata(meta: MetadataDef): Promise<void> {
     const genesisHash = meta.genesisHash.toLowerCase() as HexString;
     const definition = { ...meta, genesisHash };
-
     // One entry per chain. One kept under another letter case is removed from storage; the chains registry cannot
     // drop it, so until the next start it holds the approved definition too.
-    for (const { genesisHash: key } of knownMetadata()) {
-      if (key === genesisHash || key.toLowerCase() !== genesisHash) continue;
-      this.metaStore.remove(key);
-      addMetadata({ ...definition, genesisHash: key });
-    }
+    const aliases = knownMetadata()
+      .map(({ genesisHash: key }) => key)
+      .filter((key) => key !== genesisHash && key.toLowerCase() === genesisHash);
 
-    this.metaStore.set(genesisHash, definition);
+    // One queued store operation that writes the definition first and removes the other spellings only after it
+    // landed. Removing them first lost the chain's metadata whenever the write then failed, with the request still
+    // pending. A failure here reaches the popup and changes nothing.
+    await this.metaStore.replaceAndWait({ [genesisHash]: definition }, aliases);
 
+    aliases.forEach((key) => addMetadata({ ...definition, genesisHash: key }));
     addMetadata(definition);
   }
 

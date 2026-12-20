@@ -523,8 +523,8 @@ export default class State {
     return provider.unsubscribe(request.type, request.method, request.subscriptionId);
   }
 
-  saveMetadata(meta: MetadataDef): void {
-    this.requestService.saveMetadata(meta);
+  async saveMetadata(meta: MetadataDef): Promise<void> {
+    await this.requestService.saveMetadata(meta);
 
     addMetadata(meta);
   }

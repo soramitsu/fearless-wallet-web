@@ -8,7 +8,13 @@ import type { NftTx } from '@extension-base/services/nft-service/types';
 
 vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
 vi.mock('@extension-base/api/evm/transfer', () => ({ calcEvmFees: (price: bigint, base: bigint, gas: bigint) => (price + base) * gas }));
-vi.mock('@/extension/background/extension-base/src/background/handlers/utils', () => ({ getBalanceItem: (items: Record<string, unknown>, network: string) => items[network] }));
+vi.mock('@/extension/background/extension-base/src/background/handlers/utils', () => ({
+  // One row per network here; like the real lookup, an asset id must match when one is given.
+  getBalanceItem: (items: Record<string, { id: string } | undefined>, network: string, assetId?: string) => {
+    const item = items[network];
+    return assetId === undefined || item?.id === assetId ? item : undefined;
+  },
+}));
 const transfer721 = 'safeTransferFrom(address,address,uint256)';
 const transfer1155 = 'safeTransferFrom(address,address,uint256,uint256,bytes)';
 function fixture(type = 'ERC721') {

@@ -330,10 +330,11 @@ export class NftService {
       const account = selected?.ethereumAddress?.toLowerCase() === from.toLowerCase()
         ? selected.address
         : this.state.keyringService.getSubstrateAddress(from);
+      // Look the utility asset's own row up by its id: another asset's row on the network may come first.
       const tokenBalance = this.state.balanceService.getAccountBalance(account).find((item) =>
-        item.symbol === utilityAsset.symbol && getBalanceItem(item.balances, network)?.id === utilityAsset.id
+        item.symbol === utilityAsset.symbol && getBalanceItem(item.balances, network, utilityAsset.id) !== undefined
       );
-      const balance = tokenBalance && getBalanceItem(tokenBalance.balances, network);
+      const balance = tokenBalance && getBalanceItem(tokenBalance.balances, network, utilityAsset.id);
       if (!balance) return { error: 'insufficientFunds', fee: '', data: '0x' };
 
       const contract = await this.state.evmContractService.getContract(contractAddress, api, type as 'ERC721' | 'ERC1155');

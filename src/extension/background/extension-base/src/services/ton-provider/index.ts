@@ -36,6 +36,31 @@ const FAILED_SELECTION_TTL_MS = 30_000;
 // A verified TI that then fails a request is passed over for this long.
 const TI_COOLDOWN_MS = 2 * 60_000;
 
+// Configured URLs can contain credentials and paths. Only report the public defaults.
+function endpointLabel(url: string): string {
+  switch (url) {
+    case 'https://ti.soramitsu.io':
+    case 'https://tonapi.io':
+    case 'https://testnet.tonapi.io':
+      return url;
+    default:
+      return '[custom endpoint]';
+  }
+}
+
+// Preserve the reason for switching providers without forwarding request paths,
+// arbitrary response fields or exception text to the console.
+function fallbackLabel(reason: string): string {
+  const http = /^ton_provider_unverified: service-info: ton_provider_request_failed: HTTP ([45][0-9]{2})$/.exec(reason);
+  if (http) return `service-info: ton_provider_request_failed: HTTP ${http[1]}`;
+  if (reason.startsWith('TI failed a request: ton_provider_network_mismatch:')) {
+    return 'TI failed a request: ton_provider_network_mismatch';
+  }
+  if (reason.startsWith('TI failed a request:')) return 'TI failed a request';
+  if (reason.endsWith(' does not accept transactions')) return 'TI is read-only';
+  return 'TI verification failed';
+}
+
 /** The TON network a registry entry stands for. */
 function tonNetworkKindOf({ name, chainId, options }: Pick<TonProviderNetwork, 'name' | 'chainId' | 'options'>): TonNetworkKind {
   const id = String(chainId ?? '').toLowerCase();
@@ -166,7 +191,9 @@ class TonProviderRouter {
 
     if (!tiProblem.provider) return this.verifiedRegistryNode(tiProblem.reason);
 
-    this.logger.info(`[TON] ${this.networkName}: using ${tiProblem.provider.baseUrl} (verified ton:${this.network})`);
+    const network = this.network === 'mainnet' ? 'mainnet' : 'testnet';
+    const name = network === 'mainnet' ? 'TON Mainnet' : 'TON Testnet';
+    this.logger.info(`[TON] ${name}: using ${endpointLabel(tiProblem.provider.baseUrl)} (verified ton:${network})`);
 
     return tiProblem.provider;
   }
@@ -206,9 +233,9 @@ class TonProviderRouter {
 
     return this.registryNode.provider.then(
       (provider) => {
-        // Explicit and visible: the wallet is not on TI for this network, and why.
+        const name = this.network === 'mainnet' ? 'TON Mainnet' : 'TON Testnet';
         this.logger.warn(
-          `[TON] ${this.networkName}: using the registry node ${provider.baseUrl} instead of TI (${reason}). ` +
+          `[TON] ${name}: using the registry node ${endpointLabel(provider.baseUrl)} instead of TI (${fallbackLabel(reason)}). ` +
             'Fallback set by UNIVERSAL_WALLET_TON_PROVIDER.registryNodeFallback.'
         );
 

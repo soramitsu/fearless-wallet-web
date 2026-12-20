@@ -40,7 +40,7 @@ class TonStore extends SubscribableStore<TonStoreAccount> {
       const record = value as TonStoreAccount;
       if (!record || key !== prefix + record.address || !/^[a-f0-9]{64}$/i.test(record.publicKeyHex)) {
         unreadable = true;
-        console.warn('Stored TON account could not be loaded; recovery data is retained.', key.slice(prefix.length));
+        console.warn('Stored TON account could not be loaded. Recovery data is retained.');
       } else {
         accounts.push(record);
       }

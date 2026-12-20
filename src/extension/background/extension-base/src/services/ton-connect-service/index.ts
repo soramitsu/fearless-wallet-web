@@ -405,8 +405,8 @@ export class TonConnectService {
     this.listeners.get(origin)?.forEach((emit) => {
       try {
         emit(event);
-      } catch (error) {
-        console.error('[TON Connect] A page listener failed', error);
+      } catch {
+        console.error('[TON Connect] A page listener failed');
       }
     });
   }

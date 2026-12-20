@@ -98,11 +98,12 @@ describe('TI adapter (TONSWAP indexer routes)', () => {
         },
       },
     });
-    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     await provider.verify();
 
     const { holdings, complete } = await provider.getJettonBalances(ADDRESS);
 
+    expect(warn.mock.calls).toEqual([['[TON][TI] Skipping a jetton without decimals']]);
     expect(complete).toBe(false);
     expect(holdings).toHaveLength(1);
     expect(holdings[0]).toMatchObject({ balance: 1_500_000n, decimals: 6, symbol: 'USDT', verified: false });

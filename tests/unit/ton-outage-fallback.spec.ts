@@ -187,6 +187,46 @@ const createHistoryState = () => {
 };
 
 describe('TON outage fallback behavior', () => {
+  it('returns confirmed balances without printing the wallet address or amount', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      const { getAccountBalance, getJettonBalances, state } = createTonState();
+      getAccountBalance.mockResolvedValue({ balance: 7_125_000_000n, hasActivity: true });
+      getJettonBalances.mockResolvedValue({ holdings: [], complete: true });
+      await expect(new TonBalance(state).fetchBalance(ADDRESS, [NETWORK_KEY])).resolves.toEqual([
+        { assetId: TON_ID, balance: '7.125', network: NETWORK_NAME },
+      ]);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('reports the failed operation without handing the console a provider error or its contents', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { getAccountBalance, getJettonBalances, state } = createTonState();
+      const failure = new Error(`Account ${ADDRESS}, previous balance 7.125`);
+      getAccountBalance.mockRejectedValue(failure);
+      getJettonBalances.mockRejectedValue(failure);
+      await expect(new TonBalance(state).fetchBalance(ADDRESS, [NETWORK_KEY])).resolves.toEqual([]);
+      expect(error.mock.calls).toHaveLength(2);
+      expect(error.mock.calls).toContainEqual(['[TON][fetchUtilityAsset] Error']);
+      expect(error.mock.calls).toContainEqual(['[TON][fetchJettonsAsset] Error']);
+
+      const history = createHistoryState();
+      history.getHistory.mockRejectedValue(failure);
+      await expect(new HistoryService(history.state).fetchTonAssetsHistory({
+        address: ADDRESS, network: NETWORK_KEY,
+      })).resolves.toEqual({});
+      expect(warn.mock.calls).toEqual([['[TON][fetchTonAssetsHistory] Falling back to cached history after fetch error']]);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('zeros a cached Jetton only after a successful complete response omits it', async () => {
     const { getAccountBalance, getJettonBalances, state, updateBalanceStore } = createTonState({
       [ADDRESS]: [nativeGroup('1'), jettonGroup('7.25')],

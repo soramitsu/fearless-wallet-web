@@ -8,7 +8,7 @@ vi.mock('@/consts/global', async original => ({ ...(await original<Record<string
 beforeEach(stubStringKeyRange);
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
 
-it('loads only TON rows, keeps historical fields, and reports malformed rows by key', async () => {
+it('loads only TON rows, keeps historical fields, and reports malformed rows without account keys', async () => {
   const account = {
     address: 'public-ton', name: 'Fixture', publicKeyHex: 'ab'.repeat(32),
     cipherSeed: 'public historical fixture', pendingCipherSeed: 'pending fixture', futureField: 9,
@@ -32,8 +32,10 @@ it('loads only TON rows, keeps historical fields, and reports malformed rows by 
   tx.oncomplete!();
   await expect(loading).resolves.toEqual([account]);
   expect(tonStore.hasUnreadableRecords).toBe(true);
-  expect(warn.mock.calls).toEqual(['__proto__', 'wrong-address'].map(key =>
-    ['Stored TON account could not be loaded; recovery data is retained.', key]));
+  expect(warn.mock.calls).toEqual([
+    ['Stored TON account could not be loaded. Recovery data is retained.'],
+    ['Stored TON account could not be loaded. Recovery data is retained.'],
+  ]);
 });
 
 it('preserves the last recovery warning on read failure and clears it after a healthy empty read', async () => {

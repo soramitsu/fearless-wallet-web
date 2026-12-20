@@ -198,16 +198,16 @@ export class TonBalance {
               balance: FPNumber.fromCodecValue(balance.toString(), precision).toString(),
             },
           ];
-        } catch (error) {
-          console.warn('[TON][fetchAddressActivity] Lookup failed', error);
+        } catch {
+          console.warn('[TON][fetchAddressActivity] Lookup failed');
 
           return [address, { activity: 'unknown' }];
         }
       });
 
       return Object.fromEntries(await Promise.all(lookups));
-    } catch (error) {
-      console.warn('[TON][fetchAddressActivity] Lookup failed', error);
+    } catch {
+      console.warn('[TON][fetchAddressActivity] Lookup failed');
 
       return unknown();
     } finally {
@@ -227,11 +227,10 @@ export class TonBalance {
 
       const balanceFP = FPNumber.fromCodecValue(balance.toString(), precision);
 
-      console.info(`[TON] TON ${address}: `, balanceFP.toString());
-
       return { balance: balanceFP.toString(), state: APIItemState.READY };
-    } catch (error) {
-      console.error('[TON][fetchUtilityAsset] Error', error);
+    } catch {
+      // Provider errors can contain account paths or response data.
+      console.error('[TON][fetchUtilityAsset] Error');
 
       // The last balance a provider confirmed, marked as failed; without one the balance is unknown, not zero.
       return {
@@ -297,8 +296,8 @@ export class TonBalance {
       this.state.pricesService.setPriceValue(prices);
 
       return { balances: prepareBalances, complete, partial: !complete };
-    } catch (error) {
-      console.error('[TON][fetchJettonsAsset] Error', error);
+    } catch {
+      console.error('[TON][fetchJettonsAsset] Error');
 
       return { balances: this.getCachedJettonBalances(address, networkName), complete: false, partial: false };
     }

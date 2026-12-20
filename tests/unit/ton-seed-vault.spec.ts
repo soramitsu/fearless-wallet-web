@@ -607,7 +607,13 @@ describe('TON phrase recovery', PBKDF2_SUITE, () => {
     expect(service.unlockKeyring({ password: P1 })).toBe(true);
     expect(await service.recoverAccountWithPassword({ ...request, address: 'UQ-missing', password: P0 })).toEqual({ ok: false, code: 'not_found' });
     mocks.failWrites = true;
-    expect(await service.recoverAccountWithPassword({ ...request, password: P0 })).toEqual({ ok: false, code: 'storage_failed' });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await service.recoverAccountWithPassword({ ...request, password: P0 })).toEqual({ ok: false, code: 'storage_failed' });
+      expect(report.mock.calls).toEqual([['Could not recover the TON account']]);
+    } finally {
+      report.mockRestore();
+    }
     expect(tonStore.updateAndWait).toHaveBeenCalledOnce();
     expect(await decryptTonSeed(stored(NATIVE.address).cipherSeed, P0, publicKey(NATIVE))).toBe(NATIVE.phrase);
   });

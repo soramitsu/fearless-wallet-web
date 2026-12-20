@@ -214,7 +214,7 @@ describe('web reset with one IndexedDB password/account commit', { timeout: 60_0
     await drain();
     expect(await loaded).toEqual({ value: undefined });
     expect(service.tonKeyring.getAccounts().map(account => account.address)).toEqual([address]);
-    expect(report).toHaveBeenCalledExactlyOnceWith('Stored TON account could not be loaded; recovery data is retained.', 'public-malformed');
+    expect(report).toHaveBeenCalledExactlyOnceWith('Stored TON account could not be loaded. Recovery data is retained.');
     expect(fixture.data).toEqual(before);
   });
 

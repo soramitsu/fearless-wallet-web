@@ -130,7 +130,7 @@ class TiTonProvider implements TonDataProvider {
     const holdings = jettons.flatMap<TonJettonHolding>(({ master, wallet, balance, decimals, symbol }) => {
       // An amount without its decimals cannot be shown truthfully.
       if (!Number.isInteger(decimals) || decimals! < 0 || decimals! > 255) {
-        console.warn('[TON][TI] Skipping a jetton without decimals', master);
+        console.warn('[TON][TI] Skipping a jetton without decimals');
 
         return [];
       }

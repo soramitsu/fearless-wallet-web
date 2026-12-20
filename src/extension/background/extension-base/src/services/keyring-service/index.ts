@@ -1386,9 +1386,9 @@ export class KeyringService {
         this.scheduleLegacyNetworkEnrollment();
         this.access.scheduleScan(newPassword);
         return true;
-      } catch (error) {
-        await clearing?.catch(console.error);
-        console.error(error);
+      } catch {
+        await clearing?.catch(() => console.error('Could not clear the protocol session'));
+        console.error('Could not change the wallet password');
         return false;
       }
     });
@@ -1857,8 +1857,8 @@ export class KeyringService {
         const result = await this.tonKeyring.vault.recoverWithPassword(address, password, () => this.password);
 
         return result === 'recovered' ? { ok: true } : { ok: false, code: result };
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };
       }
@@ -1918,8 +1918,8 @@ export class KeyringService {
         const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, () => this.password);
 
         return recovered ? { ok: true } : { ok: false, code: 'phrase_mismatch' };
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };
       }

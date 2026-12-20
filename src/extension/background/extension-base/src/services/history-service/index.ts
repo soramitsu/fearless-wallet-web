@@ -159,8 +159,8 @@ export class HistoryService {
       const snapshot = { events, fetchedAt: Date.now(), stale: false };
       this.tonHistoryCache.set(cacheKey, { ...snapshot, events: this.cloneTonHistory(events) });
       return snapshot;
-    } catch (error) {
-      console.warn('[TON][fetchTonAssetsHistory] Falling back to cached history after fetch error', error);
+    } catch {
+      console.warn('[TON][fetchTonAssetsHistory] Falling back to cached history after fetch error');
       return stillCurrent() ? this.getCachedTonHistory(cacheKey) : unavailable;
     }
   }

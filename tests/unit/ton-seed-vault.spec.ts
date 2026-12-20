@@ -442,6 +442,34 @@ describe('TON seed vault', PBKDF2_SUITE, () => {
     expect(() => service.exportMnemonic({ address: NATIVE.address, walletEcosystem: WalletEcosystem.Ton })).toThrow();
   });
 
+  it('does not release a phrase when the wallet locks while the phrase is being verified', async () => {
+    const service = await wallet(P1, [record(NATIVE, P1)]);
+    expect(service.unlockKeyring({ password: P1 })).toBe(true);
+    const verify = service.tonKeyring.decodeMnemonicVerified.bind(service.tonKeyring);
+    const spy = vi.spyOn(service.tonKeyring, 'decodeMnemonicVerified');
+
+    // A lock that lands after the phrase opened.
+    spy.mockImplementationOnce(async (address) => {
+      const seed = await verify(address);
+      service.lockKeyring();
+      return seed;
+    });
+    await expect(exportTon(service, NATIVE.address, P1)).rejects.toMatchObject({ code: 'keyring_locked' });
+
+    // A lock and a fresh unlock while it opened: the request belonged to the earlier session.
+    expect(service.unlockKeyring({ password: P1 })).toBe(true);
+    spy.mockImplementationOnce(async (address) => {
+      const seed = await verify(address);
+      service.lockKeyring();
+      service.unlockKeyring({ password: P1 });
+      return seed;
+    });
+    await expect(exportTon(service, NATIVE.address, P1)).rejects.toMatchObject({ code: 'keyring_locked' });
+
+    // An unchanged session still exports.
+    await expect(exportTon(service, NATIVE.address, P1)).resolves.toEqual({ seed: NATIVE.phrase });
+  });
+
   it('renames an account without dropping its pending copy, metadata or unknown fields', async () => {
     const pendingCipherSeed = CryptoJS.AES.encrypt(NATIVE.phrase, P2).toString();
     const meta = { name: 'Native TON', walletEcosystem: WalletEcosystem.Ton, tonAddress: NATIVE.address, walletSecurityGeneration: 1 };

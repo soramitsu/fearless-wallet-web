@@ -1449,8 +1449,18 @@ export class KeyringService {
       return { seed: await this.tonKeyring.vault.decryptVerified(request.address, () => typed) };
     }
 
-    // assertExportPassword checked the typed password is the session's, which opens the phrase.
-    return { seed: await this.tonKeyring.decodeMnemonicVerified(request.address) };
+    // assertExportPassword checked the typed password is the session's, which opens the phrase. Opening and
+    // verifying take a while: a lock, reset or password change meanwhile means the phrase is not released.
+    const revision = this.authenticationRevision ?? 0;
+    const resetRevision = this.resetRevision ?? 0;
+    const seed = await this.tonKeyring.decodeMnemonicVerified(request.address);
+
+    if (!sameSessionPassword(request.password, this.getPassword()) || keyring.keyring.isLocked || this.resetting ||
+      (this.authenticationRevision ?? 0) !== revision || (this.resetRevision ?? 0) !== resetRevision) {
+      throw new TonKeyringError('keyring_locked');
+    }
+
+    return { seed };
   }
 
   // Keyring accounts only; TON phrases are verified asynchronously by exportAccountMnemonic.

@@ -13,6 +13,25 @@ const fixture = vi.hoisted(() => ({
   runtime: { lastError: undefined as { message: string } | undefined, getURL: (path: string) => path },
 }));
 vi.mock('@subwallet/keyring/pair/nobody', () => ({ nobody: () => { throw new Error('Unused development pair'); } }));
+// Every secret key and entropy array a keyring pair is given or decrypts, to check what a lock leaves in memory.
+const keyBytes = vi.hoisted(() => ({ arrays: [] as Uint8Array[] }));
+const recordKeyBytes = (...arrays: Array<Uint8Array | null | undefined>) =>
+  arrays.forEach((bytes) => { if (bytes?.length) keyBytes.arrays.push(bytes); });
+vi.mock('@subwallet/keyring/pair/decode', async (original) => {
+  const actual = await original<typeof import('@subwallet/keyring/pair/decode')>();
+  return { ...actual, decodePair: (...args: Parameters<typeof actual.decodePair>) => {
+    const decoded = actual.decodePair(...args);
+    recordKeyBytes(decoded.secretKey, decoded.entropy);
+    return decoded;
+  } };
+});
+vi.mock('@subwallet/keyring/pair', async (original) => {
+  const actual = await original<typeof import('@subwallet/keyring/pair')>();
+  return { ...actual, createPair: (...args: Parameters<typeof actual.createPair>) => {
+    recordKeyBytes(args[1].secretKey, (args[1] as { entropy?: Uint8Array | null }).entropy);
+    return actual.createPair(...args);
+  } };
+});
 vi.mock('@/consts/global', async (original) => ({ ...(await original<Record<string, unknown>>()), IS_EXTENSION: true }));
 vi.mock('@extension-base/utils/crossenv', () => ({ chrome: {
   runtime: fixture.runtime,
@@ -157,6 +176,61 @@ describe('session revocation on lock errors', () => {
     expect(service.keyringIsLocked).toBe(false);
     expect(service.lockKeyring()).toBe(true);
     expect(service.keyringIsLocked).toBe(true);
+  });
+});
+
+describe('key material after a lock', { timeout: 60_000 }, () => {
+  const zeroed = () => keyBytes.arrays.every((bytes) => bytes.every((byte) => byte === 0));
+
+  it('zeroes and drops a phrase wallet\'s secret key and entropy when the wallet locks', async () => {
+    keyBytes.arrays = [];
+    const address = await native();
+    const pair = keyring.getPair(address);
+    expect(service.unlockPair(address)).toBe(true);
+    expect(pair.isLocked).toBe(false);
+    expect(pair.haveEntropy).toBe(true);
+    expect(keyBytes.arrays.length).toBeGreaterThan(0);
+    expect(zeroed()).toBe(false);
+    const publicKey = pair.publicKey.slice();
+
+    expect(service.lockKeyring()).toBe(true);
+    expect(pair.isLocked).toBe(true);
+    // Each array the pair was created with or decrypted, the recovery-phrase entropy included, is now zero.
+    expect(zeroed()).toBe(true);
+    // What account lists and imports read on a locked pair to tell a phrase wallet from a key wallet stays the same.
+    expect(pair.haveEntropy).toBe(true);
+    expect(pair.publicKey).toEqual(publicKey);
+    expect(pair.address).toBe(address);
+
+    // The key opens, signs and exports as before, and is cleared again by the next lock.
+    expect(service.unlockKeyring({ password: PASSWORD })).toBe(true);
+    expect(service.unlockPair(address)).toBe(true);
+    const message = new TextEncoder().encode('Public lock fixture message');
+    expect(pair.verify(message, pair.sign(message), pair.publicKey)).toBe(true);
+    expect(service.exportMnemonic({ address, password: PASSWORD, walletEcosystem: WalletEcosystem.Substrate }).seed).toBe(PHRASE);
+    expect(zeroed()).toBe(false);
+    expect(service.lockKeyring()).toBe(true);
+    expect(pair.isLocked).toBe(true);
+    expect(zeroed()).toBe(true);
+  });
+
+  it('zeroes the key material a decode replaces, and keeps it when the password is wrong', async () => {
+    const address = await native();
+    const pair = keyring.getPair(address);
+    expect(service.unlockPair(address)).toBe(true);
+    keyBytes.arrays = [];
+    pair.decodePkcs8(PASSWORD);
+    const current = [...keyBytes.arrays];
+    expect(current.length).toBeGreaterThan(0);
+    expect(() => pair.decodePkcs8('Public incorrect password')).toThrow();
+    expect(pair.isLocked).toBe(false);
+    expect(current.every((bytes) => bytes.some((byte) => byte !== 0))).toBe(true);
+    keyBytes.arrays = [];
+    pair.decodePkcs8(PASSWORD);
+    expect(current.every((bytes) => bytes.every((byte) => byte === 0))).toBe(true);
+    pair.lock();
+    expect(zeroed()).toBe(true);
+    expect(pair.haveEntropy).toBe(true);
   });
 });
 

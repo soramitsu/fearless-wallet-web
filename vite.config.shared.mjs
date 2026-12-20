@@ -11,6 +11,7 @@ import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
 import { soraDependencyGuard } from './scripts/audit-sora-dependency-removal.mjs';
 import { keystoreScryptParamsPlugin } from './scripts/keystore-scrypt-params.mjs';
+import { keyringLockWipePlugin } from './scripts/keyring-lock-wipe.mjs';
 import { subwalletPackageCompatPlugin } from './scripts/subwallet-package-compat.mjs';
 import { svgToSymbol, wrapSvgSymbols } from './scripts/svg-symbol.mjs';
 import { resolveBuildNodeEnv } from './scripts/build-node-env.mjs';
@@ -268,6 +269,7 @@ export function commonViteConfig({ mode, outDir, emptyOutDir = true, publicDir =
       vue(),
       subwalletPackageCompatPlugin(),
       keystoreScryptParamsPlugin(),
+      keyringLockWipePlugin(),
       ...(asyncWasm ? [wasm(), ...(nativeAsyncModules ? [] : [topLevelAwait()])] : []),
       nodePolyfills({
         include: ['buffer', 'crypto', 'events', 'http', 'https', 'os', 'stream', 'url', 'util', 'zlib'],

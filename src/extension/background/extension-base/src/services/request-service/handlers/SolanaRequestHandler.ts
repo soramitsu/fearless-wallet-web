@@ -1,6 +1,7 @@
 import { BehaviorSubject } from 'rxjs';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { assertSolanaMessageIsNotTransaction } from '@extension-base/services/request-service/handlers/solanaSigning';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
@@ -213,7 +214,7 @@ export default class SolanaRequestHandler {
         settled = true;
         signal?.removeEventListener('abort', cancel);
         delete this.solanaRequests[id];
-        this.publish(true);
+        publishRemoval(() => this.publish(true));
         return true;
       };
       const queued: SolanaRequestsSubjectPayload = {
@@ -233,8 +234,15 @@ export default class SolanaRequestHandler {
       this.solanaRequests[id] = queued;
       signal?.addEventListener('abort', cancel, { once: true });
 
-      this.publish();
-      this.requestService.popupOpen();
+      try {
+        this.publish();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        queued.reject(error as Error);
+        return;
+      }
+
       onQueued?.(queued);
     });
   }

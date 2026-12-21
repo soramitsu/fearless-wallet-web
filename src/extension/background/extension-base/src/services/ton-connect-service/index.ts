@@ -3,6 +3,7 @@ import { Address } from '@ton/core';
 import { checkIfDenied } from '@polkadot/phishing';
 import { tonStore } from '@extension-base/stores/TonStore';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import TonConnectStore, { type TonConnectSession } from './store';
 import { fetchTonConnectManifest, type TonConnectManifest } from './manifest';
@@ -220,7 +221,7 @@ export class TonConnectService {
       const finish = (event: TonConnectEvent) => {
         if (!this.pending.delete(id)) return;
         signal?.removeEventListener('abort', onAbort);
-        this.publishRequests(true);
+        publishRemoval(() => this.publishRequests(true));
         resolve(event);
       };
       const onAbort = () => {
@@ -243,8 +244,14 @@ export class TonConnectService {
 
       this.pending.set(id, pending);
       signal?.addEventListener('abort', onAbort, { once: true });
-      this.publishRequests();
-      this.state.requestService.popupOpen();
+
+      try {
+        this.publishRequests();
+        this.state.requestService.popupOpen();
+      } catch {
+        // The page is answered, so no prompt it could still approve may stay queued.
+        finish(this.connectError(CONNECT_ERROR.UNKNOWN, 'The connect request could not be shown'));
+      }
     });
   }
 

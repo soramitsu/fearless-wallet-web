@@ -1,5 +1,6 @@
 import { BehaviorSubject } from 'rxjs';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
@@ -61,7 +62,7 @@ export default class TonRequestHandler {
         settled = true;
         signal?.removeEventListener('abort', cancel);
         delete this.tonRequests[id];
-        this.publish(true);
+        publishRemoval(() => this.publish(true));
 
         return true;
       };
@@ -80,8 +81,14 @@ export default class TonRequestHandler {
 
       this.tonRequests[id] = queued;
       signal?.addEventListener('abort', cancel, { once: true });
-      this.publish();
-      this.requestService.popupOpen();
+
+      try {
+        this.publish();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        queued.reject(error as Error);
+      }
     });
   }
 

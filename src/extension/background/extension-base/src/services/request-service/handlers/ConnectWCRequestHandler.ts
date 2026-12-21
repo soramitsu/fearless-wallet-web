@@ -1,4 +1,5 @@
 import { BehaviorSubject } from 'rxjs';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import type { RequestService } from '@extension-base/services';
 import type {
   RequestWalletConnectSession,
@@ -40,7 +41,7 @@ export class ConnectWCRequestHandler {
   private connectWCComplete = (id: string): Resolver<void> => {
     const complete = (shouldClose: boolean): void => {
       delete this.connectWCRequests[id];
-      this.updateIconConnectWC(shouldClose);
+      publishRemoval(() => this.updateIconConnectWC(shouldClose));
     };
 
     return {
@@ -67,6 +68,6 @@ export class ConnectWCRequestHandler {
   public resetWallet() {
     for (const request of Object.values(this.connectWCRequests)) request.reject(new Error('Reset wallet'));
 
-    this.connectWCSubject.next([]);
+    publishRemoval(() => this.connectWCSubject.next([]));
   }
 }

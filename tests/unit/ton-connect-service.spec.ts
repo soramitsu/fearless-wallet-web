@@ -246,6 +246,35 @@ describe('TON Connect service: connect', () => {
     expect((await event).event).toBe('connect');
   });
 
+  it('declines all prompts on lock even if the updated queue cannot be published', async () => {
+    const { service } = setup();
+    const pending = [ORIGIN, 'https://other.example'].map((origin) =>
+      service.connect(origin, 2, { manifestUrl: manifest.url, items: [{ name: 'ton_addr' }] })
+    );
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(2));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service.connectRequestsSubject, 'next').mockImplementationOnce(() => {
+      throw new Error('private queue details');
+    });
+    service.cancelPending(new Error('Wallet locked'));
+    expect(service.numConnectRequests).toBe(0);
+    for (const event of await Promise.all(pending))
+      expect(event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Wallet locked' } });
+    errors.mockRestore();
+  });
+
+  it('answers the page and keeps no prompt when the prompt cannot be shown', async () => {
+    const { service, state } = setup();
+    vi.spyOn(state.requestService as { popupOpen: () => void }, 'popupOpen').mockImplementationOnce(() => {
+      throw new Error('popup failed');
+    });
+    expect(await service.connect(ORIGIN, 2, { manifestUrl: manifest.url, items: [{ name: 'ton_addr' }] })).toMatchObject({
+      event: 'connect_error', payload: { code: 0 },
+    });
+    expect(service.numConnectRequests).toBe(0);
+    expect(service.connectRequestsSubject.value).toHaveLength(0);
+  });
+
   it('signs nothing and connects nothing when the prompt is cancelled while its approval checks the site', async () => {
     const { service, state } = setup();
     const { event, request } = await connectWithProof(service);

@@ -555,6 +555,88 @@ describe('TON storage encryption and the move from the 3.0.5 format', PBKDF2_SUI
     expect((await exportTon(service, unknown.address, P305)) === NATIVE.phrase).toBe(true);
   });
 
+  it('does not carry a phrase recovery into a fresh session with the same password', async () => {
+    const { address } = NATIVE.stored;
+    const service = await unlocked(LATER, [records305()[0]]);
+    const kept = snapshot();
+    const byPhrase = () =>
+      service.recoverAccountWithPhrase({ address, walletEcosystem: WalletEcosystem.Ton, phrase: NATIVE.phrase });
+
+    mocks.beforeTransform = async () => {
+      mocks.beforeTransform = undefined;
+      service.lockKeyring();
+      expect(service.unlockKeyring({ password: LATER })).toBe(true);
+    };
+    expect(await byPhrase()).toEqual({ ok: false, code: 'locked' });
+    await service.waitForAccessScan();
+    expect(snapshot() === kept).toBe(true);
+    expect(await issues(service)).toEqual([address]);
+    expect(await byPhrase()).toEqual({ ok: true });
+  });
+
+  it('checks for expiry before writing a password recovery even if the lock timer is delayed', async () => {
+    const { address } = NATIVE.stored;
+    const service = await unlocked(LATER, [records305()[0]]);
+    const kept = snapshot();
+    let expired = false;
+    service.setSessionExpiryCheck(() => {
+      if (expired) service.lockKeyring();
+    });
+    mocks.beforeTransform = async () => {
+      expired = true;
+    };
+
+    expect(await recover(service, address, P305)).toEqual({ ok: false, code: 'locked' });
+    expect(snapshot() === kept).toBe(true);
+  });
+
+  it.each(['phrase', 'password'])('does not report %s recovery if the wallet locks just after the vault finishes', async (kind) => {
+    const { address } = NATIVE.stored;
+    const service = await unlocked(LATER, [records305()[0]]);
+    const vault = service.tonKeyring.vault;
+    const byPhrase = vault.recoverWithPhrase.bind(vault);
+    const byPassword = vault.recoverWithPassword.bind(vault);
+    vi.spyOn(vault, 'recoverWithPhrase').mockImplementationOnce(async (...args) => {
+      const result = await byPhrase(...args);
+      service.lockKeyring();
+      return result;
+    });
+    vi.spyOn(vault, 'recoverWithPassword').mockImplementationOnce(async (...args) => {
+      const result = await byPassword(...args);
+      service.lockKeyring();
+      return result;
+    });
+
+    const result = kind === 'phrase'
+      ? await service.recoverAccountWithPhrase({ address, walletEcosystem: WalletEcosystem.Ton, phrase: NATIVE.phrase })
+      : await recover(service, address, P305);
+    expect(result).toEqual({ ok: false, code: 'locked' });
+    expect(version(stored(address).cipherSeed)).toBe(2);
+    expect(service.unlockKeyring({ password: LATER })).toBe(true);
+    await service.waitForAccessScan();
+    expect((await exportTon(service, address, LATER)) === NATIVE.phrase).toBe(true);
+  });
+
+  it('finishes a recovery waiting behind a password change, but not one the wallet locked on', async () => {
+    const { address } = NATIVE.stored;
+    const service = await unlocked(LATER, [records305()[0]]);
+    const kept = snapshot();
+
+    // Still waiting its turn when the wallet locks and is unlocked again with the same password.
+    const waiting = recover(service, address, P305);
+    service.lockKeyring();
+    expect(service.unlockKeyring({ password: LATER })).toBe(true);
+    expect(await waiting).toEqual({ ok: false, code: 'locked' });
+    await service.waitForAccessScan();
+    expect(snapshot() === kept).toBe(true);
+
+    const changing = service.changeMasterPassword({ oldPassword: LATER, newPassword: NEXT });
+    const recovering = recover(service, address, P305);
+    expect(await changing).toBe(true);
+    expect(await recovering).toEqual({ ok: true });
+    expect((await exportTon(service, address, NEXT)) === NATIVE.phrase).toBe(true);
+  });
+
   it('refuses the earlier-password recovery write after a lock', async () => {
     const service = await unlocked(LATER, records305());
 

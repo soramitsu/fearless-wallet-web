@@ -5,6 +5,7 @@ import MetadataStore from '@extension-base/stores/Metadata';
 import { getId } from '@extension-base/utils';
 import { type RequestService } from '@extension-base/services';
 import { extractMetadata } from '@extension-base/services/request-service/helper';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import type { MetaRequest, Resolver, MetadataRequest } from '@extension-base/background/types/types';
 import type { HexString } from '@polkadot/util/types';
 
@@ -66,7 +67,7 @@ export class MetadataRequestHandler {
   ): Resolver<boolean> => {
     const complete = (): void => {
       delete this.metaRequests[id];
-      this.updateIconMeta(true);
+      publishRemoval(() => this.updateIconMeta(true));
     };
 
     return {
@@ -104,6 +105,6 @@ export class MetadataRequestHandler {
   public resetWallet() {
     for (const request of Object.values(this.metaRequests)) request.reject(new Error('Reset wallet'));
 
-    this.metaSubject.next([]);
+    publishRemoval(() => this.metaSubject.next([]));
   }
 }

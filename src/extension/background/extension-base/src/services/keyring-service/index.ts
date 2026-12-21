@@ -209,6 +209,8 @@ export class KeyringService {
     return this.securityProvenance.accountMetadata(suri, meta, requireFreshGeneration);
   }
   private authenticationRevision = 0;
+  // Counts locks only. An unlock or a password change keeps it.
+  private lockRevision = 0;
   private selectionRevision = 0;
   private selectionRequestRevision = 0;
   private enrollmentEpoch = 0;
@@ -369,6 +371,19 @@ export class KeyringService {
   getPassword(): string {
     this.sessionExpiryCheck?.();
     return this.password;
+  }
+
+  // The master password for a recovery that starts now. It reads empty once the wallet has locked since, also after an
+  // unlock with the same password, and it enforces an overdue auto-lock. A password change keeps the session open, so a
+  // recovery waiting behind one reads the new password.
+  private sessionPasswordReader(): () => string {
+    const revision = this.lockRevision ?? 0;
+
+    return () => {
+      const password = this.getPassword();
+
+      return (this.lockRevision ?? 0) === revision ? password : '';
+    };
   }
 
   /**
@@ -1737,6 +1752,7 @@ export class KeyringService {
     // Revoke local authority before calling anything that could fail or notify a subscriber.
     const wasUnlocked = !!this.password;
     this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
+    this.lockRevision = (this.lockRevision ?? 0) + 1;
     this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
     this.password = '';
     this.universalPassphraseCache?.clear();
@@ -1917,7 +1933,9 @@ export class KeyringService {
     walletEcosystem,
     password,
   }: RequestRecoverAccountWithPassword): Promise<ResponseRecoverAccountWithPassword> {
-    if (!this.password) return { ok: false, code: 'locked' };
+    const sessionPassword = this.sessionPasswordReader();
+
+    if (!sessionPassword()) return { ok: false, code: 'locked' };
     if (this.resetWork || this.resetting) return { ok: false, code: 'storage_failed' };
     const resetRevision = this.resetRevision ?? 0;
 
@@ -1925,7 +1943,10 @@ export class KeyringService {
       if (!this.tonKeyring.accountSubject.value[address]) return { ok: false, code: 'not_found' };
 
       try {
-        const result = await this.tonKeyring.vault.recoverWithPassword(address, password, () => this.password);
+        const result = await this.tonKeyring.vault.recoverWithPassword(address, password, sessionPassword);
+
+        // The wallet may lock after the vault's last check. What it stored stays, but is not reported as recovered.
+        if (!sessionPassword()) return { ok: false, code: 'locked' };
 
         return result === 'recovered' ? { ok: true } : { ok: false, code: result };
       } catch (error) {
@@ -1940,7 +1961,7 @@ export class KeyringService {
     // Native recovery shares password/reset ordering with TON and imports. The
     // current master password is read only after earlier changes have committed.
     return this.tonKeyring.vault.exclusive(async () => {
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       if (this.resetting || (this.resetRevision ?? 0) !== resetRevision) return { ok: false, code: 'storage_failed' };
       const pair = this.getPair(address);
 
@@ -1948,6 +1969,8 @@ export class KeyringService {
 
       if (needsLegacyPasswordMigration(pair)) {
         const result = await this.migrateLegacyAccount(address, password);
+
+        if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
 
         return result === 'migrated' ? { ok: true } : { ok: false, code: result };
       }
@@ -1964,7 +1987,7 @@ export class KeyringService {
         return { ok: false, code: 'storage_failed' };
       }
 
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       this.access.clearPreviousMasterPair(address);
       this.scheduleLegacyNetworkEnrollment();
 
@@ -1980,7 +2003,9 @@ export class KeyringService {
     phrase,
     derivationPath,
   }: RequestRecoverAccountWithPhrase): Promise<ResponseRecoverAccountWithPhrase> {
-    if (!this.password) return { ok: false, code: 'locked' };
+    const sessionPassword = this.sessionPasswordReader();
+
+    if (!sessionPassword()) return { ok: false, code: 'locked' };
     if (this.resetWork || this.resetting) return { ok: false, code: 'storage_failed' };
     const resetRevision = this.resetRevision ?? 0;
 
@@ -1988,7 +2013,9 @@ export class KeyringService {
       if (!this.tonKeyring.accountSubject.value[address]) return { ok: false, code: 'not_found' };
 
       try {
-        const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, () => this.password);
+        const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, sessionPassword);
+
+        if (!sessionPassword()) return { ok: false, code: 'locked' };
 
         return recovered ? { ok: true } : { ok: false, code: 'phrase_mismatch' };
       } catch (error) {
@@ -2002,7 +2029,7 @@ export class KeyringService {
     // Native recovery shares password/reset ordering with TON and imports. The
     // current master password is read only after earlier changes have committed.
     return this.tonKeyring.vault.exclusive(async () => {
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       if (this.resetting || (this.resetRevision ?? 0) !== resetRevision) return { ok: false, code: 'storage_failed' };
       const pair = this.getPair(address);
 
@@ -2020,7 +2047,7 @@ export class KeyringService {
         return { ok: false, code: 'storage_failed' };
       }
 
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       this.access.clearPreviousMasterPair(address);
       this.scheduleLegacyNetworkEnrollment();
 

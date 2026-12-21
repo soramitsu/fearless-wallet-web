@@ -6,6 +6,7 @@ import {
 import { BehaviorSubject } from 'rxjs';
 import { logger as createLogger } from '@polkadot/util/logger';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import RequestBytesSign from '@extension-base/signers/RequestBytesSign';
 import RequestExtrinsicSign from '@extension-base/signers/RequestExtrinsicSign';
 import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
@@ -171,7 +172,7 @@ export class SubstrateRequestHandler {
         settled = true;
         signal?.removeEventListener('abort', cancel);
         delete this.substrateRequests[id];
-        this.updateIconSign(true);
+        publishRemoval(() => this.updateIconSign(true));
         return true;
       };
       const queued: SignRequest = {
@@ -197,8 +198,13 @@ export class SubstrateRequestHandler {
       onQueued?.(queued);
       signal?.addEventListener('abort', cancel, { once: true });
 
-      this.updateIconSign();
-      this.requestService.popupOpen();
+      try {
+        this.updateIconSign();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        queued.reject(error as Error);
+      }
     });
   }
 
@@ -209,6 +215,6 @@ export class SubstrateRequestHandler {
   public cancelPending(error: Error): void {
     for (const request of Object.values(this.substrateRequests)) request.reject(error);
 
-    this.signSubject.next([]);
+    publishRemoval(() => this.signSubject.next([]));
   }
 }

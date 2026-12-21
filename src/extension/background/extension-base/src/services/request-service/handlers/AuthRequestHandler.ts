@@ -5,6 +5,7 @@ import { isEthereumAddress } from '@polkadot/util-crypto';
 import AuthorizeStore from '@extension-base/stores/Authorize';
 import { getId } from '@extension-base/utils';
 import { type DAppChainInfoPayload } from '@extension-base/services/request-service/types';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { type NetworkJson } from '@extension-base/types';
 import { AuthorizationWrites } from './authorizationWrites';
 import type State from '@extension-base/background/handlers/State';
@@ -281,7 +282,7 @@ export class AuthRequestHandler {
     let approving = false;
     const discard = (error?: Error) => {
       delete this.authRequests[id];
-      this.updateIconAuth(true);
+      publishRemoval(() => this.updateIconAuth(true));
       if (error) reject(error);
     };
     return {
@@ -468,7 +469,7 @@ export class AuthRequestHandler {
   public resetWallet() {
     for (const request of this.authValues) request.reject(new Error('Reset wallet'));
 
-    this.authSubject.next([]);
+    publishRemoval(() => this.authSubject.next([]));
     return this.setAuthorize({});
   }
 }

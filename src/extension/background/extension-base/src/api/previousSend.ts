@@ -17,13 +17,16 @@ export const previousSendResponse = (
  * payment without a word.
  */
 export async function stopForPreviousSend(
-  code: 'bitcoin_previous_send_confirmed' | 'solana_previous_send_confirmed' | 'solana_previous_send_unverified',
+  code: 'bitcoin_previous_send_confirmed' | 'solana_previous_send_confirmed' | 'solana_previous_send_unverified' |
+    'iroha_previous_send_confirmed' | 'iroha_previous_send_unverified',
   report: ReportTransfer | undefined,
   forget: () => Promise<void>,
   transactionHash?: string
 ): Promise<never> {
   const shown = report?.({
     status: false,
+    // The page then shows the hash as one to look up, not as that of a failed transfer.
+    ...(code === 'iroha_previous_send_unverified' ? { outcome: 'unknown' as const } : {}),
     ...(transactionHash === undefined ? {} : { transactionHash }),
     errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: code }],
   });

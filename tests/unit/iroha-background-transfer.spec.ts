@@ -32,6 +32,9 @@ import { IROHA_TRANSACTION_WIRE, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/const
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { WalletEcosystem } from '@/interfaces';
 
+// Each test sends from an account with no earlier send; iroha-send-in-doubt.spec.ts tests the journal.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: async () => ({}), set: async () => undefined } }));
+
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
   vectors: Array<{
     mnemonic: string;

@@ -5,6 +5,7 @@ import {
   browserIrohaTransferCodec,
   getIrohaTransferFrameBytes,
 } from '@extension-base/api/iroha/productionTransferCodec';
+import { createStorageIrohaPendingSendStore } from '@extension-base/api/iroha/pendingSends';
 import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
@@ -76,7 +77,8 @@ describe('Taira transfer smoke', () => {
           },
           codec,
           getIrohaTransferFrameBytes,
-          client
+          client,
+          createStorageIrohaPendingSendStore({ get: async () => ({}), set: async () => undefined } as never)
         );
       } finally {
         if (previousFlag === undefined) delete process.env.VUE_APP_ENABLE_IROHA_TRANSFERS;

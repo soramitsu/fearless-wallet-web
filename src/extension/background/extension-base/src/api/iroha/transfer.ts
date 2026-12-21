@@ -1,5 +1,14 @@
-import { type BasicTxResponse } from '@extension-base/background/types/types';
-import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
+import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import {
+  forgetIrohaSend,
+  getDefaultIrohaPendingSendStore,
+  IROHA_TRANSFER_TTL_MS,
+  requireNoIrohaSendInDoubt,
+  type IrohaPendingSendStore,
+} from '@extension-base/api/iroha/pendingSends';
+import { type ReportTransfer } from '@extension-base/api/previousSend';
+import { IrohaToriiWalletClient, IrohaTransactionStatusUnknownError } from '@extension-base/services/iroha-torii-service';
+import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
@@ -20,12 +29,10 @@ import {
   multiplyIrohaQuantity,
 } from '@/util/irohaQuantity';
 
-type HandleBasicTx = (data: BasicTxResponse) => void;
 type IrohaNetworkKey = 'taira' | 'nexus';
 
 // A transaction that has not applied by creation time + TTL can never apply, so waiting
 // past the TTL gives a definitive answer instead of an ambiguous one.
-const IROHA_TRANSFER_TTL_MS = 60_000;
 const IROHA_TRANSFER_WAIT_MS = IROHA_TRANSFER_TTL_MS + 30_000;
 // Fixed native gas for one asset transfer (iroha_core `gas::BASE_TRANSFER`).
 const IROHA_TRANSFER_GAS_UNITS = 180;
@@ -37,7 +44,7 @@ type IrohaTransferParams = {
   amount: string;
   approvedMaxFee?: string;
   assetId: string;
-  callback?: HandleBasicTx;
+  callback?: ReportTransfer;
   from: string;
   networkKey: NetworkName;
   state: State;
@@ -167,7 +174,8 @@ async function makeIrohaTransfer(
   params: IrohaTransferParams,
   codec: IrohaTransferCodec | undefined,
   frameSizer: IrohaTransferFrameSizer,
-  client?: IrohaToriiWalletClient
+  client?: IrohaToriiWalletClient,
+  pendingStore: IrohaPendingSendStore = getDefaultIrohaPendingSendStore()
 ): Promise<void> {
   if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');
 
@@ -176,31 +184,53 @@ async function makeIrohaTransfer(
   if (!codec) throw new Error('iroha_transfer_codec_unavailable');
 
   const torii = client ?? createTransferClient(prepared);
-  const creationTimeMs = Date.now();
-  const quote = await quoteIrohaTransfer(torii, prepared, frameSizer, creationTimeMs);
+  const { network, source } = prepared;
 
-  if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
-  const approvedMaxFee = canonicalizeIrohaQuantity(params.approvedMaxFee);
+  await withLocalTransferLock(`iroha:${network}:${source.irohaAddress}`, 'iroha_previous_send_pending', async () => {
+    const creationTimeMs = Date.now();
+    // The quote also proves that the node serves the pinned network: only its answers settle an earlier send.
+    const quote = await quoteIrohaTransfer(torii, prepared, frameSizer, creationTimeMs);
 
-  if (compareIrohaQuantities(quote.fee, approvedMaxFee) > 0) throw new Error('transfer_fee_changed');
+    await requireNoIrohaSendInDoubt({
+      address: source.irohaAddress, client: torii, network, report: params.callback, store: pendingStore,
+    });
 
-  await assertIrohaTransferFunded(torii, prepared, quote);
+    if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
+    const approvedMaxFee = canonicalizeIrohaQuantity(params.approvedMaxFee);
 
-  const result = await codec.buildAndSignTransfer({
-    ...transferPayloadInput(prepared, quote, creationTimeMs),
-    derivationPath: prepared.source.derivationPath,
-    mnemonicOrSeed: prepared.source.mnemonicOrSeed,
-    passphrase: prepared.source.passphrase,
+    if (compareIrohaQuantities(quote.fee, approvedMaxFee) > 0) throw new Error('transfer_fee_changed');
+
+    await assertIrohaTransferFunded(torii, prepared, quote);
+
+    const result = await codec.buildAndSignTransfer({
+      ...transferPayloadInput(prepared, quote, creationTimeMs),
+      derivationPath: source.derivationPath,
+      mnemonicOrSeed: source.mnemonicOrSeed,
+      passphrase: source.passphrase,
+    });
+    const hash = normalizeSignedTransactionHash(result.signedTransactionHashHex);
+
+    if (!(result.signedTransaction instanceof Uint8Array) || result.signedTransaction.byteLength === 0) {
+      throw new Error('invalid_iroha_signed_transaction');
+    }
+
+    const record = { address: source.irohaAddress, createdAt: creationTimeMs, hash, network };
+
+    // Recorded before it leaves, so that a worker stopped while it waits still finds it on the next send.
+    // A fixed code: storage errors can carry the address or the hash.
+    await pendingStore.save(record).catch(() => { throw new Error('iroha_send_record_unavailable'); });
+
+    try {
+      await torii.submitTransactionAndWait(result.signedTransaction, hash, { timeoutMs: IROHA_TRANSFER_WAIT_MS });
+    } catch (error) {
+      // Refused by Torii, or rejected by the ledger: it was not applied and never will be.
+      if (!(error instanceof IrohaTransactionStatusUnknownError)) await forgetIrohaSend(pendingStore, record);
+      throw error;
+    }
+
+    // A page closed before the result leaves the record, so the next send says that this one went through.
+    await forgetOnceShown(params.callback?.({ status: true }), () => forgetIrohaSend(pendingStore, record));
   });
-  const hash = normalizeSignedTransactionHash(result.signedTransactionHashHex);
-
-  if (!(result.signedTransaction instanceof Uint8Array) || result.signedTransaction.byteLength === 0) {
-    throw new Error('invalid_iroha_signed_transaction');
-  }
-
-  await torii.submitTransactionAndWait(result.signedTransaction, hash, { timeoutMs: IROHA_TRANSFER_WAIT_MS });
-
-  params.callback?.({ status: true });
 
   params.state.balanceService
     .fetchBalance({

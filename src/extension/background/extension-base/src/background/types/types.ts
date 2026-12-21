@@ -47,6 +47,7 @@ import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSend
 import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 import type { EvmInDoubtSend } from '@extension-base/api/evm/inDoubtSends';
 import type { TonPendingSends } from '@extension-base/api/ton/pendingSends';
+import type { IrohaPendingSends } from '@extension-base/api/iroha/pendingSends';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type {
   SubstrateNetworkSnapshot,
@@ -1137,6 +1138,8 @@ export type IState = {
   crossChainSendsInDoubt: CrossChainSendRecords;
   /** TON wallet messages whose broadcast may have reached the network, by network and wallet. */
   tonSendsInDoubt: TonPendingSends;
+  /** Iroha transfers whose outcome no page has shown yet, by network and account. */
+  irohaSendsInDoubt: IrohaPendingSends;
   /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */
   hashiTransfers: HashiTransferRecords;
   soraDisclaimerAcceptance: SoraDisclaimerAcceptance;

@@ -903,6 +903,7 @@
     "receiveTokenTitle": "Receive {symbol}",
     "bitcoinPreviousSendPending": "Your previous Bitcoin transfer is still being checked. Nothing new was sent. Try again in a few minutes.",
     "tonPreviousSendPending": "Your previous TON transfer is still being checked. Nothing new was sent. Try again in a few minutes.",
+    "irohaPreviousSendPending": "Your previous Iroha transfer is still being checked. Nothing new was sent. Try again in a few minutes.",
     "tonPreviousSendProcessed": "The network has received your previous TON transfer, whose result was unknown, so it may have gone through. Check your history before sending again. Nothing new was sent.",
     "tonBroadcastUnconfirmed": "The network has not confirmed that it received this transfer, so it may still go through. Check your history before sending again. The wallet will not start another TON transfer from this wallet until this one is settled.",
     "tonSendRecordUnavailable": "The wallet could not save this TON transfer before sending it, so nothing was sent. Try again.",

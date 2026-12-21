@@ -33,6 +33,11 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   evm_previous_send_unverified: 'assets.evmPreviousSendUnverified',
   // A cancel was asked with no earlier EVM send left to cancel on the network. Nothing was signed.
   evm_no_previous_send: 'assets.evmNoPreviousSend',
+  iroha_previous_send_pending: 'assets.irohaPreviousSendPending',
+  // As for Bitcoin.
+  iroha_previous_send_confirmed: 'assets.evmPreviousSendConfirmed',
+  // As for an expired TON message.
+  iroha_previous_send_unverified: 'assets.evmPreviousSendUnverified',
   invalid_bitcoin_recipient: 'assets.incorrectAddress',
   invalid_solana_recipient: 'assets.incorrectAddress',
   solana_amount_below_rent: 'assets.solanaAmountBelowRent',

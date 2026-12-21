@@ -329,11 +329,17 @@ describe('TON send outcomes', () => {
     expect(getTransactionFailurePresentation(unknown(message))).toEqual({ key });
   });
 
+  it('shows the hash of an earlier Iroha send whose outcome is not known', () => {
+    expect(getTransactionOutcome(unknown('iroha_previous_send_unverified'))).toBe('unconfirmed');
+    expect(getTransactionFailurePresentation(unknown('iroha_previous_send_unverified'))).toEqual({ key: 'assets.evmPreviousSendUnverified' });
+  });
+
   it.each([
     ['en', english], ['ru', russian], ['akk', akkadian], ['egy', egyptian],
-  ] as const)('names every TON send error in %s', (_locale, messages) => {
+  ] as const)('names every TON and Iroha send error in %s', (_locale, messages) => {
     const assets = (messages as { assets: Record<string, unknown> }).assets;
-    for (const code of ['ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_previous_send_unverified', 'ton_send_record_unavailable']) {
+    for (const code of ['ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_previous_send_unverified', 'ton_send_record_unavailable',
+      'iroha_previous_send_pending', 'iroha_previous_send_confirmed', 'iroha_previous_send_unverified']) {
       const key = SEND_ERROR_LOCALE_KEYS[code];
       expect(key, code).toMatch(/^assets\./);
       const text = assets[key.slice('assets.'.length)];

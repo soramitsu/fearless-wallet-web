@@ -2,5 +2,6 @@
 // No owner is posted unless this exact route proves its read-only protocol, mainnet genesis and current slot.
 export const SOLANA_DISCOVERY_ENDPOINT = 'https://si.soramitsu.io/api/discovery';
 
-// Read-only fallback for portfolios. Never add to the simulation or broadcast pool.
+// Read-only: a fallback for portfolio reads, and a second witness of an expiry that only one node proved
+// (SolanaRpcClient.resolveSignatures). Never add to the simulation or broadcast pool.
 export const SOLANA_PORTFOLIO_RPC = 'https://solana.api.pocket.network';

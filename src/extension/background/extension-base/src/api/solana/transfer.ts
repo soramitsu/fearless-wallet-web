@@ -459,8 +459,8 @@ async function waitForSolanaSignature({
       if (status && isConfirmedSolanaStatus(status)) return status.err ? 'failed' : 'confirmed';
       if (!status && poll % EXPIRY_CHECK_EVERY_POLLS === EXPIRY_CHECK_EVERY_POLLS - 1) {
         // Expired only when two distinct hosts have each finalized past the last valid block and, from a state at
-        // least that recent, still have no trace of it. With one host's proof the send stays open, and the next send
-        // releases it with a warning. A trace that is not confirmed yet is followed by the next polls.
+        // least that recent, still have no trace of it. With one host's proof the send stays open, and its record holds
+        // the next send (`resolveSolanaPendingSends`). A trace that is not confirmed yet is followed by the next polls.
         const [resolution] = await client.resolveSignatures([{ lastValidBlockHeight, signature }]);
 
         if (resolution?.state === 'expired' && resolution.provingHosts >= SOLANA_EXPIRY_PROOF_HOSTS) return 'expired';

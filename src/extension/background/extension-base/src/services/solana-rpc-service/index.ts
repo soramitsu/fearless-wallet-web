@@ -136,6 +136,8 @@ type SolanaRpcClientOptions = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+// For the witness's whole round, its cluster check included. It comes after the pool has answered, so it is kept short.
+const SIGNATURE_WITNESS_TIMEOUT_MS = 8_000;
 // "Node is unhealthy / behind" answers mean try another node, not "your
 // transaction is wrong".
 const RETRYABLE_RPC_ERROR_CODES: ReadonlySet<number> = new Set([-32005, -32004, -32014, -32016]);
@@ -474,6 +476,9 @@ class SolanaRpcClient {
    * height and then, from a state at least as recent as that, finding no trace of the signature. A confirmed status on
    * any endpoint means the transaction landed. A trace that is not confirmed yet, or an endpoint that has not
    * finalized that far, keeps it pending whatever the others say. Fails only when no endpoint answered.
+   *
+   * An expiry that exactly one host proved is then put to one more host where the client has one (`signatureWitness`).
+   * Every other verdict stands without contacting it.
    */
   async resolveSignatures(queries: readonly SolanaSignatureQuery[]): Promise<SolanaSignatureResolution[]> {
     if (!Array.isArray(queries) || queries.length === 0 || queries.length > 256) {
@@ -488,21 +493,7 @@ class SolanaRpcClient {
     const answers = await Promise.all(
       this.endpoints.endpoints.map(async (rpcUrl) => {
         try {
-          // Asked in this order, so the lookup is at least as recent as the progress it is judged against.
-          const finalized = await this.requestOnce(
-            rpcUrl,
-            'getEpochInfo',
-            [{ commitment: 'finalized' }],
-            normalizeFinalizedProgress
-          );
-          const observed = await this.requestOnce(
-            rpcUrl,
-            'getSignatureStatuses',
-            [signatures, { searchTransactionHistory: true }],
-            (value) => normalizeSignatureStatusesWithContext(value, signatures.length)
-          );
-
-          return { finalized, observed, rpcUrl };
+          return { ...(await this.observeSignatures(rpcUrl, signatures)), rpcUrl };
         } catch (error) {
           return { error };
         }
@@ -535,6 +526,27 @@ class SolanaRpcClient {
 
     if (verdicts.some((verdict) => verdict === undefined)) {
       throw lastError instanceof SolanaRpcError ? lastError : new SolanaRpcError('solana_rpc_unavailable');
+    }
+
+    const witness = this.signatureWitness();
+    const lone = verdicts.flatMap((verdict, index) => (verdict?.state === 'expired' && provingHosts[index].size === 1 ? [index] : []));
+
+    if (witness && lone.length) {
+      // One round for all of them. Without an answer in time, the pool's verdicts stand and nothing more is asked.
+      const answer = await withRequestTimeout(
+        (deadline) => this.observeSignatures(witness, lone.map((index) => signatures[index]), () => deadline.throwIfAborted()),
+        SIGNATURE_WITNESS_TIMEOUT_MS,
+        () => new SolanaRpcError('solana_rpc_timeout')
+      ).catch(() => undefined);
+
+      answer?.observed.statuses.forEach((status, position) => {
+        const index = lone[position];
+        const seen = judgeSignature(status, lastValidHeights[index], answer.finalized, answer.observed.slot);
+
+        if (seen.state === 'expired') provingHosts[index].add(endpointHost(witness));
+        // A trace it has, confirmed or not, is news. "No trace" from a state that proves nothing changes nothing.
+        else if (status) verdicts[index] = seen;
+      });
     }
 
     return (verdicts as SolanaEndpointVerdict[]).map((verdict, index) =>
@@ -698,6 +710,42 @@ class SolanaRpcClient {
       ambiguous,
       lastError
     );
+  }
+
+  /** One endpoint's finalized progress, then its lookup of the signatures, each asked once with no retry. */
+  private async observeSignatures(rpcUrl: string, signatures: string[], assertCurrent?: () => void) {
+    // Asked in this order, so the lookup is at least as recent as the progress it is judged against.
+    const finalized = await this.requestOnce(
+      rpcUrl,
+      'getEpochInfo',
+      [{ commitment: 'finalized' }],
+      normalizeFinalizedProgress,
+      assertCurrent
+    );
+    const observed = await this.requestOnce(
+      rpcUrl,
+      'getSignatureStatuses',
+      [signatures, { searchTransactionHistory: true }],
+      (value) => normalizeSignatureStatusesWithContext(value, signatures.length),
+      assertCurrent
+    );
+
+    return { finalized, observed };
+  }
+
+  /**
+   * One more mainnet host, asked only by `resolveSignatures` and only about an expiry that exactly one host proved. The
+   * wallet ships two mainnet endpoints and an expiry needs two hosts to prove it, so without a third every send that
+   * never landed would hold its account while one is down. A custom-only pool never acquires another provider, and
+   * `requestOnce` checks the witness's genesis hash first, like any endpoint's.
+   *
+   * Pocket passes each request to one of several suppliers. Measured 2026-12-21, about one answer in five came from the
+   * node behind PublicNode's endpoint, so its proof is not always independent of PublicNode's.
+   */
+  private signatureWitness(): string | undefined {
+    if (this.expectedGenesisHash !== SOLANA_GENESIS_HASHES.mainnet || !includesMainnetDefaults(this.rpcUrls)) return undefined;
+
+    return this.rpcUrls.includes(SOLANA_PORTFOLIO_RPC) ? undefined : SOLANA_PORTFOLIO_RPC;
   }
 
   /**

@@ -39,7 +39,8 @@ export { isConfirmedSolanaStatus };
 
 // An expiry means "nothing was sent" only when two distinct hosts each proved it, and only while the record is young
 // enough for the public nodes to still hold its history (about 9 h on api.mainnet-beta, 22 h on Solana Vibe Station,
-// 50 h on PublicNode, measured 2026-10-24). One host's "no trace" can come from a backend that lacks the history.
+// 50 h on PublicNode, measured 2026-10-24; 6 h on the shortest-lived supplier behind Pocket, measured 2026-12-21).
+// One host's "no trace" can come from a backend that lacks the history.
 export const SOLANA_EXPIRY_PROOF_HOSTS = 2;
 export const SOLANA_EXPIRY_TRUST_MS = 6 * 60 * 60_000;
 

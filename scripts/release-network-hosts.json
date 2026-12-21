@@ -55,7 +55,7 @@
       ]
     },
     {
-      "reason": "Solana mainnet portfolio reads only after configured nodes fail. Pocket can receive a public wallet address, token account or mint addresses. No transaction submission, signing or simulation.",
+      "reason": "Read-only Solana mainnet requests, never transaction submission, signing or simulation. Portfolio reads after configured nodes fail: Pocket can receive a public wallet address, token account or mint addresses. The outcome of an unresolved send, asked only when exactly one of the wallet's nodes has proved it expired (SolanaRpcClient.resolveSignatures): Pocket receives its public transaction signature.",
       "hosts": [
         "solana.api.pocket.network"
       ]

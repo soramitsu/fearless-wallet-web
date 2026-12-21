@@ -256,10 +256,10 @@ describe('TON Connect service: connect', () => {
     vi.spyOn(service.connectRequestsSubject, 'next').mockImplementationOnce(() => {
       throw new Error('private queue details');
     });
-    service.cancelPending(new Error('Wallet locked'));
+    service.cancelPending();
     expect(service.numConnectRequests).toBe(0);
     for (const event of await Promise.all(pending))
-      expect(event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Wallet locked' } });
+      expect(event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
     errors.mockRestore();
   });
 
@@ -280,13 +280,13 @@ describe('TON Connect service: connect', () => {
     const { event, request } = await connectWithProof(service);
 
     phishing.denied.mockImplementationOnce(async () => {
-      service.cancelPending(new Error('Wallet locked'));
+      service.cancelPending();
 
       return false;
     });
     expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
     expect(state.keyringService.tonKeyring.decodeMnemonicVerified).not.toHaveBeenCalled();
-    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Wallet locked' } });
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
     expect(await service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
   });
 
@@ -303,7 +303,7 @@ describe('TON Connect service: connect', () => {
     });
     expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
     await reset;
-    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'Reset wallet' } });
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
     expect(await service.listSessions()).toEqual([]);
   });
 
@@ -467,6 +467,28 @@ describe('TON Connect service: requests', () => {
     expect(await response).toMatchObject({ id: '5', error: { code: 300 } });
     expect(await context.service.send(ORIGIN, { id: '5', method: 'disconnect', params: [] })).toMatchObject({ id: '5', error: { code: 1 } });
     expect(await context.service.send(ORIGIN, { id: '6', method: 'signMessage', params: ['{}'] })).toMatchObject({ id: '6', error: { code: 400 } });
+  });
+
+  it.each([
+    ['a provider’s error', new TonProviderError('ton_provider_request_failed', 'https://node.example/fixture-key answered 403', 403), 'ton_provider_request_failed'],
+    ['an error with the node’s URL', new Error('fetch https://node.example/fixture-key failed'), 'Internal JSON-RPC error'],
+    ['a payment that may have gone out', new Error('ton_previous_send_pending'), 'ton_previous_send_pending'],
+  ])('tells the page only the wallet’s own words about %s', async (_label, error, message) => {
+    const context = await connected();
+    const response = context.service.send(ORIGIN, { id: '5', method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    context.handler.getTonSignRequest(Object.keys(context.handler.signTonSubject.value)[0])!.reject(error);
+    expect(await response).toEqual({ id: '5', error: { code: 0, message } });
+  });
+
+  it('answers a request the lock ended as a rejection', async () => {
+    const context = await connected();
+    const response = context.service.send(ORIGIN, { id: '5', method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    context.handler.cancelPending(new Error('Wallet locked. Request approval again after unlocking.'));
+    expect(await response).toEqual({ id: '5', error: { code: 300, message: 'The user declined the request' } });
   });
 
   it.each([

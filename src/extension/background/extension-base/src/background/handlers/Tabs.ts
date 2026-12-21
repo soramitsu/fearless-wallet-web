@@ -17,6 +17,7 @@ import {
   type SolanaSignMessageRequest,
   type SolanaSignTransactionRequest,
 } from '@extension-base/page/types';
+import { SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import { EipService } from '../../services/eip-service';
 import { createClusterBoundSolanaRpcClient } from '../../services/solana-rpc-service';
@@ -682,7 +683,7 @@ export default class Tabs {
         return this.tonConnectSubscribeEvents(url, request as RequestTonConnectEvents | null, id, port);
 
       default:
-        throw new Error(`Unable to handle message of type ${type}`);
+        throw new SiteError(`Unable to handle message of type ${type}`);
     }
   }
 }

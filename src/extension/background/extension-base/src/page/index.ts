@@ -80,6 +80,11 @@ export async function redirectIfPhishing(): Promise<boolean> {
   return res;
 }
 
+/** The error a page's request rejects with. Sites read the EIP-1193 code and the revert data from it. */
+function replyError(message: string, code?: number, data?: unknown): Error {
+  return Object.assign(new Error(message), code === undefined ? {} : { code }, data === undefined ? {} : { data });
+}
+
 export function handleResponse<TMessageType extends MessageTypes>(
   data: TransportResponseMessage<TMessageType> & { subscription?: string }
 ): void {
@@ -94,7 +99,7 @@ export function handleResponse<TMessageType extends MessageTypes>(
   if (!handler.subscriber) delete handlers[data.id];
 
   if (data.subscription) handler.subscriber?.(data.subscription);
-  else if (data.error) handler.reject(new Error(data.error));
+  else if (data.error) handler.reject(replyError(data.error, data.code, data.data));
   else handler.resolve(data.response);
 }
 

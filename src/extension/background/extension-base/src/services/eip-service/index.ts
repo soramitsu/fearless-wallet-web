@@ -3,6 +3,7 @@ import { type RequestEvmProviderSend, type EvmEventType } from '@extension-base/
 import { CRON_GET_API_MAP_STATUS } from '@extension-base/const/intervals';
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
+import { siteError, SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type State from '@extension-base/background/handlers/State';
@@ -111,7 +112,7 @@ export class EipService {
     const networkJson = this.state.networkService.findNetworkJsonByChainId(chainIdDec.toString());
 
     if (networkJson) await this.state.switchEvmNetworkByUrl(stripUrl(url), networkJson.name);
-    else throw new Error(`Unknown network: ${chainId}`);
+    else throw new SiteError(`Unknown network: ${chainId}`);
 
     return null;
   }
@@ -289,8 +290,8 @@ export class EipService {
       emitEvent('message', { type: method, data: params });
     };
 
-    eventMap.error = (rs: unknown) => {
-      emitEvent('error', rs);
+    eventMap.error = (error: unknown) => {
+      emitEvent('error', siteError(error, this.state));
     };
 
     Object.entries(eventMap).forEach(([event, callback]) => {
@@ -325,15 +326,15 @@ export class EipService {
 
   async handleEvmSend(id: string, url: string, port: chrome.runtime.Port, request: RequestEvmProviderSend) {
     const cb = this.state.subscriptionService.createSubscription<'evm(provider.send)'>(id, port);
-    const evmState = await this.getEvmState(url);
 
-    const provider = evmState.web3!;
-
-    provider.send(request.jsonrpc, []).then((result) => {
-      cb({ error: null, result });
-
-      this.state.subscriptionService.cancelSubscription(id, port);
-    });
+    // The page waits for one answer, whether the node gives a result, refuses or cannot be reached. `provider.send`
+    // never settles for a node that refuses the wallet: ethers asks it for its network again and again first.
+    void this.performWeb3Method(id, url, { method: request.jsonrpc, params: [] })
+      .then(
+        (result) => cb({ error: null, result }),
+        (error: unknown) => cb({ error: siteError(error, this.state, request) })
+      )
+      .finally(() => this.state.subscriptionService.cancelSubscription(id, port));
 
     port.onDisconnect.addListener(() => this.state.subscriptionService.cancelSubscription(id, port));
 

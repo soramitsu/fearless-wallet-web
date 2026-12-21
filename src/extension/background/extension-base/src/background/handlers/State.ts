@@ -35,6 +35,7 @@ import {
   WorkerSleepService,
 } from '@extension-base/services';
 import { storage } from '@extension-base/stores/Storage';
+import { passNodeAnswer, SiteError } from '@extension-base/utils/siteErrors';
 import { TonConnectService } from '@extension-base/services/ton-connect-service';
 import { EXTENSION_HOSTNAME, EXTENSION_ID } from '@extension-base/const';
 import { KeyringLockService } from '@extension-base/services/keyring-service/KeyringLock';
@@ -461,12 +462,12 @@ export default class State {
 
     assert(provider, 'Cannot call pub(rpc.subscribe) before provider is set');
 
-    return provider.send(request.method, request.params);
+    return provider.send(request.method, request.params).catch(passNodeAnswer);
   }
 
   // Start a provider, return its meta
   rpcStartProvider(key: string, port: Port): ProviderMeta {
-    assert(Object.keys(this.providers).includes(key), `Provider ${key} is not exposed by extension`);
+    if (!Object.keys(this.providers).includes(key)) throw new SiteError(`Provider ${key} is not exposed by extension`);
 
     if (this.injectedProviders.get(port)) {
       return this.providers[key].meta;
@@ -501,7 +502,7 @@ export default class State {
 
     assert(provider, 'Cannot call pub(rpc.subscribe) before provider is set');
 
-    return provider.subscribe(type, method, params, cb);
+    return provider.subscribe(type, method, params, cb).catch(passNodeAnswer);
   }
 
   rpcSubscribeConnected(_request: null, cb: ProviderInterfaceCallback, port: Port): void {

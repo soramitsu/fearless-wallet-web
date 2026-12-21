@@ -104,7 +104,7 @@ export class RequestService {
       () => this.evmRequestHandler.cancelPending(error),
       () => this.solanaRequestHandler.cancelPending(error),
       () => this.tonRequestHandler?.cancelPending(error),
-      () => this.state?.tonConnectService?.cancelPending(error),
+      () => this.state?.tonConnectService?.cancelPending(),
     ];
 
     for (const step of steps) {

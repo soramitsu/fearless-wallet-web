@@ -11,6 +11,7 @@ import {
   openEvmInDoubtSend,
   resolveEvmInDoubtSend,
 } from '@extension-base/api/evm/inDoubtSends';
+import { carriedNodeError } from '@extension-base/api/evm/nodeErrorAnswer';
 import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
 import { type BasicTxError, type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
 import { state } from '@extension-base/background/handlers';
@@ -87,14 +88,7 @@ const NODE_ANSWER_ERROR_CODES: ReadonlySet<unknown> = new Set([
 
 /** The error object the node answered with. A request that got no answer (network, HTTP status, timeout) has none. */
 function nodeErrorAnswer(error: unknown): { code?: unknown; message: string } | undefined {
-  if (!error || typeof error !== 'object' || !NODE_ANSWER_ERROR_CODES.has((error as { code?: unknown }).code)) return;
-
-  const { error: answer, info } = error as { error?: unknown; info?: { error?: unknown; info?: { error?: unknown } } };
-
-  return [answer, info?.error, info?.info?.error].find(
-    (value): value is { code?: unknown; message: string } =>
-      !!value && typeof value === 'object' && typeof (value as { message?: unknown }).message === 'string'
-  );
+  return NODE_ANSWER_ERROR_CODES.has((error as { code?: unknown } | null | undefined)?.code) ? carriedNodeError(error) : undefined;
 }
 
 /** Whether the node answered that it does not take the transaction. Any other failure may come after it did. */

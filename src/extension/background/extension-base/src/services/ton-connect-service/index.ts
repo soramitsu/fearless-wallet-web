@@ -5,6 +5,9 @@ import { tonStore } from '@extension-base/stores/TonStore';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import { PROVIDER_ERROR } from '@extension-base/utils/jsonRpc';
+import { siteError } from '@extension-base/utils/siteErrors';
+import { TonProviderError } from '@extension-base/services/ton-provider';
 import TonConnectStore, { type TonConnectSession } from './store';
 import { fetchTonConnectManifest, type TonConnectManifest } from './manifest';
 import {
@@ -89,7 +92,7 @@ type PendingConnect = TonConnectApprovalRequest & {
   resolve: (event: TonConnectEvent) => void;
   approving: boolean;
   /** Set when the prompt was cancelled while an approval owned it; the approval ends it. */
-  cancelled?: string;
+  cancelled?: boolean;
 };
 
 /** Same grant: a reconnect or a new approval in between replaces it even when the address is the same. */
@@ -133,6 +136,10 @@ export class TonConnectService {
 
   private device() {
     return tonConnectDeviceInfo(APP_VERSION, tonConnectPlatform(userAgent()));
+  }
+
+  private connectDeclined(): TonConnectEvent {
+    return this.connectError(CONNECT_ERROR.USER_DECLINED, 'The user declined the connection');
   }
 
   private connectError(code: number, message: string): TonConnectEvent {
@@ -460,7 +467,7 @@ export class TonConnectService {
     // proof, and the first to finish cleared the flag while the other still saved, so a cancel could slip between.
     pending.approving = true;
 
-    const live = () => this.pending.get(id) === pending && pending.cancelled === undefined;
+    const live = () => this.pending.get(id) === pending && !pending.cancelled;
 
     try {
       const accounts = await this.readyAccounts();
@@ -517,7 +524,7 @@ export class TonConnectService {
     } finally {
       pending.approving = false;
       // The approval held the prompt when it was cancelled; it ends now with the cancellation.
-      if (pending.cancelled !== undefined) pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, pending.cancelled));
+      if (pending.cancelled) pending.resolve(this.connectDeclined());
     }
   }
 
@@ -525,7 +532,7 @@ export class TonConnectService {
     const pending = this.pending.get(id);
 
     if (!pending || pending.approving) return false;
-    pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, 'The user declined the connection'));
+    pending.resolve(this.connectDeclined());
 
     return true;
   }
@@ -607,16 +614,17 @@ export class TonConnectService {
     this.connectRequestsSubject.next(this.publicRequests());
   }
 
-  cancelPending(error: Error): void {
+  /** A lock or a reset ends every prompt. The page reads a refusal, not that the wallet was locked. */
+  cancelPending(): void {
     this.pending.forEach((pending) => {
       // An approval in progress owns the prompt: it sees the cancellation before signing or saving and ends it.
-      if (pending.approving) pending.cancelled ??= error.message;
-      else pending.resolve(this.connectError(CONNECT_ERROR.USER_DECLINED, error.message));
+      if (pending.approving) pending.cancelled = true;
+      else pending.resolve(this.connectDeclined());
     });
   }
 
   async resetWallet(): Promise<void> {
-    this.cancelPending(new Error('Reset wallet'));
+    this.cancelPending();
     await this.removeSessions(() => true, true);
   }
 
@@ -685,12 +693,16 @@ function signDataPreview({ data }: ParsedSignData): TonSignDataPreview {
   return { type: 'cell', schema: data.schema, cellBase64: data.cell.toBoc().toString('base64') };
 }
 
+/** What the page reads of a failed request. A provider's error names the node and what it was asked, so it stays here. */
 function rpcError(error: unknown): { code: number; message: string } {
   if (error instanceof TonConnectError) return { code: error.code, message: error.message };
   if (error instanceof DappSigningPausedError) return { code: RPC_ERROR.USER_DECLINED, message: 'TON dApp signing is paused' };
-  if (error instanceof Error && error.message === 'Cancelled') return { code: RPC_ERROR.USER_DECLINED, message: 'The user declined the request' };
-  if (error instanceof Error && error.message.startsWith('Wallet locked'))
-    return { code: RPC_ERROR.USER_DECLINED, message: 'The wallet was locked before the request was approved' };
 
-  return { code: RPC_ERROR.UNKNOWN, message: error instanceof Error ? error.message.slice(0, 200) : 'Unknown error' };
+  if (error instanceof TonProviderError) return { code: RPC_ERROR.UNKNOWN, message: error.code };
+
+  const { code, message } = siteError(error);
+
+  return code === PROVIDER_ERROR.USER_REJECTED
+    ? { code: RPC_ERROR.USER_DECLINED, message: 'The user declined the request' }
+    : { code: RPC_ERROR.UNKNOWN, message };
 }

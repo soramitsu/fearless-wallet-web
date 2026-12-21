@@ -9,6 +9,7 @@ import { hasWalletConnectData } from '@extension-base/services/wallet-connect-se
 import { isWalletSession, walletConnectClient } from '@extension-base/services/wallet-connect-service/client';
 import WalletConnectRetiredSessions from '@extension-base/stores/WalletConnectRetiredSessions';
 import { isSameAddress } from '@extension-base/utils';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { sessionAuthority } from './sessionAuthority';
 import { readSessionKey } from './sessionKey';
 import type { WalletConnectClient } from '@extension-base/services/wallet-connect-service/protocol/client';
@@ -258,7 +259,7 @@ export class WalletConnectService {
 
       this.responseRequest({
         topic,
-        response: formatJsonRpcError(id, (e as Error).message),
+        response: formatJsonRpcError(id, siteError(e, this.state, params)),
       }).catch(() => console.error('Could not answer a WalletConnect request'));
     }
   }

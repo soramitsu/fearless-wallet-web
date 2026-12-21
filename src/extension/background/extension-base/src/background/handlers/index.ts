@@ -5,6 +5,7 @@ import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import { assert } from '@polkadot/util';
 import { PORT_EXTENSION } from '@extension-base/defaults';
 import { chrome } from '@extension-base/utils/crossenv';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { postWebReply } from '@extension-base/utils/webReplies';
 import Extension from '@extension-base/background/handlers/Extension';
 import Tabs from '@extension-base/background/handlers/Tabs';
@@ -99,7 +100,14 @@ export function handlers<TMessageType extends MessageTypes>(
       // console.info(`[err] ${source}:: ${error.message}`);
 
       // only send message back to port if it's still connected
-      if (port && IS_EXTENSION) port.postMessage({ error: error.message, id });
-      else postWebReply({ error: error.message, id });
+      if (!port || !IS_EXTENSION) {
+        postWebReply({ error: error.message, id });
+      } else if (isExtension && isWalletPagePort(port)) {
+        port.postMessage({ error: error.message, id });
+      } else {
+        const { message: text, code, data } = siteError(error, state, request);
+
+        port.postMessage({ error: text, code, data, id });
+      }
     });
 }

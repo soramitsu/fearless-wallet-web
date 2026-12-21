@@ -491,7 +491,10 @@ describe('live incoming WalletConnect lifecycle', () => {
     } as never);
     await vi.waitFor(() => expect(respond).toHaveBeenCalled());
 
-    expect(respond.mock.calls.at(-1)?.[0]).toMatchObject({ topic, response: { id: 11, error: { message: error.message } } });
+    expect(respond.mock.calls.at(-1)?.[0]).toEqual({
+      topic,
+      response: { id: 11, jsonrpc: '2.0', error: { code: -32603, message: 'Internal JSON-RPC error' } },
+    });
     expect(addNotSupportWCRequest).toHaveBeenCalledOnce();
     expect(lines).toEqual([['info', 'A WalletConnect request could not be handled']]);
   });

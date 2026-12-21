@@ -240,7 +240,7 @@ describe('the lock sweep', () => {
     expect(fixture.solana.numSolanaSignRequest).toBe(0);
     expect(fixture.ton.numTonSignRequest).toBe(0);
     expect(fixture.substrate.cancelPending).toHaveBeenCalledOnce();
-    expect(fixture.tonConnect.cancelPending).toHaveBeenCalledExactlyOnceWith(new Error(LOCKED));
+    expect(fixture.tonConnect.cancelPending).toHaveBeenCalledOnce();
     // Failures are reported with fixed messages only.
     const logged = errors.mock.calls.map((call) => call.join(' '));
     expect(logged.filter((line) => line === 'Could not update the wallet icon')).toHaveLength(faults.iconFails ? 4 : 0);

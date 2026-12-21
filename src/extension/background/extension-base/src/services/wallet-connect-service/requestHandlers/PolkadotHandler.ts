@@ -1,5 +1,5 @@
 import { formatJsonRpcError, formatJsonRpcResult } from '@extension-base/utils/jsonRpc';
-import { getSdkError } from '@extension-base/services/wallet-connect-service/protocol/errors';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { capturePolkadotSigningContext } from '../polkadotSigningContext';
 import type { WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type State from '@extension-base/background/handlers/State';
@@ -13,10 +13,8 @@ export class PolkadotHandler {
   ) {}
 
   private handleError(topic: string, id: number, error: unknown) {
-    let message = error instanceof Error ? error.message : 'Unable to sign WalletConnect request';
-    if (message.includes('User Rejected Request')) message = getSdkError('USER_REJECTED').message;
     this.walletConnectService
-      .responseRequest({ topic, response: formatJsonRpcError(id, message) })
+      .responseRequest({ topic, response: formatJsonRpcError(id, siteError(error)) })
       .catch(() => console.error('Could not answer a WalletConnect request'));
   }
 

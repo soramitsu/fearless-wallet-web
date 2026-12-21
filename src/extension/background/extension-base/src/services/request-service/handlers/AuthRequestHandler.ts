@@ -1,9 +1,10 @@
 import { BehaviorSubject } from 'rxjs';
 import { checkIfDenied } from '@polkadot/phishing';
-import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
 import AuthorizeStore from '@extension-base/stores/Authorize';
 import { getId } from '@extension-base/utils';
+import { PROVIDER_ERROR } from '@extension-base/utils/jsonRpc';
+import { SiteError } from '@extension-base/utils/siteErrors';
 import { type DAppChainInfoPayload } from '@extension-base/services/request-service/types';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { type NetworkJson } from '@extension-base/types';
@@ -202,7 +203,7 @@ export class AuthRequestHandler {
 
   public getSigningAuthorizationRevision(url: string, protocol: 'substrate' | 'solana', address: string): number {
     const { authorization: entry, revision } = this.getSigningAuthorizationSnapshot(url, protocol);
-    if (!entry || entry.isAllowed !== true) throw new Error(`The source ${url} has not been enabled`);
+    if (!entry || entry.isAllowed !== true) throw new SiteError(`The source ${url} has not been enabled`, PROVIDER_ERROR.UNAUTHORIZED);
     let authorized: boolean;
     if (protocol === 'solana') authorized = !!address && entry.solanaAuthorizedAccount === address;
     else {
@@ -220,7 +221,7 @@ export class AuthRequestHandler {
         }
       });
     }
-    if (!authorized) throw new Error(`The source ${url} is not authorized for the requested signing account`);
+    if (!authorized) throw new SiteError(`The source ${url} is not authorized for the requested signing account`, PROVIDER_ERROR.UNAUTHORIZED);
     return revision;
   }
 
@@ -378,7 +379,7 @@ export class AuthRequestHandler {
     // Do not enqueue duplicate authorization requests.
     const isDuplicate = this.authValues.some((request) => request.idStr === idStr);
 
-    assert(!isDuplicate, `The source ${url} has a pending authorization request`);
+    if (isDuplicate) throw new SiteError(`The source ${url} has a pending authorization request`);
 
     const existedAuth = authList[idStr];
     const existedAccountAuthType = existedAuth?.accountAuthType;
@@ -401,7 +402,7 @@ export class AuthRequestHandler {
 
       const inBlackList = !(existedAuth?.isAllowed ?? true);
 
-      if (inBlackList) throw new Error(`The source ${url} is not allowed to interact with this extension`);
+      if (inBlackList) throw new SiteError(`The source ${url} is not allowed to interact with this extension`, PROVIDER_ERROR.UNAUTHORIZED);
 
       const allowedListByRequestType = existedAuth.authorizedAccounts;
 
@@ -443,7 +444,7 @@ export class AuthRequestHandler {
     const entry = this.authorizeCached[idStr];
 
     if (!entry || entry.isAllowed !== true) {
-      throw new Error(`The source ${url} has not been enabled`);
+      throw new SiteError(`The source ${url} has not been enabled`, PROVIDER_ERROR.UNAUTHORIZED);
     }
 
     return true;

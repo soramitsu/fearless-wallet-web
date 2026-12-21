@@ -948,15 +948,20 @@ export type ResponseTypes = {
 
 export type ResponseType<TMessageType extends MessageTypes> = RequestSignatures[TMessageType][1];
 
-interface TransportResponseMessageSub<TMessageType extends MessageTypesWithSubscriptions> {
+/** A failed request. A site also gets the code and the data of its error (`siteError`). */
+interface TransportError {
   error?: string;
+  code?: number;
+  data?: unknown;
+}
+
+interface TransportResponseMessageSub<TMessageType extends MessageTypesWithSubscriptions> extends TransportError {
   id: string;
   response?: ResponseTypes[TMessageType];
   subscription?: SubscriptionMessageTypes[TMessageType];
 }
 
-interface TransportResponseMessageNoSub<TMessageType extends MessageTypesWithNoSubscriptions> {
-  error?: string;
+interface TransportResponseMessageNoSub<TMessageType extends MessageTypesWithNoSubscriptions> extends TransportError {
   id: string;
   response?: ResponseTypes[TMessageType];
 }

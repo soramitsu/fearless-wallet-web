@@ -1,5 +1,5 @@
 import { formatJsonRpcError, formatJsonRpcResult } from '@extension-base/utils/jsonRpc';
-import { getSdkError } from '@extension-base/services/wallet-connect-service/protocol/errors';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { captureWalletConnectSigningContext } from '../signingContext';
 import { EIP155_SIGNING_METHODS } from '../types';
 import type { WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
@@ -12,18 +12,9 @@ export class Eip155RequestHandler {
     public walletConnectService: WalletConnectService
   ) {}
 
-  private handleError(topic: string, id: number, e: unknown) {
-    let message = (e as Error).message;
-
-    if (message.includes('User Rejected Request')) {
-      message = getSdkError('USER_REJECTED').message;
-    }
-
+  private handleError({ topic, id, params }: WcSessionRequestEvent, error: unknown) {
     this.walletConnectService
-      .responseRequest({
-        topic,
-        response: formatJsonRpcError(id, message),
-      })
+      .responseRequest({ topic, response: formatJsonRpcError(id, siteError(error, this.state, params)) })
       .catch(() => console.error('Could not answer a WalletConnect request'));
   }
 
@@ -48,14 +39,14 @@ export class Eip155RequestHandler {
           }
           return this.walletConnectService.responseRequest({ topic, response: formatJsonRpcResult(id, payload) });
         })
-        .catch((error) => this.handleError(topic, id, error));
+        .catch((error) => this.handleError(snapshot, error));
     };
     const network = this.state.networkService.networkMap[context.network.name];
     if (snapshot.params.request.method === 'eth_sendTransaction' && !network.active) {
       this.state
         .activateDappNetwork(context.network.name)
         .then(createRequest)
-        .catch((error) => this.handleError(topic, id, error));
+        .catch((error) => this.handleError(snapshot, error));
     } else {
       void createRequest();
     }

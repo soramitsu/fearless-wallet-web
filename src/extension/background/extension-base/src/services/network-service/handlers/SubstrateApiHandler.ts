@@ -104,8 +104,8 @@ export class SubstrateApiHandler {
     delete this.api[key];
     if (!entry) return;
     if (isSora(key) && entry.api && entry.api === SoraApiHandler.getApiInstance()) SoraApiHandler.disconnect();
-    void entry.api?.disconnect().catch(console.warn);
-    void entry.provider?.disconnect().catch(console.warn);
+    void entry.api?.disconnect().catch(() => console.warn('A Substrate connection could not close'));
+    void entry.provider?.disconnect().catch(() => console.warn('A Substrate connection could not close'));
     this.state.subscriptionService.cancelNetworkSubscription(name);
   }
 
@@ -140,8 +140,8 @@ export class SubstrateApiHandler {
 
     const eventListeners: Array<[ApiInterfaceEvents, ProviderInterfaceEmitCb]> = [
       ['connected', () => { if (ownsConnection()) this.onConnected(networkName); }],
-      ['disconnected', () => { if (ownsConnection()) void this.onDisconnected(name).catch(console.warn); }],
-      ['ready', () => { if (ownsConnection()) void this.onReady(networkName).catch(console.warn); }],
+      ['disconnected', () => { if (ownsConnection()) void this.onDisconnected(name).catch(() => console.warn('A Substrate disconnect was not handled')); }],
+      ['ready', () => { if (ownsConnection()) void this.onReady(networkName).catch(() => console.warn('A Substrate connection was not set up')); }],
       ['error', () => null],
     ];
 
@@ -183,13 +183,13 @@ export class SubstrateApiHandler {
     const api = new ApiPromise(genesisHash ? { provider, metadata, noInitWarn: true } : { provider, noInitWarn: true });
     this.api[networkName].api = api;
     this.api[networkName].provider = provider;
-    void replacedApi?.disconnect().catch(console.warn);
-    void replacedProvider?.disconnect().catch(console.warn);
+    void replacedApi?.disconnect().catch(() => console.warn('A replaced Substrate connection could not close'));
+    void replacedProvider?.disconnect().catch(() => console.warn('A replaced Substrate connection could not close'));
     // ApiPromise rejects this even when no balance/signing caller is awaiting readiness yet.
-    void api.isReadyOrError.catch((error) => {
+    void api.isReadyOrError.catch(() => {
       if (this.api[networkName]?.api !== api) return;
       this.api[networkName].apiStatus = NETWORK_STATUS.DISCONNECTED;
-      console.warn('Substrate connection unavailable', networkName, error);
+      console.warn('Substrate connection unavailable');
     });
 
     eventListeners.forEach(([eventName, callback]) => this.api[networkName].api?.on(eventName, callback));
@@ -203,8 +203,6 @@ export class SubstrateApiHandler {
    * runtime was upgraded since has another key, so its new metadata is downloaded and saved in place of the old one.
    */
   private supplyCachedMetadata(network: NetworkJson, api: ApiPromise, runtime: ConnectionRuntime, isCurrent: () => boolean) {
-    const networkName = network.name.toLowerCase();
-
     this.runtimes.set(api, runtime);
     void this.metadataCache.read(runtime.genesisHash).then((cached) => {
       if (!cached || runtime.ready || !isCurrent()) return;
@@ -215,7 +213,7 @@ export class SubstrateApiHandler {
     api.on('error', (error: unknown) => {
       if (!runtime.supplied || !isInitializationError(error)) return;
       runtime.supplied = undefined;
-      console.warn('[Metadata] Saved runtime metadata was not usable; connecting without it', networkName);
+      console.warn('[Metadata] Saved runtime metadata was not usable; connecting without it');
       void this.metadataCache.remove(runtime.genesisHash).then(() => {
         if (isCurrent()) void this.initApi(network, { cachedMetadata: false });
       });
@@ -244,8 +242,8 @@ export class SubstrateApiHandler {
         // The SCALE decoder records the bytes it consumed. Only metadata built from fields needs a size traversal.
         const length = metadata.initialU8aLength || metadata.encodedLength;
         if (isUsableMetadataLength(length)) void this.metadataCache.write(genesisHash, specVersion, metadata.toU8a());
-      } catch (error) {
-        console.warn('[Metadata] Runtime metadata could not be saved', runtime.genesisHash, error);
+      } catch {
+        console.warn('[Metadata] Runtime metadata could not be saved');
       }
     }, METADATA_SAVE_DELAY_MS);
   }
@@ -281,7 +279,7 @@ export class SubstrateApiHandler {
     this.state.balanceService.updateUtilityED(networkName);
     this.state.balanceService
       .updateAssetMinimums(networkName)
-      .catch((error: unknown) => console.warn(`[Balances] ${networkName}: asset minimums not read`, error));
+      .catch(() => console.warn('[Balances] Asset minimums not read'));
   }
 
   async onDisconnected(networkName: NetworkName) {

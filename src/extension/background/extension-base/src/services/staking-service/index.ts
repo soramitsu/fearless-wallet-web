@@ -497,7 +497,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Bond failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Bond failed');
 
       return {
         status: false,
@@ -523,7 +523,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] BondExtra failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] BondExtra failed');
 
       return {
         status: false,
@@ -549,7 +549,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Unbond failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Unbond failed');
 
       return {
         status: false,
@@ -575,7 +575,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Rebond failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Rebond failed');
 
       return {
         status: false,
@@ -601,7 +601,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] WithdrawUnbonded failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] WithdrawUnbonded failed');
 
       return {
         status: false,
@@ -627,7 +627,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Set controller failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Set controller failed');
 
       return {
         status: false,
@@ -653,7 +653,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Nominate failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Nominate failed');
 
       return {
         status: false,
@@ -679,7 +679,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Set payee failed: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Set payee failed');
 
       return {
         status: false,
@@ -707,7 +707,7 @@ export class StakingService {
       if (unknown) return unknown;
       const message = `[STAKING] Payout rewards: ${ex}`;
 
-      console.info(message);
+      console.info('[STAKING] Payout rewards failed');
 
       return {
         status: false,

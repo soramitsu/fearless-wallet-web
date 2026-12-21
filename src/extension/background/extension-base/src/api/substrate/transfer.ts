@@ -48,8 +48,8 @@ export function createExtrinsicTransfer(props: ExtrinsicTransferProps, state: St
       default:
         return api.tx.currencies.transfer(to, ormlOptions, precisionAmount);
     }
-  } catch (e) {
-    console.info('Unable to create extrinsic', e);
+  } catch {
+    console.info('Unable to create extrinsic');
 
     return null;
   }
@@ -149,7 +149,6 @@ export async function makeTransfer({
       callback,
       extrinsic,
       address: from,
-      errorMessage: 'error transfer',
       finalGuard,
     },
     state

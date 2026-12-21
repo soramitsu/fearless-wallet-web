@@ -273,7 +273,7 @@ export default defineComponent({ name: 'YourValidatorsManagement',
       this.approved = null;
       if (closeForm) {
         void this.stakingStore.getMyStakingInfo({ network: this.network })
-          .catch((error) => console.warn('Unable to refresh staking details', error));
+          .catch(() => console.warn('Unable to refresh staking details'));
         this.closeForm();
       }
     },

@@ -27,7 +27,6 @@ interface SignAndSendExtrinsicProps extends Partial<PrepareExternalRequest> {
   callback?: HandleBasicTx;
   txState?: BasicTxResponse;
   address: string;
-  errorMessage: string;
   apiProps: ApiProps;
   chainId: string;
   /** The network's name: a cross-chain send from it is recorded under it, and holds this send back too. */
@@ -50,7 +49,6 @@ export const signAndSendExtrinsic = async (
     callback,
     chainId,
     network,
-    errorMessage,
     extrinsic,
     txState = {},
     isMobile,
@@ -121,7 +119,7 @@ export const signAndSendExtrinsic = async (
         },
       });
     } catch (e) {
-      console.error(errorMessage);
+      console.error('Unable to send the extrinsic');
 
       if ((e as Error).message.includes('Invalid Transaction: Inability to pay some fees , e.g. account balance too low'))
         txState.errors = [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message: (e as Error).message }];

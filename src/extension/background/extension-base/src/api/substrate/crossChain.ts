@@ -394,9 +394,9 @@ async function signAndTrackCrossChain(
 
   const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic);
   if (settlesCrossChainSendRecord(outcome)) {
-    await ledger.clear(address, props.routeId, record.hash).catch((error: unknown) => {
+    await ledger.clear(address, props.routeId, record.hash).catch(() => {
       // The record stays and is resolved from the chain on the next send of this route.
-      console.warn('Unable to clear a resolved cross-chain send record', error);
+      console.warn('Unable to clear a resolved cross-chain send record');
     });
   }
 

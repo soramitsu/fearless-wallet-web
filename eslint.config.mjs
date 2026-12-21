@@ -75,6 +75,25 @@ export default [
     },
   },
   {
+    // The console is not private: page.js runs inside each website and prints to that site's console, and people paste
+    // console output into reports. The wallet prints fixed text only: no address, amount, transaction, key, error or
+    // payload.
+    files: ['src/**/*.{ts,tsx,vue}'],
+    rules: {
+      'no-restricted-syntax': [
+        'error',
+        {
+          selector: "CallExpression[callee.object.name='console'] > :not(Literal, TemplateLiteral[expressions.length=0]).arguments",
+          message: 'Print fixed text only: a console argument must be a string literal, never a value or an error.',
+        },
+        {
+          selector: "MemberExpression[object.name='console']:not(CallExpression > MemberExpression.callee)",
+          message: 'Do not pass a console method as a callback: it prints whatever it is given. Log a fixed line instead.',
+        },
+      ],
+    },
+  },
+  {
     files: ['tests/**/*.ts', 'tests/**/*.tsx'],
     languageOptions: {
       globals: {

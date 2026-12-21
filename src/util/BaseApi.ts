@@ -7,7 +7,6 @@ import type { Wallet } from '@/stores';
 import type { ExtrinsicEra } from '@polkadot/types/interfaces';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 import { ETHEREUM_NETWORKS, NATIVE_ETHEREUM_NETWORKS, SUBSTRATE_ETHEREUM_NETWORKS } from '@/consts/networks';
-import { IS_PRODUCTION } from '@/consts/global';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { isSameString } from '@/helpers';
@@ -222,9 +221,7 @@ export default class BaseApi {
       if (!isEthereumNetwork) BaseApi.encodeAddress(publicKey);
 
       return true;
-    } catch (e) {
-      if (!IS_PRODUCTION) console.info(e);
-
+    } catch {
       return false;
     }
   }

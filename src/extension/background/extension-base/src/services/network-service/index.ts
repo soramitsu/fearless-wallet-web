@@ -138,7 +138,7 @@ export class NetworkService {
         if (minamoto && isSameString(name, 'SORA Nexus')) this.selectedNetworks[address] = minamoto.displayName;
       }
       this.selectedNetworksRead = true;
-    }, (error) => console.warn('Network selections could not be read', error));
+    }, () => console.warn('Network selections could not be read'));
   }
 
   get networkValues() {
@@ -245,7 +245,7 @@ export class NetworkService {
     this.registryAlarmUpdate = this.registryAlarmUpdate.then(async () => {
       if (this.registryAvailable && this.cacheReadable) await alarms.clear(REGISTRY_RETRY_ALARM);
       else if ((await alarms.get(REGISTRY_RETRY_ALARM))?.periodInMinutes !== 1) await alarms.create(REGISTRY_RETRY_ALARM, { periodInMinutes: 1 });
-    }).catch((error) => console.warn('Registry retry alarm could not be updated', error));
+    }).catch(() => console.warn('Registry retry alarm could not be updated'));
   }
 
   retryRegistryIfNeeded(): Promise<boolean> {
@@ -270,14 +270,13 @@ export class NetworkService {
     try {
       const { data } = await axios.get<unknown>(URLS.CHAINS, { timeout: 10000 });
       if (!Array.isArray(data)) throw new Error('The network registry is not a list');
-      const rows = data.flatMap((network, index): NetworkJson[] => {
-        const name = network && typeof network.name === 'string' ? network.name : `#${index}`;
+      const rows = data.flatMap((network): NetworkJson[] => {
         if (!isUsableRegistryNetwork(network)) {
-          this.logger.warn(`Skipping malformed network registry entry ${name}`);
+          this.logger.warn('Skipping a malformed network registry entry');
           return [];
         }
         const accepted = productionRegistryNetwork(network);
-        if (!accepted) this.logger.warn(`Skipping network registry entry ${name}: none of its nodes uses TLS`);
+        if (!accepted) this.logger.warn('Skipping a network registry entry: none of its nodes uses TLS');
         return accepted ? [accepted] : [];
       });
       if (!rows.length) throw new Error('No usable registry networks');
@@ -296,8 +295,8 @@ export class NetworkService {
         delete this.networkMap[name];
       }
       remote = true;
-    } catch (error) {
-      console.warn('Network registry unavailable; using cached and bundled networks', error);
+    } catch {
+      console.warn('Network registry unavailable; using cached and bundled networks');
       // Cached custom networks are usable locally but never become an authoritative discovery registry.
       // A cache written by an earlier build may still list plain-text registry nodes.
       networks = Object.values({ ...networksFromStorage, ...this.networkMap }).filter(usableNetwork)
@@ -415,9 +414,9 @@ export class NetworkService {
     try {
       const stored = await withDeadline(this.networkMapStore.getAndWait('NetworkMap'), 5000, 'Network cache read timed out');
       return Object.fromEntries(Object.values(stored ?? {}).filter(usableNetwork).map((network) => [network.name, network]));
-    } catch (error) {
+    } catch {
       this.cacheReadable = false;
-      console.warn('Network cache unavailable; rebuilding network catalog', error);
+      console.warn('Network cache unavailable; rebuilding network catalog');
       return undefined;
     }
   }
@@ -445,7 +444,7 @@ export class NetworkService {
       }
       return retained;
     }, () => this.networkMapStore.getSubject().next(this.networkMap), false)
-      .catch((error) => console.warn('Network catalog could not be saved', error));
+      .catch(() => console.warn('Network catalog could not be saved'));
   }
 
   saveSelectedNetworks() {
@@ -524,10 +523,7 @@ export class NetworkService {
       if (singleNetwork) uniqNetworks.add(singleNetwork);
     });
 
-    this.logger.log(
-      'Set active networks',
-      Array.from(uniqNetworks).map(({ name }) => name)
-    );
+    this.logger.log('Set active networks');
 
     return Array.from(uniqNetworks);
   }
@@ -638,7 +634,7 @@ export class NetworkService {
         // initApi closes the connection it replaces.
         await this.substrateApiHandler.initApi(network);
       }
-    } catch (error) { console.warn('Saved network connection is unavailable', error); }
+    } catch { console.warn('Saved network connection is unavailable'); }
   }
 
   async toggleFavoriteNetwork(name: string, address: string, desired?: boolean): Promise<void> {

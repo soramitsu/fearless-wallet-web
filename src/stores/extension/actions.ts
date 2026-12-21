@@ -523,8 +523,6 @@ export const actions: Actions = {
   async subscribeWcSessions() {
     const callback = (requests: WalletConnectSessions) => {
       this.setRequest({ type: 'wcSessions', requests });
-
-      console.info(requests, 'WC sessions');
     };
 
     return walletConnectSessionsSubscribe(callback);

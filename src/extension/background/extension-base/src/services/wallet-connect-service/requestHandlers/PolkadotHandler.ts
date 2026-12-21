@@ -17,7 +17,7 @@ export class PolkadotHandler {
     if (message.includes('User Rejected Request')) message = getSdkError('USER_REJECTED').message;
     this.walletConnectService
       .responseRequest({ topic, response: formatJsonRpcError(id, message) })
-      .catch(console.error);
+      .catch(() => console.error('Could not answer a WalletConnect request'));
   }
 
   public handleRequest(requestEvent: WcSessionRequestEvent) {

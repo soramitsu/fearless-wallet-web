@@ -4,7 +4,6 @@ import {
   type PolkadotSigningContext,
 } from '@extension-base/services/wallet-connect-service/polkadotSigningContext';
 import { BehaviorSubject } from 'rxjs';
-import { logger as createLogger } from '@polkadot/util/logger';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import RequestBytesSign from '@extension-base/signers/RequestBytesSign';
@@ -12,7 +11,6 @@ import RequestExtrinsicSign from '@extension-base/signers/RequestExtrinsicSign';
 import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import { captureSubstrateSigningContext, validateSubstrateSigningContext } from './substrateSigningContext';
 import { captureSubstrateSigningAccount, validateSubstrateSigningAccount } from './substrateSigningAccount';
-import type { Logger } from '@polkadot/util/types';
 import type {
   SignRequest,
   ResponseSigning,
@@ -25,16 +23,13 @@ import type State from '@extension-base/background/handlers/State';
 import { withDeadline } from '@/bootstrap/boundedAttempts';
 
 export class SubstrateRequestHandler {
-  readonly logger: Logger;
   private readonly substrateRequests: Record<string, SignRequest> = {};
   public readonly signSubject = new BehaviorSubject<SigningRequest[]>([]);
 
   constructor(
     private readonly requestService: RequestService,
     public readonly state: State
-  ) {
-    this.logger = createLogger('SubstrateRequestHandler');
-  }
+  ) {}
 
   public getSignRequest(id: string): SignRequest | undefined {
     return this.substrateRequests[id];
@@ -189,7 +184,6 @@ export class SubstrateRequestHandler {
         },
         reject: (error) => {
           if (complete()) {
-            this.logger.log(error);
             reject(error);
           }
         },

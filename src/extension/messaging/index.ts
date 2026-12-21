@@ -44,7 +44,7 @@ function connectCallback(data: Message['data']) {
   if (!handler) {
     // Web replies share a channel across windows. Each window only consumes its
     // own session's request ids, including after reloading or switching wallets.
-    if (IS_EXTENSION) console.warn('Unknown wallet response id', data.id);
+    if (IS_EXTENSION) console.warn('Unknown wallet response id');
 
     return;
   }
@@ -103,7 +103,7 @@ function connectWeb() {
 }
 
 function connect() {
-  console.info('Connecting to background script', PORT_EXTENSION);
+  console.info('Connecting to background script');
 
   if (IS_EXTENSION) connectExtension();
   else connectWeb();

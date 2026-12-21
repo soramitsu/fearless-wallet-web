@@ -37,10 +37,6 @@ function networkAccount(network: string, address?: string, ethereumAddress?: str
   return address && isEthereumAddress(address) ? undefined : address;
 }
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function toCodecValue(value: unknown): CodecValue {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return value;
 
@@ -198,7 +194,7 @@ export default class SubstrateBalanceService {
 
     const unsubList = assets.map(({ precision, symbol, id, type }) => {
       // An error keeps a cached amount but no longer shows it as current (setBalanceItem).
-      const setFailed = (err: unknown) => {
+      const setFailed = () => {
         state.balanceService.setBalanceItem(
           networkKey,
           {
@@ -210,7 +206,7 @@ export default class SubstrateBalanceService {
           state.keyringService.getSubstrateAddress(address)
         );
 
-        console.warn(getErrorMessage(err), networkKey);
+        console.warn('A Substrate balance could not be read');
       };
 
       try {
@@ -264,8 +260,8 @@ export default class SubstrateBalanceService {
         const sub = entry(...args).subscribe({ next: onBalanceFetch, error: setFailed });
 
         return () => sub.unsubscribe();
-      } catch (err: unknown) {
-        setFailed(err);
+      } catch {
+        setFailed();
 
         return mockUnsubFn;
       }

@@ -182,7 +182,7 @@ describe('local transfer reset ownership', () => {
     const api = { genesisHash, registry: {}, rpc: { system: { accountNextIndex: async () => { nonceRead = true; return 0; } } } };
     const extrinsic = { registry: api.registry, signAsync: vi.fn(), send: vi.fn() };
     await expect(signAndSendExtrinsic({ address: 'public address', apiProps: { api } as never, chainId: CHAIN_ID,
-      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture', finalGuard }, state, noSendsInDoubt()))
+      extrinsic: extrinsic as never, isMobile: false, finalGuard }, state, noSendsInDoubt()))
       .rejects.toThrow('Public changed reviewed route');
     expect(extrinsic.signAsync).not.toHaveBeenCalled();
     expect(extrinsic.send).not.toHaveBeenCalled();
@@ -243,7 +243,7 @@ describe('local transfer reset ownership', () => {
       return 0;
     } } } };
     await expect(signAndSendExtrinsic({ address: 'public address', apiProps: { api } as never, chainId: CHAIN_ID,
-      extrinsic: extrinsic as never, isMobile: false, errorMessage: 'Public fixture' }, state, noSendsInDoubt()))
+      extrinsic: extrinsic as never, isMobile: false }, state, noSendsInDoubt()))
       .rejects.toThrow('Wallet changed during transfer');
     expect(extrinsic.send).not.toHaveBeenCalled();
     if (boundary !== 'signature completion') expect(sign).not.toHaveBeenCalled();

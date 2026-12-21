@@ -190,7 +190,7 @@ describe('the extension worker sleeping between uses', () => {
     await vi.advanceTimersByTimeAsync(1);
 
     expect(worker.handled).toEqual(['eth_chainId']);
-    expect(warn).toHaveBeenCalledWith('Site request handled before the wallet reconnected', expect.any(Error));
+    expect(warn).toHaveBeenCalledWith('Site request handled before the wallet reconnected');
   });
 });
 

@@ -189,8 +189,8 @@ export default defineComponent({ name: 'StakingPage',
       this.isLoading = true;
       try {
         await this.stakingStore.getStakingParams({ delay });
-      } catch (error) {
-        console.warn('Unable to refresh staking details', error);
+      } catch {
+        console.warn('Unable to refresh staking details');
       } finally {
         this.isLoading = false;
       }

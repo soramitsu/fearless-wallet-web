@@ -299,6 +299,6 @@ describe('Substrate connections and saved runtime metadata', () => {
     io.apis[0].emit('ready');
     await vi.advanceTimersByTimeAsync(METADATA_SAVE_DELAY_MS);
     expect(storage.put).not.toHaveBeenCalled();
-    expect(warn).toHaveBeenCalledWith('[Metadata] Runtime metadata could not be saved', GENESIS, expect.any(Error));
+    expect(warn).toHaveBeenCalledWith('[Metadata] Runtime metadata could not be saved');
   });
 });

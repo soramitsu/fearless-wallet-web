@@ -494,7 +494,7 @@ export default defineComponent({ name: 'MainStakingForm',
       this.approved = null;
       if (!closeForm) return;
       if (from === this.accountsStore.selectedWallet.address)
-        void this.stakingStore.getMyStakingInfo({ network: networkName }).catch((error) => console.warn('Unable to refresh staking details', error));
+        void this.stakingStore.getMyStakingInfo({ network: networkName }).catch(() => console.warn('Unable to refresh staking details'));
       this.closeForm();
     },
     updateAmount(amount: string) {

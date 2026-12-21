@@ -144,8 +144,8 @@ export default class SolanaRequestHandler {
       (queued) => {
         const capturedTransaction = queued.transactionBase64!;
         if (simulateTransaction)
-          this.updateSignAndSendSimulation(queued, capturedTransaction, simulateTransaction).catch(console.error);
-        if (estimateFee) this.updateSignAndSendFee(queued, capturedTransaction, estimateFee).catch(console.error);
+          this.updateSignAndSendSimulation(queued, capturedTransaction, simulateTransaction).catch(() => console.error('The Solana simulation could not be updated'));
+        if (estimateFee) this.updateSignAndSendFee(queued, capturedTransaction, estimateFee).catch(() => console.error('The Solana fee could not be updated'));
       },
       signal
     );

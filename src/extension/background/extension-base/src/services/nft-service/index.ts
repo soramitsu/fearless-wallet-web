@@ -64,7 +64,7 @@ export class NftService {
       this.sdks[network] = new AlchemyNftController(network, chainId, this, this.state);
     });
 
-    void this.loadSettings().catch((error) => console.info('Unable to load NFT settings', error));
+    void this.loadSettings().catch(() => console.info('Unable to load NFT settings'));
   }
 
   private async readSettings() {
@@ -168,7 +168,7 @@ export class NftService {
         chains[chainId] = stampNftState(filtered, now);
         sdk.timespan[owner] = now;
         if (this.state.currentAccount?.ethereumAddress?.toLowerCase() === owner) this.publishNfts();
-      }).catch((error) => {
+      }).catch(() => {
         if (!isCurrent()) return;
         delete sdk.timespan[owner];
         const previous = this.nftMap[owner]?.[chainId];
@@ -176,7 +176,7 @@ export class NftService {
           this.nftMap[owner][chainId] = markNftStateStale(previous);
           if (this.state.currentAccount?.ethereumAddress?.toLowerCase() === owner) this.publishNfts();
         }
-        console.info(error);
+        console.info('NFTs could not be read');
       }).finally(() => {
         if (isCurrent()) requests.delete(chainId);
       });

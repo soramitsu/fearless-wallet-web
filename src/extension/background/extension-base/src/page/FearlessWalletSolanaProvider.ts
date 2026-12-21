@@ -647,8 +647,8 @@ export function registerSolanaWalletStandard(wallet: FWSolanaProvider): void {
   const register = (api: WalletStandardRegisterApi): void => {
     try {
       api.register(wallet);
-    } catch (error) {
-      console.error('Unable to register Fearless Wallet Solana provider', error);
+    } catch {
+      console.error('Unable to register Fearless Wallet Solana provider');
     }
   };
 

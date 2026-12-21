@@ -218,10 +218,10 @@ export default class BalanceService {
 
     return this.enqueueBalanceStorageMutation((stored) =>
       this.updateBalanceStorage(networkKey, address, itemSnapshot, stored)
-    ).catch((e) => {
+    ).catch(() => {
       // This scan cannot confirm its saved balances if an intermediate cache update was lost.
       if (scan) scan.failed = true;
-      console.warn(e);
+      console.warn('A balance could not be saved');
     });
   }
 
@@ -553,8 +553,8 @@ export default class BalanceService {
           };
 
           if (details.isSome) minimums.set(id, details.unwrap().minBalance.toString());
-        } catch (error) {
-          console.warn(`[Balances] ${network.name}: could not read the minimum balance of ${id}`, error);
+        } catch {
+          console.warn('[Balances] Could not read the minimum balance of an asset');
         }
       })
     );
@@ -837,7 +837,7 @@ export default class BalanceService {
       this.balanceMap[accountAddress] = this.balanceMap[accountAddress].filter((group) => group !== existing.group);
     }
 
-    void this.deleteBalanceStore(networkKey, removed, accountAddress).catch((error) => console.warn(error));
+    void this.deleteBalanceStore(networkKey, removed, accountAddress).catch(() => console.warn('A removed EVM token balance could not be deleted'));
     this.schedulePublish();
   }
 

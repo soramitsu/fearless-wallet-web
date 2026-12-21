@@ -5,6 +5,7 @@ import {
   type Port,
   type RequestTypes,
 } from '@extension-base/background/types/types';
+import { captureConsole } from '../helpers/consoleOutput';
 import type State from '@extension-base/background/handlers/State';
 import { crossChainQuoteTokens } from '@/cross-chain/quoteTokens';
 import { CrossChainPreviousSendUnresolvedError } from '@/cross-chain/sendLedger';
@@ -188,6 +189,28 @@ describe('cross-chain background handler', () => {
 
     await expect(extension.handle('send', 'pri(accounts.makeCrossChain)', request())).resolves.toEqual(expected);
     expect(updates).toEqual([expected]);
+  });
+
+  it('prints nothing about a send that succeeded', async () => {
+    const lines = captureConsole();
+    const { extension } = setup();
+    crossChain.makeCrossChain.mockResolvedValue({ status: true, transactionHash: HASH });
+
+    await expect(extension.handle('send', 'pri(accounts.makeCrossChain)', request())).resolves.toMatchObject({ status: true });
+    expect(lines).toEqual([]);
+  });
+
+  it('prints one fixed line about a send that failed, not its error', async () => {
+    const lines = captureConsole();
+    const { extension } = setup();
+    const message = `Dispatch of 1 DOT from ${ADDRESS} failed: ${HASH}`;
+    crossChain.makeCrossChain.mockRejectedValue(new Error(message));
+
+    await expect(extension.handle('send', 'pri(accounts.makeCrossChain)', request())).resolves.toMatchObject({
+      status: false,
+      errors: [{ code: TransferErrorCode.CROSSCHAIN_ERROR, message }],
+    });
+    expect(lines).toEqual([['error', 'Cross-chain send failed']]);
   });
 
   it('reports a signing rejection without an error object instead of throwing a TypeError', async () => {

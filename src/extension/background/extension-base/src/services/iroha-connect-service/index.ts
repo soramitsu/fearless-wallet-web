@@ -821,8 +821,8 @@ export class IrohaConnectService {
     this.stateSubject.next(snapshot);
     try {
       this.onStateChange(snapshot, previous);
-    } catch (error) {
-      console.error('Unable to update the IrohaConnect request UI.', error);
+    } catch {
+      console.error('Unable to update the IrohaConnect request UI.');
     }
   }
 }

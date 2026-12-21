@@ -155,7 +155,7 @@ export default abstract class BaseWebStore<T> {
 
     this.readFromDB(key)
       .then((value) => update(value as T))
-      .catch((error) => console.error('Error reading from database:', error));
+      .catch(() => console.error('Error reading from database'));
   }
 
   public remove(_key: string, update?: () => void): void {

@@ -27,16 +27,16 @@ const initialize = retryableInitialization(async () => {
   // security notice must never keep the wallet from starting.
   try {
     await state.legacyExposureService.init();
-  } catch (error) {
-    console.error('Security notice state could not be prepared', error);
+  } catch {
+    console.error('Security notice state could not be prepared');
   }
   if (!KeyringStoreWeb.readOnly) await MigrationService.start();
   // The web wallet has no install event, so start-up is where a missing selection is repaired.
   // A failure here must not keep the wallet from starting.
   try {
     if (!KeyringStoreWeb.readOnly) await state.ensureCurrentAccount();
-  } catch (error) {
-    console.error('Default account could not be selected', error);
+  } catch {
+    console.error('Default account could not be selected');
   }
 });
 

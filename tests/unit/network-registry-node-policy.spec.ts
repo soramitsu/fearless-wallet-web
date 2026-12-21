@@ -135,7 +135,9 @@ describe('remote registry in a production build', () => {
     expect(service.networkMap.Polkadot.currentProvider).toBe('wss://rpc.polkadot.io');
     expect(service.networkMap.Ethereum.nodes.map(({ url }) => url)).toEqual(['https://eth.example']);
     expect(service.networkMap).not.toHaveProperty('Kusama');
-    expect(warn.mock.calls.flat().join(' ')).toContain('Kusama');
+    const skipped = warn.mock.calls.filter((line) => line.includes('Skipping a network registry entry: none of its nodes uses TLS'));
+    expect(skipped).toHaveLength(1);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('Kusama');
     warn.mockRestore();
   });
 

@@ -416,8 +416,8 @@ export class EipService {
         default:
           return this.performWeb3Method(id, url, request);
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      console.error('The EVM request failed');
     }
   }
 }

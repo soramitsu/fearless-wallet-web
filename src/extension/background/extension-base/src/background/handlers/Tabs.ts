@@ -196,13 +196,13 @@ export default class Tabs {
     };
 
     const accountSubscription = this.state.keyringService.accountSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const addressSubscription = this.state.keyringService.addressSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const authSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
 
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
@@ -283,13 +283,13 @@ export default class Tabs {
     };
 
     const accountSubscription = this.state.keyringService.accountSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const addressSubscription = this.state.keyringService.addressSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const authSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
 
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
@@ -383,14 +383,14 @@ export default class Tabs {
         accounts: this.state.keyringService.addressSubject.value,
       });
       const allAccounts = [...transformedAccounts, ...transformedMobileAccount];
-      void Promise.resolve(chrome.storage.local.set({ transformAccounts: allAccounts })).catch(console.error);
+      void Promise.resolve(chrome.storage.local.set({ transformAccounts: allAccounts })).catch(() => console.error('Could not save the site account list'));
       const auths = await this.filterForAuthorizedAccounts(allAccounts, url);
       const payload = JSON.stringify(auths);
       if (subscription.closed || revision !== publishRevision || payload === previousPayload) return;
       previousPayload = payload;
       cb(auths);
     };
-    const update = () => { void publish().catch(console.error); };
+    const update = () => { void publish().catch(() => console.error('Could not publish the site accounts')); };
     subscription.add(this.state.keyringService.accountSubject.subscribe(update));
     subscription.add(this.state.keyringService.addressSubject.subscribe(update));
     subscription.add(this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(update));

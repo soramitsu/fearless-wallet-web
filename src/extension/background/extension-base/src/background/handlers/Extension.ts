@@ -502,13 +502,13 @@ export default class Extension extends FWExtensionBase {
       await this.state.walletConnectService.removeSessions(address, removedEthereumAddress);
 
       try { await this.state.keyringService.forgetAccount(address, beforeRemoval, assertCurrent); }
-      catch (error) { console.error(error); return false; }
+      catch { console.error('Could not forget the account'); return false; }
       // Pages connected to a removed TON wallet hear a disconnect.
-      await this.state.tonConnectService?.forgetAddress(address).catch(console.error);
+      await this.state.tonConnectService?.forgetAddress(address).catch(() => console.error('Could not disconnect the removed TON wallet'));
     } else {
       if (typeof topic === 'string') await this.state.walletConnectDappService.disconnect(topic);
       try { await this.state.keyringService.forgetAddress(address, beforeRemoval, assertCurrent); }
-      catch (error) { console.error(error); return false; }
+      catch { console.error('Could not forget the address'); return false; }
     }
 
     const isWasCurrentAccount = clearedSelection && !this.state.currentAccount &&
@@ -603,9 +603,9 @@ export default class Extension extends FWExtensionBase {
   universalWalletPasswordStatus({ address }: RequestUniversalWalletPasswordAccount): UniversalWalletPasswordStatus {
     try {
       return this.state.keyringService.universalWalletPasswordStatus(address);
-    } catch (error) {
+    } catch {
       // An account waiting for its password, or one the phrase cannot open, has nothing to offer here yet.
-      console.warn('Universal Wallet password status unavailable', error);
+      console.warn('Universal Wallet password status unavailable');
 
       return { state: 'none' };
     }
@@ -1898,7 +1898,7 @@ export default class Extension extends FWExtensionBase {
 
         return { maxAmount: bitcoin.maxSendable, destEstimateFee: '0', estimateFee: bitcoin.fee, errors, bitcoin };
       } catch (e) {
-        console.info(e);
+        console.info('The Bitcoin transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -1926,7 +1926,7 @@ export default class Extension extends FWExtensionBase {
           getIrohaTransferFrameBytes
         );
       } catch (e) {
-        console.info(e);
+        console.info('The Iroha transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -1959,7 +1959,7 @@ export default class Extension extends FWExtensionBase {
 
         return { destEstimateFee: '0', estimateFee: quotedFee, maxAmount: solana.maxSendable, errors, solana };
       } catch (e) {
-        console.info(e);
+        console.info('The Solana transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -2527,24 +2527,10 @@ export default class Extension extends FWExtensionBase {
 
     try {
       response = await makeCrossChain(params, this.state);
-
-      console.info(
-        `
-        CrossChain ${response.status ? 'included' : response.outcome ?? 'failed'}: ${amount} ${tokenBalance.symbol}
-        [${originNet}] => [${destinationNet}]
-        from ${from}
-        to ${to}
-      `
-      );
     } catch (ex) {
       const message = ex instanceof Error ? ex.message : String(ex);
 
-      console.error(
-        `
-        CrossChain error:
-        ${message}
-      `
-      );
+      console.error('Cross-chain send failed');
 
       response = {
         status: false,
@@ -2971,7 +2957,7 @@ export default class Extension extends FWExtensionBase {
     reason: SdkErrorKey
   ): Promise<NotificationResponse> {
     if (!isProposalExpired(request.request.params))
-      await this.state.walletConnectService.rejectSession(request.request.id, reason).catch(console.error);
+      await this.state.walletConnectService.rejectSession(request.request.id, reason).catch(() => console.error('Could not refuse the WalletConnect proposal'));
     request.reject(new Error('Unsupported chain'));
 
     return {

@@ -114,8 +114,8 @@ export default class BitcoinBalanceService {
       );
 
       return aggregateBitcoinDiscoveryBalance(discovery.addresses).totalSats > 0 ? 'funded' : 'empty';
-    } catch (error) {
-      console.warn('Bitcoin funds probe failed', error);
+    } catch {
+      console.warn('Bitcoin funds probe failed');
 
       return 'unknown';
     }
@@ -209,8 +209,8 @@ export default class BitcoinBalanceService {
           await this.state.balanceService.updateBalanceStore(network.name, cleanBalanceItem, accountAddress);
 
           return { assetId: asset.id, balance: fallbackBalanceString, network: network.name };
-        } catch (fallbackError) {
-          console.warn('Bitcoin seed mismatch; unable to refresh the first receive address', fallbackError);
+        } catch {
+          console.warn('Bitcoin seed mismatch; unable to refresh the first receive address');
           await this.deleteStoredBitcoinBalance(accountAddress, network, asset.id);
           this.setNativeBalance(accountAddress, network, undefined, APIItemState.ERROR, undefined, false);
 
@@ -220,7 +220,7 @@ export default class BitcoinBalanceService {
       const cachedBalances = this.markCachedBalancesErrored(accountAddress, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Bitcoin balance, keeping cached balances', error);
+        console.warn('Failed to fetch Bitcoin balance, keeping cached balances');
 
         return cachedBalances[0];
       }
@@ -234,7 +234,7 @@ export default class BitcoinBalanceService {
         !(error instanceof Error && error.message === 'bitcoin_account_seed_mismatch')
       );
 
-      console.warn('Failed to fetch Bitcoin balance', error);
+      console.warn('Failed to fetch Bitcoin balance');
 
       return { assetId: asset.id, balance: '0', network: network.name };
     }
@@ -338,7 +338,7 @@ export default class BitcoinBalanceService {
   ): Promise<void> {
     await Promise.resolve(
       this.state.balanceService.deleteBalanceStore(network.name, { id: assetId }, accountAddress)
-    ).catch((error) => console.warn('Unable to delete stale Bitcoin balance storage', error));
+    ).catch(() => console.warn('Unable to delete stale Bitcoin balance storage'));
   }
 
   private getBitcoinNetworks(networks: string[]): NetworkJson[] {

@@ -22,10 +22,10 @@ export function withErrorLog(fn: () => unknown): void {
     const p = fn();
 
     if (p && typeof p === 'object' && typeof (p as Promise<unknown>).catch === 'function') {
-      (p as Promise<unknown>).catch(console.error);
+      (p as Promise<unknown>).catch(() => console.error('A background task failed'));
     }
-  } catch (e) {
-    console.error(e);
+  } catch {
+    console.error('A background task failed');
   }
 }
 

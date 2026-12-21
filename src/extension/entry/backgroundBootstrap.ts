@@ -14,7 +14,7 @@ export interface BackgroundRuntime {
 }
 
 export function registerBackgroundListeners(api: typeof chrome, ready: Promise<BackgroundRuntime>): void {
-  const reportError = (error: unknown) => console.error('Background event failed', error);
+  const reportError = () => console.error('Background event failed');
   void ready.catch(reportError);
   const dispatch = (action: (runtime: BackgroundRuntime) => unknown) => {
     void ready.then(action).catch(reportError);

@@ -3,12 +3,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keyring } from '@polkadot/keyring';
 import { WalletConnectClient as WalletConnect } from '@extension-base/services/wallet-connect-service/protocol/client';
 import { checkIfDenied } from '@polkadot/phishing';
+import { makeError } from 'ethers';
 import { WalletConnectService as LiveWalletConnectService } from '@extension-base/services/wallet-connect-service';
 import { cryptoWaitReady, decodeAddress, encodeAddress, signatureVerify } from '@polkadot/util-crypto';
 import { wrapBytes } from '@polkadot/extension-dapp/wrapBytes';
 import Extension from '@extension-base/background/handlers/Extension';
 import { PolkadotHandler } from '@extension-base/services/wallet-connect-service/requestHandlers/PolkadotHandler';
 import { SubstrateRequestHandler } from '@extension-base/services/request-service/handlers/SubstrateRequestHandler';
+import { captureConsole } from '../helpers/consoleOutput';
 import { sessionStorage } from '../helpers/session-storage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
@@ -460,6 +462,40 @@ describe('live incoming WalletConnect lifecycle', () => {
     state.walletConnectService = live;
     return { live, listeners, client };
   }
+  it('prints nothing of a relay ping or event', () => {
+    const lines = captureConsole();
+    const { listeners } = liveService();
+
+    listeners.session_ping?.({ id: 7, topic } as never);
+    listeners.session_event?.({
+      id: 8,
+      topic,
+      params: { chainId: 'eip155:1', event: { name: 'accountsChanged', data: [`0x${'11'.repeat(20)}`] } },
+    } as never);
+    expect(lines).toEqual([]);
+  });
+
+  it('prints fixed lines about a request it could not handle, not the ethers error with its transaction', async () => {
+    const { live, listeners } = liveService();
+    // Public test values, standing for the account, the recipient and the amount of a refused send.
+    const transaction = { from: `0x${'11'.repeat(20)}`, to: `0x${'22'.repeat(20)}`, value: '0x115f0bbf9c1a5000' };
+    const error = makeError('could not coalesce error', 'UNKNOWN_ERROR', { transaction } as never);
+    const addNotSupportWCRequest = vi.fn();
+    Object.assign(live, { eip155RequestHandler: { handleRequest: () => { throw error; } }, requestService: { addNotSupportWCRequest } });
+    const lines = captureConsole();
+
+    listeners.session_request({
+      id: 11,
+      topic,
+      params: { chainId: 'eip155:1', request: { method: 'eth_sendTransaction', params: [transaction] } },
+    } as never);
+    await vi.waitFor(() => expect(respond).toHaveBeenCalled());
+
+    expect(respond.mock.calls.at(-1)?.[0]).toMatchObject({ topic, response: { id: 11, error: { message: error.message } } });
+    expect(addNotSupportWCRequest).toHaveBeenCalledOnce();
+    expect(lines).toEqual([['info', 'A WalletConnect request could not be handled']]);
+  });
+
   it.each(['session_delete', 'session_expire', 'disconnect'])(
     'retires %s before a stale SDK session can authorize again',
     async (kind) => {

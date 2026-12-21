@@ -24,7 +24,7 @@ export class Eip155RequestHandler {
         topic,
         response: formatJsonRpcError(id, message),
       })
-      .catch(console.error);
+      .catch(() => console.error('Could not answer a WalletConnect request'));
   }
 
   public handleRequest(requestEvent: WcSessionRequestEvent) {

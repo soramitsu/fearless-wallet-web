@@ -152,8 +152,8 @@ export class SubscriptionService {
           if (port) port.postMessage({ id, subscription });
           // The web wallet sends each update to the window that subscribed, never to every window.
           else postWebReply({ id, subscription });
-        } catch (error) {
-          console.info('Error occurred while trying to post message', error);
+        } catch {
+          console.info('Error occurred while trying to post message');
 
           this.cancelSubscription(id, port);
         }
@@ -271,8 +271,6 @@ export class SubscriptionService {
     if (!this.serviceInfoSubscription)
       this.serviceInfoSubscription = this.state.serviceInfoSubject.subscribe({
         next: (serviceInfo) => {
-          console.info('serviceInfo', serviceInfo);
-
           this.state.timeoutService.lazyNext(
             'updateServiceInfo',
             () => {
@@ -500,7 +498,7 @@ export class SubscriptionService {
           only: new Set([ecosystem]),
           force,
         })
-        .catch(() => this.logger.error(`Unable to refresh ${ecosystem} balances`))
+        .catch(() => this.logger.error('Unable to refresh balances'))
         .finally(() => {
           if (this.polls.get(ecosystem) === read) this.polls.delete(ecosystem);
         });

@@ -370,7 +370,7 @@ export default defineComponent({ name: 'PendingRewardForm',
       if (closeForm) {
         if (claim?.tx.from === this.accountsStore.selectedWallet.address)
           void this.stakingStore.getMyStakingInfo({ network: claim.tx.networkName })
-            .catch((error) => console.warn('Unable to refresh staking details', error));
+            .catch(() => console.warn('Unable to refresh staking details'));
         this.closeForm();
       } else void this.loadRewards();
     },

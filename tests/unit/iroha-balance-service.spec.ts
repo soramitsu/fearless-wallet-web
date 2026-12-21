@@ -869,7 +869,7 @@ describe('IrohaBalanceService', () => {
         'https://minamoto.sora.org/v1/accounts/capabilities',
         expect.objectContaining({ method: 'GET', redirect: 'error' })
       );
-      expect(warn).toHaveBeenCalledWith(expect.any(String), expect.objectContaining({ message: 'iroha_network_reset' }));
+      expect(warn).toHaveBeenCalledWith('Failed to fetch Iroha balance, keeping cached balances');
       expect(cached.balances[0]).toMatchObject({ state: APIItemState.ERROR, total: '7' });
     } finally {
       vi.unstubAllGlobals();

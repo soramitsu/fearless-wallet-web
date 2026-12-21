@@ -247,7 +247,7 @@ describe('tab account discovery and subscription lifecycle', () => {
       expect(initial.map((item: { address: string }) => item.address)).toEqual(['public-substrate', 'mobile']);
       grants[url].isAllowed = false; authorization.next(grants); await flush();
       expect(publish).toHaveBeenLastCalledWith([]);
-      expect(log).toHaveBeenCalledWith(failure);
+      expect(new Set(log.mock.calls.flat())).toEqual(new Set(['Could not save the site account list']));
     } finally {
       disconnect.forEach((listener) => listener());
       await flush();

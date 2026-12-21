@@ -72,7 +72,7 @@ export async function startWallet(
     ]);
     surface.remove();
   } catch (error) {
-    console.error('Wallet initialization failed', error);
+    console.error('Wallet initialization failed');
     expired = true;
     // The background could not read the wallet's stored records and changed nothing.
     const storageUnavailable = error instanceof Error && error.message === WALLET_STORAGE_UNAVAILABLE;

@@ -168,10 +168,10 @@ export class SubstrateMetadataCache {
       const cached = await readRecord(value, hash);
 
       if (cached) return cached;
-      console.warn('[Metadata] Saved runtime metadata is unusable and was removed', hash);
+      console.warn('[Metadata] Saved runtime metadata is unusable and was removed');
       await this.remove(hash);
-    } catch (error) {
-      console.warn('[Metadata] Saved runtime metadata could not be read', hash, error);
+    } catch {
+      console.warn('[Metadata] Saved runtime metadata could not be read');
     }
 
     return undefined;
@@ -203,8 +203,8 @@ export class SubstrateMetadataCache {
       await this.storage!.put(hash, { format: RECORD_FORMAT, genesisHash: hash, specVersion, frame: frame.buffer, digest, savedAt: Date.now() });
 
       return true;
-    } catch (error) {
-      console.warn('[Metadata] Runtime metadata could not be saved', hash, error);
+    } catch {
+      console.warn('[Metadata] Runtime metadata could not be saved');
 
       return false;
     }
@@ -214,7 +214,7 @@ export class SubstrateMetadataCache {
     const hash = normalizeGenesisHash(genesisHash);
 
     if (!hash || !this.storage) return;
-    await this.storage.delete(hash).catch((error: unknown) => console.warn('[Metadata] Runtime metadata could not be removed', hash, error));
+    await this.storage.delete(hash).catch(() => console.warn('[Metadata] Runtime metadata could not be removed'));
   }
 
   /** Deletes the records of chains outside `genesisHashes`, such as networks the registry no longer lists. */
@@ -228,8 +228,8 @@ export class SubstrateMetadataCache {
       await Promise.all(stale.map((key) => this.storage!.delete(key)));
 
       return stale.length;
-    } catch (error) {
-      console.warn('[Metadata] Saved runtime metadata could not be pruned', error);
+    } catch {
+      console.warn('[Metadata] Saved runtime metadata could not be pruned');
 
       return 0;
     }

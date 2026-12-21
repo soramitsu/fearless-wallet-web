@@ -391,7 +391,7 @@ export const connection = {
     const connected = createConnection(endpoint, options);
     api.provider = connected.provider;
     api.api = connected.api;
-    if (previous) void previous.disconnect().catch((error: unknown) => console.warn('Previous SORA connection could not close', error));
+    if (previous) void previous.disconnect().catch(() => console.warn('Previous SORA connection could not close'));
   },
 };
 export type Api<_T = void> = SoraClient;

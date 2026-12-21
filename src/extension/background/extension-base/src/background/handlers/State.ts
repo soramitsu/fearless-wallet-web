@@ -192,8 +192,8 @@ export default class State {
       return clearSessionKey();
     };
     this.keyringService.authenticatedSubject.subscribe(() => {
-      void this.walletConnectService.initClient().catch(console.error);
-      void this.walletConnectDappService.restore().catch(console.error);
+      void this.walletConnectService.initClient().catch(() => console.error('Could not start WalletConnect'));
+      void this.walletConnectDappService.restore().catch(() => console.error('Could not restore the mobile wallet sessions'));
     });
     this.keyringService.setUniversalWalletFundsProbe(balanceServiceFundsProbe(this.balanceService));
     // The networks where the selected wallet holds funds connect first, from its saved balances on a start.
@@ -284,8 +284,8 @@ export default class State {
     if (!accounts.some((account) => account.meta.isMobile && account.meta.wcTopic)) return accounts;
     // A saved session record that cannot be read approves no mobile wallet; the wallet's own accounts stay selectable,
     // where start-up used to choose none.
-    const policy = await new WalletConnectRetiredSessions().readPolicy().catch((error: unknown) => {
-      console.warn('[WalletConnect] The saved session record could not be read', error);
+    const policy = await new WalletConnectRetiredSessions().readPolicy().catch(() => {
+      console.warn('[WalletConnect] The saved session record could not be read');
 
       return undefined;
     });

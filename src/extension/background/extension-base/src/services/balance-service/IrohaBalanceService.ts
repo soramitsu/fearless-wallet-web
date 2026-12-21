@@ -140,8 +140,8 @@ export default class IrohaBalanceService {
       );
 
       return items.some((item) => /[1-9]/.test(this.getQuantity(item))) ? 'funded' : 'empty';
-    } catch (error) {
-      console.warn('Taira funds probe failed', error);
+    } catch {
+      console.warn('Taira funds probe failed');
 
       return 'unknown';
     }
@@ -239,18 +239,18 @@ export default class IrohaBalanceService {
         balance: this.getQuantity(item),
         network: network.name,
       }));
-    } catch (error) {
+    } catch {
       const cachedBalances = this.markCachedBalancesErrored(accountAddress, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Iroha balance, keeping cached balances', error);
+        console.warn('Failed to fetch Iroha balance, keeping cached balances');
 
         return cachedBalances;
       }
 
       this.setNativeBalance(accountAddress, network, undefined, APIItemState.ERROR);
 
-      console.warn('Failed to fetch Iroha balance', error);
+      console.warn('Failed to fetch Iroha balance');
 
       return [];
     }

@@ -127,7 +127,7 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
     signAndSendExtrinsic(
       {
         address: ALICE, apiProps: { api: client.api } as never, callback, chainId: SORA, network: 'SORA Mainnet',
-        errorMessage: 'error transfer', extrinsic: extrinsic as never, isMobile: false,
+        extrinsic: extrinsic as never, isMobile: false,
       },
       wallet(),
       ledger

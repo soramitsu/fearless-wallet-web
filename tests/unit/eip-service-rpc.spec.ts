@@ -1,5 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EipService } from '@extension-base/services/eip-service';
+import { makeError } from 'ethers';
+import { captureConsole } from '../helpers/consoleOutput';
 import type State from '@extension-base/background/handlers/State';
 import { APP_VERSION } from '@/consts/global';
 
@@ -70,6 +72,19 @@ describe('EIP service RPC request settlement', () => {
       await expect(service.handleEvmRequest('permissions', url, { method: 'wallet_getPermissions' })).resolves.toEqual([]);
     }
   );
+
+  it('prints one fixed line when an EVM send throws an ethers error carrying the transaction', async () => {
+    const lines = captureConsole();
+    const { service } = createService();
+    // Public test values, standing for the account, the recipient and the amount of a refused send.
+    const transaction = { from: `0x${'11'.repeat(20)}`, to: `0x${'22'.repeat(20)}`, value: 1_250_500_000_000_000_000n, nonce: 7 };
+    const error = makeError('insufficient funds for intrinsic transaction cost', 'INSUFFICIENT_FUNDS', { transaction } as never);
+    vi.spyOn(service, 'evmSendTransaction').mockImplementation(() => { throw error; });
+
+    expect(error.message).toContain(transaction.to);
+    await expect(service.handleEvmRequest('send', url, { method: 'eth_sendTransaction', params: [transaction] })).resolves.toBeUndefined();
+    expect(lines).toEqual([['error', 'The EVM request failed']]);
+  });
 
   it('returns successful JSON-RPC results to the dApp with the original request payload', async () => {
     const { service, send } = createService();

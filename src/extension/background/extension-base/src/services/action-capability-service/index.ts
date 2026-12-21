@@ -84,7 +84,7 @@ export function readRemoteActions(value: unknown): Partial<Record<MutableAction,
 
   MUTABLE_ACTIONS.forEach((key) => {
     if (actions[key] !== undefined && typeof actions[key] !== 'boolean') {
-      console.warn(`Ignoring the non-boolean remote capability "${key}"`);
+      console.warn('Ignoring a non-boolean remote capability');
     }
   });
 

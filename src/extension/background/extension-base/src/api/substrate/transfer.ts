@@ -3,7 +3,8 @@ import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signA
 import { assertNoUnresolvedSubstrateSend } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { getAssetOptions, getPrecisionValue } from '@extension-base/api/substrate';
 import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
-import type { BasicTxResponse, TokenGroup } from '@extension-base/background/types/types';
+import type { ReportTransfer } from '@extension-base/api/previousSend';
+import type { TokenGroup } from '@extension-base/background/types/types';
 import type { Extrinsic, ExtrinsicTransferProps } from '@extension-base/api/substrate/types';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkName } from '@/interfaces';
@@ -101,7 +102,7 @@ export interface MakeTransferParams {
   from: string;
   amount: string;
   assetId: string;
-  callback?: (data: BasicTxResponse) => void;
+  callback?: ReportTransfer;
   isMobile: boolean;
   state: State;
   /** Opens the signing key. Called only after the fee was checked against the approved one. */
@@ -128,7 +129,7 @@ export async function makeTransfer({
   const chainId = state.networkService.getNetworkJson(networkKey)?.chainId;
   // No key opens while an earlier send from this account on this network, by any route, may still be included.
   // signAndSendExtrinsic checks again before it signs, one send at a time.
-  await assertNoUnresolvedSubstrateSend(from, chainId, state.getSubstrateApiMap[networkKey.toLowerCase()]?.api, networkKey);
+  await assertNoUnresolvedSubstrateSend(from, chainId, state.getSubstrateApiMap[networkKey.toLowerCase()]?.api, networkKey, callback);
   finalGuard();
 
   const address = state.keyringService.getSubstrateAddress(from);

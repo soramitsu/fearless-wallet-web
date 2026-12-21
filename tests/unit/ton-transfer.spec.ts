@@ -548,6 +548,31 @@ describe('TON send whose broadcast may have reached the network', () => {
     });
   });
 
+  it('reports once that a send went through when its page closed before the result', async () => {
+    const ctx = inDoubt();
+    const sendTo = (open: boolean) => makeTonTransfer(
+      // Each send quotes first, as the form does. A quote settles nothing: it has no way to tell anyone.
+      { ...ctx.request, amount: '1', tonTransferPlan: ctx.quote('1').tonTransferPlan, callback: () => open },
+      ctx.state as never, { pendingStore: ctx.store, now: () => T * 1000 });
+
+    await sendTo(false);
+    const hash = ctx.sentHash(0);
+    expect(await ctx.recorded()).toMatchObject({ hash });
+    await expect(sendTo(true)).rejects.toThrow('ton_previous_send_pending');
+
+    ctx.getWalletState.mockResolvedValue({ seqno: 2, deployed: true });
+    for (const open of [false, true]) {
+      expect(await ctx.recorded()).toMatchObject({ hash });
+      await expect(sendTo(open)).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+    }
+    expect(await ctx.recorded()).toBeUndefined();
+    expect(ctx.broadcast).toHaveBeenCalledOnce();
+
+    await sendTo(true);
+    expect(ctx.broadcast).toHaveBeenCalledTimes(2);
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
   it('writes the record before the message leaves the wallet, and removes it once the send succeeds', async () => {
     const ctx = inDoubt();
     ctx.broadcast.mockImplementationOnce(async () => {

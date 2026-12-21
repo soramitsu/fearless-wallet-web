@@ -1,5 +1,6 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
 import {
   admitTonSend,
   broadcastTonSend,
@@ -12,14 +13,13 @@ import { APIItemState } from '@extension-base/api/types/networks';
 import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
-import type { BasicTxResponse, RequestCheckTransfer, ResponseCheckTransfer, TonTransferPlan } from '@extension-base/background/types/types';
+import type { RequestCheckTransfer, ResponseCheckTransfer, TonTransferPlan } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import { tonRecipient } from '@/helpers/tonAddress';
 import { deriveUniversalTonPair, TonKeyringError } from '@/util/tonKeyring';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
 
-type HandleBasicTx = (data: BasicTxResponse) => void;
 
 interface TransferParams {
   tonTransferPlan?: TonTransferPlan;
@@ -30,7 +30,7 @@ interface TransferParams {
   to: string;
   amount: string;
   assetId: string;
-  callback?: HandleBasicTx;
+  callback?: ReportTransfer;
 }
 
 type TonSendOptions = {
@@ -247,6 +247,7 @@ export async function makeTonTransfer(
       lookup: () => broadcaster.getWalletState(walletContract.address),
       afterLookup: assertSender,
       nowSeconds: () => Math.floor(now() / 1000),
+      report: (error) => params.callback?.(previousSendResponse(error)),
     });
     assertSender();
     const universalKey = () => {
@@ -307,8 +308,7 @@ export async function makeTonTransfer(
       record: { address, network, seqno, validUntil, hash: tonExternalMessageHash(walletContract.address, body), recordedAt: now() },
       beforeSend: assertSender,
       send: () => broadcaster.sendMessage(externalMessageCell),
+      report: () => params.callback?.({ status: true }),
     });
   });
-
-  params.callback?.({ status: true });
 }

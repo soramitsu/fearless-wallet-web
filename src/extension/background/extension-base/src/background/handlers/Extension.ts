@@ -2286,10 +2286,23 @@ export default class Extension extends FWExtensionBase {
     return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: publicEvmTransferError(error) }] };
   }
 
-  /** The most the cancel of the account's EVM send of unknown outcome on the network would pay now. Signs nothing. */
-  private async checkEvmCancel(request: RequestEvmCancelPreviousSend): Promise<ResponseCheckEvmCancel> {
+  /** Runs `step` with whether the page that asked is still there to be told what became of an earlier send. */
+  private async withPage<T>(port: Port | undefined, step: (open: () => boolean) => Promise<T>): Promise<T> {
+    let open = true;
+    const close = () => { open = false; };
+    port?.onDisconnect.addListener(close);
+
     try {
-      return { fee: formatUnits(await quoteEvmCancel(this.evmCancelTarget(request)), 18), errors: [] };
+      return await step(() => open);
+    } finally {
+      port?.onDisconnect.removeListener?.(close);
+    }
+  }
+
+  /** The most the cancel of the account's EVM send of unknown outcome on the network would pay now. Signs nothing. */
+  private async checkEvmCancel(request: RequestEvmCancelPreviousSend, report: () => boolean): Promise<ResponseCheckEvmCancel> {
+    try {
+      return { fee: formatUnits(await quoteEvmCancel({ ...this.evmCancelTarget(request), report }), 18), errors: [] };
     } catch (error) {
       return { errors: this.evmCancelFailure(error).errors };
     }
@@ -2299,7 +2312,7 @@ export default class Extension extends FWExtensionBase {
    * Cancels the account's EVM send of unknown outcome on the network within the approved fee. The key opens only for
    * that account, once the cancel is priced within the approval, as for a send.
    */
-  private async makeEvmCancel(request: RequestEvmCancelPreviousSend): Promise<BasicTxResponse> {
+  private async makeEvmCancel(request: RequestEvmCancelPreviousSend, report: () => boolean): Promise<BasicTxResponse> {
     try {
       const target = this.evmCancelTarget(request);
       const { owner, networkKey, chainId, api } = target;
@@ -2316,7 +2329,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey;
       };
       const { accepted, transactionHash } = await cancelEvmInDoubtSend({
-        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard,
+        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard, report,
       });
 
       // Either way the earlier send stays recorded until the network includes the cancel or the call.
@@ -2492,8 +2505,16 @@ export default class Extension extends FWExtensionBase {
       };
     }
 
-    const callback = this.state.subscriptionService.createSubscription<'pri(accounts.makeCrossChain)'>(id, port);
+    const notify = this.state.subscriptionService.createSubscription<'pri(accounts.makeCrossChain)'>(id, port);
     let subscribed = true;
+    let told = false;
+    // False once the page is gone, as for makeTransfer.
+    const callback = (response: BasicTxResponse): boolean => {
+      if (subscribed && !told) notify(response);
+      told = true;
+
+      return subscribed;
+    };
     const closeSubscription = () => {
       if (!subscribed) return;
       subscribed = false;
@@ -3464,10 +3485,10 @@ export default class Extension extends FWExtensionBase {
         return this.makeTransfer(id, request as RequestTransfer, port);
 
       case 'pri(accounts.checkEvmCancel)':
-        return this.checkEvmCancel(request as RequestEvmCancelPreviousSend);
+        return this.withPage(port, (open) => this.checkEvmCancel(request as RequestEvmCancelPreviousSend, open));
 
       case 'pri(accounts.makeEvmCancel)':
-        return this.makeEvmCancel(request as RequestEvmCancelPreviousSend);
+        return this.withPage(port, (open) => this.makeEvmCancel(request as RequestEvmCancelPreviousSend, open));
 
       case 'pri(accounts.checkCrossChain)':
         return this.checkCrossChain(request as RequestCheckCrossChain);
@@ -3776,7 +3797,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.nftService.fetchNfts(request as string);
 
       case 'pri(nft.send)':
-        return this.state.nftService.sendNft(request as RequestNftTransfer);
+        return this.withPage(port, (open) => this.state.nftService.sendNft(request as RequestNftTransfer, open));
 
       case 'pri(nft.checkSend)':
         return this.state.nftService.checkSend(request as NftTx);

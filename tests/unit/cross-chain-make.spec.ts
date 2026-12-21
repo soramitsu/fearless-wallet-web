@@ -1,4 +1,4 @@
-import { makeCrossChain } from '@extension-base/api/substrate/crossChain';
+import { assertCrossChainSendAvailable, crossChainSendOrigin, makeCrossChain } from '@extension-base/api/substrate/crossChain';
 import { BasicTxErrorCode, TransferErrorCode } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import type { MakeCrossChainProps } from '@extension-base/api/substrate/types';
@@ -208,6 +208,34 @@ describe('makeCrossChain', () => {
     expect(response).toEqual({ status: true, transactionHash: HASH });
     expect(h.callback).toHaveBeenCalledExactlyOnceWith(response);
     expect(h.order).toEqual(['quote', 'unlock', 'quote', 'guard', 'sign', 'record', 'send', 'clear']);
+    expect(stored()).toEqual({});
+  });
+
+  it('reports an included send once when its page closed before the result, then sends', async () => {
+    const { ledger, stored } = memoryLedger();
+    const h = harness();
+    const kept = () => expect(Object.values(stored() as CrossChainSendRecords)).toEqual([expect.objectContaining({ hash: HASH })]);
+
+    await expect(makeCrossChain(h.props({ callback: () => false }), h.state, ledger)).resolves.toMatchObject({ status: true });
+    kept();
+
+    h.chain.nonce = 8;
+    // What the form asks before it offers to send settles nothing: it has no way to tell anyone.
+    await assertCrossChainSendAvailable(crossChainSendOrigin(ADDRESS, h.props()), h.api, ledger);
+
+    for (const open of [false, true]) {
+      kept();
+      const callback = vi.fn(() => open);
+      await expect(makeCrossChain(h.props({ callback }), h.state, ledger)).rejects.toMatchObject({ transactionHash: HASH });
+      expect(callback).toHaveBeenCalledExactlyOnceWith({
+        status: false, outcome: 'unknown', transactionHash: HASH,
+        errors: [{ code: 'crossChainError', message: 'cross_chain_previous_send_unresolved' }],
+      });
+    }
+    expect(stored()).toEqual({});
+    expect(h.extrinsic.send).toHaveBeenCalledOnce();
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
     expect(stored()).toEqual({});
   });
 

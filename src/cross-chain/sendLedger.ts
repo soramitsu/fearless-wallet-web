@@ -302,23 +302,26 @@ export class CrossChainSendLedger {
 
 /**
  * Refuses a send while an earlier send from the same account on the same chain, by any route, may still be included. A
- * previous send whose nonce was used is reported once, with its hash, and then forgotten: it is final, and the user
- * must check it before sending again. A failed lookup keeps the record and refuses.
+ * previous send that is final is reported once, with its hash, and then forgotten: the user must check it before
+ * sending again. `report` tells the page first; when it answers that nobody was there, the record stays and the next
+ * send says it again. A failed lookup keeps the record and refuses.
  */
 export async function assertNoUnresolvedSend(
   ledger: CrossChainSendLedger,
   origin: SendOrigin,
   api: CrossChainSendResolutionApi,
-  unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved'
+  unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved',
+  report?: (error: CrossChainPreviousSendUnresolvedError) => boolean | void
 ): Promise<void> {
   const previous = await ledger.inspect(origin, api);
   if (previous.state === 'none') return;
-  if (previous.state === 'consumed') {
-    const { address, routeId, hash } = previous.record;
-    await ledger.clear(address, routeId, hash);
-  }
 
-  throw new CrossChainPreviousSendUnresolvedError(previous.record.hash, unresolved);
+  const { address, routeId, hash } = previous.record;
+  const error = new CrossChainPreviousSendUnresolvedError(hash, unresolved);
+
+  if (previous.state === 'consumed' && report?.(error) !== false) await ledger.clear(address, routeId, hash);
+
+  throw error;
 }
 
 /**

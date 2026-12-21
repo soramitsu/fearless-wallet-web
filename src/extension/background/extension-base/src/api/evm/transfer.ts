@@ -1,5 +1,6 @@
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import { type ReportTransfer } from '@extension-base/api/previousSend';
 import {
   EVM_PREVIOUS_SEND_PENDING,
   EvmPreviousSendError,
@@ -20,7 +21,7 @@ import type State from '@extension-base/background/handlers/State';
 import { withTimeout } from '@/util/endpointFailover';
 import { publicEvmTransferError } from '@/helpers/transferErrors';
 
-export type HandleBasicTx = (data: BasicTxResponse) => void;
+export type HandleBasicTx = ReportTransfer;
 
 interface TransferParams {
   balance: BalanceItem;
@@ -43,7 +44,7 @@ interface MakeTransferParams extends TransferParams {
    */
   approvedMaxFee: string;
   finalGuard?: () => void;
-  callback?: (data: BasicTxResponse) => void;
+  callback?: ReportTransfer;
 }
 
 export interface HandleTransferProps extends MakeTransferParams {
@@ -261,7 +262,8 @@ export function evmPreviousSendResponse(
  * Signs and sends the reviewed call. A send whose outcome stays unknown is remembered (`inDoubtSends.ts`). Until it is
  * resolved, the account sends nothing else on the chain, and the same call is signed again only with its nonce, so the
  * network includes at most one of them. `confirm` waits for an accepted transaction's receipt; without it, an accepted
- * transaction counts as settled.
+ * transaction counts as settled. `report` tells the page of an accepted transaction, or of an earlier send that is settled,
+ * before the record goes: when it answers that nobody was there, the record stays and the account's next send says it.
  */
 export async function signAndSendEvmTransaction({
   api: web3Api,
@@ -271,10 +273,12 @@ export async function signAndSendEvmTransaction({
   finalGuard,
   approvedMaxFee,
   confirm,
+  report,
   inDoubt = getDefaultEvmInDoubtSendStore(),
 }: Pick<HandleTransferProps, 'networkKey' | 'acquireKey' | 'tx' | 'finalGuard' | 'approvedMaxFee'> & {
   api?: EvmProvider;
   confirm?: (hash: string) => Promise<EvmSendConfirmation>;
+  report?: ReportTransfer;
   inDoubt?: EvmInDoubtSendStore;
 }): Promise<EvmSendResult> {
   finalGuard?.();
@@ -302,7 +306,9 @@ export async function signAndSendEvmTransaction({
   // One send of the account on the chain at a time in this worker; the record orders sends across restarts.
   const account = JSON.stringify(['evm', call.owner, call.chainId]);
   return withLocalTransferLock(account, EVM_PREVIOUS_SEND_PENDING, async (): Promise<EvmSendResult> => {
-    const previous = await resolveEvmInDoubtSend(inDoubt, call, inDoubtClient(web3Api, expected.owner));
+    const previous = await resolveEvmInDoubtSend(inDoubt, call, inDoubtClient(web3Api, expected.owner), (answer) =>
+      report?.(typeof answer === 'string' ? { status: true, transactionHash: answer }
+        : evmPreviousSendResponse(answer, TransferErrorCode.TRANSFER_ERROR)));
     if (previous.kind === 'landed') return { accepted: true, transactionHash: previous.hash, landed: true };
     if (previous.kind === 'pinned') expected.nonce = previous.nonce;
     const earlier = previous.kind === 'pinned' ? previous.hashes : [];
@@ -348,7 +354,7 @@ export async function signAndSendEvmTransaction({
 
     // Either transaction of a pinned nonce has the same effect, and only one can be included.
     const confirmation = confirm ? await confirm(transactionHash).catch((): EvmSendConfirmation => 'unknown') : undefined;
-    if (confirmation !== 'unknown') await forget([transactionHash, ...earlier]);
+    if (report?.({ status: true }) !== false && confirmation !== 'unknown') await forget([transactionHash, ...earlier]);
     return confirmation ? { accepted, transactionHash, confirmation } : { accepted, transactionHash };
   });
 }
@@ -408,6 +414,8 @@ interface EvmCancelParams {
   chainId: bigint;
   finalGuard?: () => void;
   inDoubt?: EvmInDoubtSendStore;
+  /** Whether the page that asked is still there: otherwise the record of a settled send stays for the next one. */
+  report?: () => boolean | void;
 }
 
 /**
@@ -421,11 +429,12 @@ async function prepareEvmCancel(
   api: EvmProvider,
   owner: string,
   chainId: bigint,
-  inDoubt: EvmInDoubtSendStore
+  inDoubt: EvmInDoubtSendStore,
+  report?: () => boolean | void
 ): Promise<{ record: EvmInDoubtSend; transaction: Transaction }> {
   // Only a node of this chain may settle or price its record.
   if ((await prepareWithin(api.getNetwork())).chainId !== chainId) throw new Error('transfer_failed');
-  const record = await openEvmInDoubtSend(inDoubt, owner, chainId.toString(), inDoubtClient(api, owner));
+  const record = await openEvmInDoubtSend(inDoubt, owner, chainId.toString(), inDoubtClient(api, owner), report);
 
   let known: { maxFee: bigint; tip: bigint } | undefined;
   try {
@@ -468,12 +477,13 @@ export async function quoteEvmCancel({
   owner: address,
   chainId,
   inDoubt = getDefaultEvmInDoubtSendStore(),
+  report,
 }: EvmCancelParams): Promise<bigint> {
   if (!api) throw new Error(`Unknown network ${networkKey}`);
   const owner = getAddress(address);
 
   return withLocalTransferLock(JSON.stringify(['evm', owner, chainId.toString()]), EVM_PREVIOUS_SEND_PENDING, async () =>
-    maximumEvmNetworkFee((await prepareEvmCancel(api, owner, chainId, inDoubt)).transaction));
+    maximumEvmNetworkFee((await prepareEvmCancel(api, owner, chainId, inDoubt, report)).transaction));
 }
 
 /**
@@ -493,6 +503,7 @@ export async function cancelEvmInDoubtSend({
   approvedMaxFee,
   finalGuard,
   inDoubt = getDefaultEvmInDoubtSendStore(),
+  report,
 }: EvmCancelParams & Pick<MakeTransferParams, 'acquireKey' | 'approvedMaxFee'>): Promise<EvmSendResult> {
   finalGuard?.();
   if (!api) throw new Error(`Unknown network ${networkKey}`);
@@ -505,7 +516,7 @@ export async function cancelEvmInDoubtSend({
 
   // The same lock as a send of the account on the chain: a cancel never runs beside one.
   return withLocalTransferLock(JSON.stringify(['evm', owner, account]), EVM_PREVIOUS_SEND_PENDING, async () => {
-    const { record, transaction } = await prepareEvmCancel(api, owner, chainId, inDoubt);
+    const { record, transaction } = await prepareEvmCancel(api, owner, chainId, inDoubt, report);
 
     if (maximumEvmNetworkFee(transaction) > cap) throw new Error('transfer_fee_changed');
     if (!isEvmCancel(owner, chainId, record.nonce, transaction)) throw new Error('transfer_failed');
@@ -545,9 +556,17 @@ export async function handleTransfer({
   approvedMaxFee,
 }: HandleTransferProps): Promise<void> {
   const web3Api = state.getEvmApi(networkKey)?.api;
+  let told = false;
+  // What signAndSendEvmTransaction has told the page is not said twice.
+  const report: ReportTransfer = (response) => {
+    told = true;
+
+    return callback?.(response);
+  };
+
   try {
-    const { accepted, transactionHash, landed } = await signAndSendEvmTransaction({
-      api: web3Api, networkKey, acquireKey, tx, finalGuard, approvedMaxFee,
+    const { accepted, transactionHash } = await signAndSendEvmTransaction({
+      api: web3Api, networkKey, acquireKey, tx, finalGuard, approvedMaxFee, report,
     });
     if (!accepted) {
       // The network may still take it: the Send screen shows the hash to check before sending again.
@@ -557,17 +576,12 @@ export async function handleTransfer({
         transactionHash,
         errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'evm_broadcast_ambiguous' }],
       });
-
-      return;
     }
-
-    // An earlier send of this transfer is included: it is reported, and nothing new was signed.
-    callback?.(landed ? { status: true, transactionHash } : { status: true });
   } catch (error: unknown) {
     if (WalletResetContextChanged.is(error)) throw new WalletResetContextChanged();
     if (EvmPreviousSendError.is(error)) {
       // Nothing was signed, because of the account's earlier send on this chain.
-      callback?.(evmPreviousSendResponse(error, TransferErrorCode.TRANSFER_ERROR));
+      if (!told) callback?.(evmPreviousSendResponse(error, TransferErrorCode.TRANSFER_ERROR));
 
       return;
     }

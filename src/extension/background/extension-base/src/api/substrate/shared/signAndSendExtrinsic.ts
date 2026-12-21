@@ -1,3 +1,4 @@
+import { previousSendResponse } from '@extension-base/api/previousSend';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { sendExtrinsic } from '@extension-base/api/substrate/shared/sendExtrinsic';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
@@ -75,7 +76,8 @@ export const signAndSendExtrinsic = async (
   try {
     // Under the claim, so that no other send from this account on this network is recorded between this check and the
     // record below.
-    await assertNoUnresolvedSend(ledger, origin, chain, 'substrate_previous_send_unresolved');
+    await assertNoUnresolvedSend(ledger, origin, chain, 'substrate_previous_send_unresolved',
+      (error) => callback?.(previousSendResponse(error)));
 
     await signExtrinsic(
       {

@@ -223,7 +223,8 @@ export class NftService {
     return write;
   }
 
-  sendNft(request: RequestNftTransfer): Promise<ResponseNftTransfer> {
+  /** `open` answers whether the page that asked is still there: otherwise the send's record stays to be reported later. */
+  sendNft(request: RequestNftTransfer, open?: () => boolean): Promise<ResponseNftTransfer> {
     const tx = { ...request };
     if (!isAddress(tx.from) || !isAddress(tx.contract)) return Promise.resolve(failedSend('estimationFailed'));
     if (!isAddress(tx.to)) return Promise.resolve(failedSend('incorrectRecipient'));
@@ -234,12 +235,12 @@ export class NftService {
     ]);
     const pending = this.pendingSends.get(key);
     if (pending) return pending;
-    const sending = this.submitNft(tx).finally(() => this.pendingSends.delete(key));
+    const sending = this.submitNft(tx, open).finally(() => this.pendingSends.delete(key));
     this.pendingSends.set(key, sending);
     return sending;
   }
 
-  private async submitNft(tx: RequestNftTransfer): Promise<ResponseNftTransfer> {
+  private async submitNft(tx: RequestNftTransfer, open?: () => boolean): Promise<ResponseNftTransfer> {
     const { approvedMaxFee, walletAddress, chainId, from, network, contract } = tx;
     if (typeof approvedMaxFee !== 'string' || !/^\d+(?:\.\d{1,18})?$/.test(approvedMaxFee))
       return failedSend('transfer_fee_approval_required');
@@ -292,6 +293,7 @@ export class NftService {
         api, networkKey: network, acquireKey, approvedMaxFee, finalGuard,
         tx: { from, to: contract, data: estimate.data, value: 0n, chainId: BigInt(chainId) },
         confirm: (sent) => this.confirmNft(api, sent),
+        report: open,
       }));
     } catch (error) {
       if (error === unlockFailed) return failedSend('unlock_failed');

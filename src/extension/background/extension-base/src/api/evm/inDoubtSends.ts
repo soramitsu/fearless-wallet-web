@@ -198,7 +198,7 @@ export type EvmInDoubtResolution =
   /** The earlier send of this call can still be included: sign with its nonce, so that at most one of them is. */
   | { kind: 'pinned'; nonce: number; hash: string; hashes: string[] };
 
-/** What the network said about a record: it can still be included, or it is settled and was removed. */
+/** What the network said about a record: it can still be included, or it is settled. */
 type Settlement =
   | { settled: false }
   /** `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. */
@@ -207,14 +207,16 @@ type Settlement =
 /**
  * Reads the latest nonce, then each recorded transaction's receipt. A transaction with a receipt was included, and
  * settles the nonce for every transaction signed with it; without one, a latest nonce above the recorded one means
- * another transaction used it, so none of them can be included any more. A settled record is removed. Any lookup
- * failure throws `pending` with the earlier hash and keeps the record.
+ * another transaction used it, so none of them can be included any more. A settled record is removed, one with an
+ * outcome to tell only once `report` has told a page of it. Any lookup failure throws `pending` with the earlier hash
+ * and keeps the record.
  */
 async function settleEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   record: EvmInDoubtSend,
   client: EvmInDoubtClient,
-  sameCall: boolean
+  sameCall: boolean,
+  report?: (settled: { landed?: string; cancelled?: string }) => boolean | void
 ): Promise<Settlement> {
   const cancels = cancelsOf(record);
   let landed: string | undefined;
@@ -238,8 +240,11 @@ async function settleEvmInDoubtSend(
   }
 
   if (!included && latest <= record.nonce) return { settled: false };
+  const silent = landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
-  await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
+  if (silent || report?.({ landed, cancelled }) !== false)
+    await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
+
   return { settled: true, landed, cancelled };
 }
 
@@ -247,13 +252,15 @@ async function settleEvmInDoubtSend(
  * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
  * cancel; any other send is refused. A success is reported once: as this send's outcome for the same call, otherwise
- * by refusing this send. An included cancel is reported once, by refusing this send. Any lookup failure signs nothing
- * and keeps the record.
+ * by refusing this send. An included cancel is reported once, by refusing this send. `report` tells the page before the
+ * record goes: the hash of a success of the same call, or the refusal. When it answers that nobody was there, the
+ * record stays and the next send says it again. Any lookup failure signs nothing and keeps the record.
  */
 export async function resolveEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   call: EvmInDoubtCall,
-  client: EvmInDoubtClient
+  client: EvmInDoubtClient,
+  report?: (answer: string | EvmPreviousSendError) => boolean | void
 ): Promise<EvmInDoubtResolution> {
   const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
 
@@ -261,15 +268,17 @@ export async function resolveEvmInDoubtSend(
 
   // After a cancel the user no longer wants the call: it is not signed again, even unchanged.
   const sameCall = cancelsOf(record).length === 0 && sameEvmCall(record, call);
-  const outcome = await settleEvmInDoubtSend(store, record, client, sameCall);
+  let answer: string | EvmPreviousSendError | undefined;
+  const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, ({ landed, cancelled }) => {
+    if (landed !== undefined) answer = sameCall ? landed : new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, landed, false);
+    else answer = new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, cancelled!, false);
+
+    return report?.(answer);
+  });
 
   if (outcome.settled) {
-    if (outcome.landed !== undefined) {
-      if (sameCall) return { kind: 'landed', hash: outcome.landed };
-      throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, outcome.landed, false);
-    }
-    if (outcome.cancelled !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, outcome.cancelled, false);
-    return { kind: 'none' };
+    if (answer instanceof EvmPreviousSendError) throw answer;
+    return answer === undefined ? { kind: 'none' } : { kind: 'landed', hash: answer };
   }
   if (!sameCall) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
   return { kind: 'pinned', nonce: record.nonce, hash: record.hashes[0], hashes: record.hashes };
@@ -279,19 +288,21 @@ export async function resolveEvmInDoubtSend(
  * The account's record on the chain, before a cancel is signed for it: only while its send can still be included.
  * Throws `evm_no_previous_send` without a record, or when the network settled it without a success to report (the
  * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `pending` when a
- * lookup failed. Nothing is signed in any of these cases.
+ * lookup failed. Nothing is signed in any of these cases. When `report` answers that nobody is there to be told, the
+ * record stays.
  */
 export async function openEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   owner: string,
   chainId: string,
-  client: EvmInDoubtClient
+  client: EvmInDoubtClient,
+  report?: () => boolean | void
 ): Promise<EvmInDoubtSend> {
   const record = (await store.list()).find((entry) => sameAccount(entry, owner, chainId));
 
   if (!record) throw new Error(EVM_NO_PREVIOUS_SEND);
 
-  const outcome = await settleEvmInDoubtSend(store, record, client, false);
+  const outcome = await settleEvmInDoubtSend(store, record, client, false, report);
 
   if (!outcome.settled) return record;
   if (outcome.landed !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, outcome.landed, false);

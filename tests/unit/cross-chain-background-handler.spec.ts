@@ -235,6 +235,27 @@ describe('cross-chain background handler', () => {
     expect(cancelSubscription).toHaveBeenCalledOnce();
   });
 
+  it('tells the send whether the page is still there, and passes it one answer only', async () => {
+    const { disconnect, extension, port, updates } = setup();
+    const answers: unknown[] = [];
+    const stopped = { status: false, outcome: 'unknown' as const, transactionHash: HASH, errors: [] };
+    crossChain.makeCrossChain.mockImplementationOnce(async ({ callback }: { callback: (response: BasicTxResponse) => boolean }) => {
+      answers.push(callback(stopped));
+      throw new CrossChainPreviousSendUnresolvedError(HASH);
+    }).mockImplementationOnce(async ({ callback }: { callback: (response: BasicTxResponse) => boolean }) => {
+      disconnect();
+      answers.push(callback({ status: true, transactionHash: HASH }));
+
+      return { status: true, transactionHash: HASH };
+    });
+
+    await extension.handle('send', 'pri(accounts.makeCrossChain)', request(), port);
+    await extension.handle('send', 'pri(accounts.makeCrossChain)', request(), port);
+
+    expect(answers).toEqual([true, false]);
+    expect(updates).toEqual([stopped]);
+  });
+
   it('issues a quote token that allows exactly one send of exactly that quote', async () => {
     const { extension } = setup();
     crossChain.estimateCrossChainQuote.mockResolvedValue({

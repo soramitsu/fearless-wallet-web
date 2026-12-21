@@ -484,6 +484,37 @@ describe('the Substrate transfer route', () => {
     expect(storage.items.crossChainSendsInDoubt).toEqual({});
   });
 
+  it('reports an included transfer once when its page closed before the result, then sends', async () => {
+    const { api, chain, state } = polkadot(['finalized', 'finalized', 'finalized', 'finalized']);
+    const recorded = () => storage.items.crossChainSendsInDoubt;
+    const kept = { [RECORD_KEY]: expect.objectContaining({ nonce: 7, hash: HASH }) };
+
+    await sendOneDot(state, vi.fn(() => false));
+    expect(recorded()).toEqual(kept);
+
+    chain.nonce = 8;
+    // What the form asks before it offers to send settles nothing: it has no way to tell anyone.
+    await assertSubstrateSendAvailable(ALICE, POLKADOT, api, 'Polkadot');
+    expect(recorded()).toEqual(kept);
+
+    for (const open of [false, true]) {
+      const callback = vi.fn(() => open);
+
+      expect(recorded()).toEqual(kept);
+      await expect(sendOneDot(state, callback)).rejects.toMatchObject({ transactionHash: HASH });
+      expect(callback).toHaveBeenCalledExactlyOnceWith({
+        status: false, outcome: 'unknown', transactionHash: HASH,
+        errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'substrate_previous_send_unresolved' }],
+      });
+    }
+    expect(recorded()).toEqual({});
+    expect(signExtrinsic).toHaveBeenCalledOnce();
+
+    await expect(sendOneDot(state)).resolves.toEqual({ status: true });
+    expect(signExtrinsic).toHaveBeenCalledTimes(2);
+    expect(recorded()).toEqual({});
+  });
+
   // A cross-chain send from Polkadot took Alice's next Polkadot nonce too, and is recorded under its route and the
   // network's name, as wallets since 4.2.0 write it. Retried as a direct transfer, both could be included.
   const XCM_ROUTE = 'reviewed-v1:wallet-xcm:polkadot:asset-hub:polkadot-dot';

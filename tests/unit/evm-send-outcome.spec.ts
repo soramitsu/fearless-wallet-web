@@ -11,9 +11,10 @@ import {
   type JsonRpcResult,
 } from 'ethers';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cancelEvmInDoubtSend, handleTransfer, makeEVMTransfer, quoteEvmCancel } from '@extension-base/api/evm/transfer';
+import { cancelEvmInDoubtSend, handleTransfer, makeEVMTransfer, quoteEvmCancel, quoteEVMTransfer } from '@extension-base/api/evm/transfer';
 import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import { WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
+import type { BasicTxResponse } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import {
   getTransactionFailurePresentation,
@@ -196,8 +197,8 @@ async function send() {
 }
 
 /** Sends `amount` ETH, and returns what the Send screen was told and whether a key was taken. */
-async function attempt(amount = '0.01') {
-  const callback = vi.fn();
+async function attempt(amount = '0.01', pageOpen = true) {
+  const callback = vi.fn((_response: BasicTxResponse) => pageOpen);
   const started = Date.now();
   let settled = false;
   const acquireKey = vi.fn(() => sender.privateKey);
@@ -648,6 +649,46 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(journal()).toEqual([]);
   });
 
+  it.each([
+    ['the same transfer', '0.01', (hash: string) => ({ status: true, transactionHash: hash })],
+    ['another transfer', '0.02', (hash: string) => ({
+      status: false, transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_confirmed' }],
+    })],
+  ])('tells %s once that an accepted send went through, when its page closed before the result', async (_name, amount, answer) => {
+    background(new FakeNode(new Set()));
+    await attempt('0.01', false);
+
+    const [first] = chain.broadcasts;
+    const kept = [expect.objectContaining({ hashes: [first.hash], nonce: 7 })];
+
+    expect(journal()).toEqual(kept);
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    // A quote settles nothing: it has no way to tell anyone of the earlier send.
+    const quote = quoteEVMTransfer({
+      from: sender.address, to: recipient, networkKey: 'Ethereum', amount, balance: { isUtility: true, id: 'ETH' } as never,
+    }, fixture.state as unknown as State);
+    await vi.advanceTimersByTimeAsync(1_000);
+    await expect(quote).resolves.toMatchObject({ fee: expect.any(BigInt) });
+    expect(journal()).toEqual(kept);
+
+    // The page closed again before the answer: still untold.
+    await attempt(amount, false);
+    expect(journal()).toEqual(kept);
+
+    const told = await attempt(amount);
+
+    expect(told.response).toStrictEqual(answer(first.hash!));
+    expect(told.acquireKey).not.toHaveBeenCalled();
+    expect(chain.broadcasts).toHaveLength(1);
+    expect(journal()).toEqual([]);
+
+    expect((await attempt(amount)).response).toEqual({ status: true });
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(8);
+  });
+
   it('stops another transfer once, saying the earlier send went through, and sends it the next time', async () => {
     const first = await unknownFirst();
 
@@ -1045,6 +1086,27 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     expect(journal()).toEqual([]);
     expect((await attempt()).response).toEqual({ status: true });
     expect(chain.broadcasts[2].nonce).toBe(8);
+  });
+
+  it.each([
+    ['a quote', quoteEvmCancel],
+    ['a cancel', cancelEvmInDoubtSend],
+  ])('keeps the record of an earlier send that went through when the page that asked for %s is gone', async (_name, ask) => {
+    const first = await stuckFirst();
+
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    const node = new FakeNode(new Set());
+    background(node);
+    const asked = (report: () => boolean) => settle<unknown>(ask({
+      api: node, networkKey: 'Ethereum', owner: sender.address, chainId: 1n, acquireKey: () => sender.privateKey, approvedMaxFee: '1', report,
+    }));
+
+    expect((await asked(() => false)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
+    expect(journal()).toHaveLength(1);
+    expect((await asked(() => true)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
+    expect(journal()).toEqual([]);
+    expect(chain.broadcasts).toHaveLength(1);
   });
 
   it('keeps both hashes when the cancel’s own outcome is unknown, and cancels again with the same nonce', async () => {

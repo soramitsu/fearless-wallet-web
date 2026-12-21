@@ -1,3 +1,4 @@
+import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { getPrecisionValue } from '@extension-base/api/substrate';
@@ -233,13 +234,15 @@ export async function estimateCrossChainFee(props: CrossChainProps, state: State
 export async function assertNoUnresolvedCrossChainSend(
   origin: SendOrigin,
   api: unknown,
-  ledger: CrossChainSendLedger = crossChainSendLedger
+  ledger: CrossChainSendLedger = crossChainSendLedger,
+  report?: ReportTransfer
 ): Promise<void> {
   await assertNoUnresolvedSend(
     ledger,
     origin,
     api as CrossChainSendResolutionApi,
-    'cross_chain_previous_send_unresolved'
+    'cross_chain_previous_send_unresolved',
+    (error) => report?.(previousSendResponse(error, TransferErrorCode.CROSSCHAIN_ERROR))
   );
 }
 
@@ -334,7 +337,7 @@ async function signAndTrackCrossChain(
   await refreshCrossChainOriginBalance(props, state);
   const initial = assertReviewedRouteAndAccount(props, state);
   await initial.apiProps.api?.isReady;
-  await assertNoUnresolvedCrossChainSend(crossChainSendOrigin(address, props), initial.apiProps.api, ledger);
+  await assertNoUnresolvedCrossChainSend(crossChainSendOrigin(address, props), initial.apiProps.api, ledger, callback);
   const initialQuote = await estimateCrossChainQuote(props, state);
   assertConfirmedQuote(props, initialQuote, state);
   let guardedQuote = initialQuote;
@@ -393,15 +396,16 @@ async function signAndTrackCrossChain(
   }
 
   const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic);
-  if (settlesCrossChainSendRecord(outcome)) {
+  const response = crossChainSendResponse(outcome);
+
+  // Nobody has seen the outcome when the page is gone. After a success the record stays then, and the next send says
+  // that this one was included.
+  if ((callback?.(response) !== false || outcome.kind !== 'included') && settlesCrossChainSendRecord(outcome)) {
     await ledger.clear(address, props.routeId, record.hash).catch(() => {
       // The record stays and is resolved from the chain on the next send of this route.
       console.warn('Unable to clear a resolved cross-chain send record');
     });
   }
-
-  const response = crossChainSendResponse(outcome);
-  callback?.(response);
 
   return response;
 }

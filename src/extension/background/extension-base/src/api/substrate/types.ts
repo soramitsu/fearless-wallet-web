@@ -1,4 +1,5 @@
-import type { BasicTxResponse, TokenGroup } from '@extension-base/background/types/types';
+import type { ReportTransfer } from '@extension-base/api/previousSend';
+import type { TokenGroup } from '@extension-base/background/types/types';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { NetworkName, RelayChainName } from '@/interfaces';
 import type { CrossChainRouteProviderId, ReviewedCrossChainExecution } from '@/cross-chain/reviewedRoutes';
@@ -24,7 +25,7 @@ interface CrossChainProps {
 }
 
 interface MakeCrossChainProps extends CrossChainProps {
-  callback?: (data: BasicTxResponse) => void;
+  callback?: ReportTransfer;
   relayChain?: RelayChainName;
   isMobile: boolean;
   expectedOriginFee: string;

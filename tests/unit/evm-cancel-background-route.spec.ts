@@ -68,7 +68,7 @@ function extensionWith(network: { chainId?: string } = { chainId: '1' }) {
   const handle = (type: 'pri(accounts.checkEvmCancel)' | 'pri(accounts.makeEvmCancel)', request: Record<string, unknown>) =>
     extension.handle('id', type, request as never) as Promise<Record<string, unknown>>;
 
-  return { handle, keyringService, network };
+  return { extension, handle, keyringService, network };
 }
 
 describe('the background request that cancels an earlier EVM send', () => {
@@ -80,12 +80,12 @@ describe('the background request that cancels an earlier EVM send', () => {
     };
 
     expect(await handle('pri(accounts.checkEvmCancel)', request)).toEqual({ fee: '0.0000693', errors: [] });
-    expect(cancel.quoteEvmCancel).toHaveBeenCalledExactlyOnceWith({ owner, networkKey: 'ethereum', chainId: 1n, api });
+    expect(cancel.quoteEvmCancel).toHaveBeenCalledExactlyOnceWith({ owner, networkKey: 'ethereum', chainId: 1n, api, report: expect.any(Function) });
 
     expect(await handle('pri(accounts.makeEvmCancel)', request)).toEqual({ status: true, transactionHash: '0x' + 'cd'.repeat(32) });
     const [params] = cancel.cancelEvmInDoubtSend.mock.calls[0];
 
-    expect(Object.keys(params).sort()).toEqual(['acquireKey', 'api', 'approvedMaxFee', 'chainId', 'finalGuard', 'networkKey', 'owner']);
+    expect(Object.keys(params).sort()).toEqual(['acquireKey', 'api', 'approvedMaxFee', 'chainId', 'finalGuard', 'networkKey', 'owner', 'report']);
     expect(params).toMatchObject({ owner, networkKey: 'ethereum', chainId: 1n, api, approvedMaxFee: '0.0000693' });
     // The key opens only for that account, and only when the cancel asks for it.
     expect(keyringService.unlockPair).not.toHaveBeenCalled();
@@ -109,6 +109,29 @@ describe('the background request that cancels an earlier EVM send', () => {
     expect(await handle('pri(accounts.checkEvmCancel)', request)).toEqual({ errors: refused.errors });
     expect(cancel.cancelEvmInDoubtSend).not.toHaveBeenCalled();
     expect(cancel.quoteEvmCancel).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['pri(accounts.checkEvmCancel)', cancel.quoteEvmCancel],
+    ['pri(accounts.makeEvmCancel)', cancel.cancelEvmInDoubtSend],
+  ] as const)('tells %s whether the page that asked is still there', async (type, step) => {
+    const { extension } = extensionWith();
+    const listeners = new Set<() => void>();
+    const port = { onDisconnect: {
+      addListener: (listener: () => void) => listeners.add(listener), removeListener: (listener: () => void) => listeners.delete(listener),
+    } };
+    const open: unknown[] = [];
+    const stop = async ({ report }: Record<string, unknown>) => {
+      open.push((report as () => boolean)());
+      listeners.forEach((close) => close());
+      open.push((report as () => boolean)());
+      throw new EvmPreviousSendError('evm_previous_send_confirmed', '0x' + 'ab'.repeat(32), false);
+    };
+    step.mockImplementationOnce(stop as never);
+
+    await extension.handle('id', type, { address: owner, networkKey: 'ethereum', approvedMaxFee: '1' } as never, port as never);
+    expect(open).toEqual([true, false]);
+    expect(listeners.size).toBe(0);
   });
 
   it.each([undefined, '', '0x', '-1', 'one'])('refuses a network whose chain ID is %j', async (chainId) => {

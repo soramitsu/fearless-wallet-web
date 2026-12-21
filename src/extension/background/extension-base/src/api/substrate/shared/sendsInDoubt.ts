@@ -1,3 +1,4 @@
+import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
 import { storage } from '@extension-base/stores/Storage';
 import {
   CrossChainSendLedger,
@@ -47,19 +48,21 @@ export async function assertSubstrateSendAvailable(
 
 /**
  * Refuses a direct send while an earlier send from this account on this network, by any route, may still be included,
- * with that send's hash. One whose nonce was used is reported the same way once, and then forgotten.
+ * with that send's hash. One that is final is reported the same way once, and forgotten when a page has the report.
  */
 export async function assertNoUnresolvedSubstrateSend(
   address: string,
   chainId: string,
   api: unknown,
   network?: string,
+  report?: ReportTransfer,
   ledger: CrossChainSendLedger = sendsInDoubtLedger
 ): Promise<void> {
   await assertNoUnresolvedSend(
     ledger,
     substrateSendOrigin(address, chainId, network),
     api as CrossChainSendResolutionApi,
-    'substrate_previous_send_unresolved'
+    'substrate_previous_send_unresolved',
+    (error) => report?.(previousSendResponse(error))
   );
 }

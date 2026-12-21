@@ -4,6 +4,12 @@ import type { BasicTxResponse } from '@extension-base/background/types/types';
 /** Passes a send's outcome to the page that asked for it. False when that page is gone, so nobody has seen it. */
 export type ReportTransfer = (response: BasicTxResponse) => boolean | void;
 
+/** What the Send screen is told when an earlier send, of this hash, stopped a new one before it was signed. */
+export const previousSendResponse = (
+  { message, transactionHash }: { message: string; transactionHash: string },
+  code = TransferErrorCode.TRANSFER_ERROR
+): BasicTxResponse => ({ status: false, outcome: 'unknown', transactionHash, errors: [{ code, message }] });
+
 /**
  * Stops a send because an earlier one of the account went through without the user knowing. The record of the earlier
  * send goes only once a page has this report: a page closed meanwhile costs one more stop, never a second payment

@@ -202,7 +202,7 @@ const forget = (store: TonPendingSendStore, record: TonPendingSend): Promise<voi
  * `ton_previous_send_pending` while an earlier message may still be processed or cannot be checked, and
  * `TonTransactionStatusUnknownError('ton_previous_send_processed')`, once, when it was processed.
  */
-export async function admitTonSend({ store, network, address, lookup, afterLookup, nowSeconds }: {
+export async function admitTonSend({ store, network, address, lookup, afterLookup, nowSeconds, report }: {
   store: TonPendingSendStore;
   network: TonNetworkKind;
   address: string;
@@ -211,6 +211,8 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
   afterLookup: () => void;
   /** Unix seconds. */
   nowSeconds: () => number;
+  /** Tells the page of a processed send before its record goes. False when nobody was there: the record stays. */
+  report?: (error: TonTransactionStatusUnknownError) => boolean | void;
 }): Promise<TonWalletState> {
   let record: TonPendingSend | undefined;
 
@@ -243,9 +245,12 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
       await forget(store, record!);
 
       return state!;
-    case 'processed':
-      await forget(store, record!);
-      throw new TonTransactionStatusUnknownError(record!.hash, 'ton_previous_send_processed');
+    case 'processed': {
+      const error = new TonTransactionStatusUnknownError(record!.hash, 'ton_previous_send_processed');
+
+      if (report?.(error) !== false) await forget(store, record!);
+      throw error;
+    }
     default:
       throw new Error('ton_previous_send_pending');
   }
@@ -255,13 +260,15 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
  * Records the signed message, then sends it. `beforeSend` runs after the record is written and before the message
  * leaves; if it throws, nothing was sent and the record is removed. A broadcast that succeeds, or that the provider
  * definitely refused, removes the record; a refusal is thrown as it came. Any other failure keeps the record and throws
- * `TonTransactionStatusUnknownError` with the message hash.
+ * `TonTransactionStatusUnknownError` with the message hash. `report` passes a broadcast that succeeded on first: when it
+ * answers that nobody was there, the record stays and the next send says what became of this one.
  */
-export async function broadcastTonSend({ store, record, beforeSend, send }: {
+export async function broadcastTonSend({ store, record, beforeSend, send, report }: {
   store: TonPendingSendStore;
   record: TonPendingSend;
   beforeSend: () => void;
   send: () => Promise<void>;
+  report?: () => boolean | void;
 }): Promise<void> {
   try {
     await store.save(record);
@@ -287,5 +294,5 @@ export async function broadcastTonSend({ store, record, beforeSend, send }: {
     throw error;
   }
 
-  await forget(store, record);
+  if (report?.() !== false) await forget(store, record);
 }

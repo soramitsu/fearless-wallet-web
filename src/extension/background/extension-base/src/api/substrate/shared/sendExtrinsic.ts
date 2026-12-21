@@ -14,7 +14,10 @@ interface SendExtrinsicProps {
   txState: BasicTxResponse;
   isSavePass?: boolean;
   apiProps: ApiProps;
-  /** Runs once the outcome is known and before anyone is told of it: the send's record is settled or kept here. */
+  /**
+   * Settles or keeps the send's record once the outcome is known. After a success it runs only once a page has the
+   * result: nobody has seen it otherwise, so the record stays and the next send says that this one was included.
+   */
   onOutcome?: (outcome: TrackedSendOutcome) => Promise<void>;
 }
 
@@ -34,11 +37,15 @@ export const sendExtrinsic = async ({ callback, extrinsic, txState, onOutcome }:
     finalizedOnly: true,
     requireSuccessEvent: true,
   });
-  try {
-    await onOutcome?.(outcome);
-  } catch {
-    // A record that could not be settled stays, and the chain settles it before the next send.
-  }
+  const settle = async () => {
+    try {
+      await onOutcome?.(outcome);
+    } catch {
+      // A record that could not be settled stays, and the chain settles it before the next send.
+    }
+  };
+
+  if (outcome.kind !== 'included') await settle();
 
   // The node refused it outright: nothing was sent.
   if (outcome.kind === 'failed' && !outcome.included && outcome.reason !== CROSS_CHAIN_EXTRINSIC_INVALID)
@@ -57,5 +64,5 @@ export const sendExtrinsic = async ({ callback, extrinsic, txState, onOutcome }:
     txState.errors = [{ code: TransferErrorCode.TRANSFER_ERROR, message: outcome.reason }];
   }
 
-  callback?.(txState);
+  if (callback?.(txState) !== false && outcome.kind === 'included') await settle();
 };

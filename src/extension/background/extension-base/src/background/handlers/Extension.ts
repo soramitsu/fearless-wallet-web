@@ -2,6 +2,9 @@ import WalletRecoveryRecords from '@extension-base/stores/WalletRecoveryRecords'
 import { walletAddressIdentity } from '@extension-base/services/keyring-service/DeletedWallets';
 import { validatePolkadotSigningContext } from '@extension-base/services/wallet-connect-service/polkadotSigningContext';
 import { chrome } from '@extension-base/utils/crossenv';
+import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
+import { type UntilShown } from '@extension-base/utils/onceShown';
+import { type ReportTransfer } from '@extension-base/api/previousSend';
 import { checkIfDenied } from '@polkadot/phishing';
 import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
@@ -384,6 +387,8 @@ export default class Extension extends FWExtensionBase {
 
   private readonly pendingSiteApprovals = siteApprovalsInProgress;
   private readonly activeSwapAccounts = new Set<string>();
+  /** The requests whose send or cancel has an outcome that no page has shown yet (`untilShown`). */
+  private readonly unshownOutcomes = new Map<string, () => void>();
 
   // An unlock or password change that has accepted a password and not yet started its session (armed the deadline) or
   // failed. Meanwhile the keyring holds the password without a deadline.
@@ -449,6 +454,36 @@ export default class Extension extends FWExtensionBase {
 
   private cancelSubscription(id: string, port?: Port): boolean {
     return this.state.subscriptionService.cancelSubscription(id, port);
+  }
+
+  /**
+   * Settles when the page that made this request says that its outcome is on screen (`outcomeShown`). A send's record
+   * stays until then. It never settles for a page, a dialog or a tab that closed first, or a wallet that locked: the
+   * account's next send then says what became of this one.
+   */
+  private untilShown(id: string, port?: Port): UntilShown {
+    const key = subscriptionIdentity(id, port);
+    const onScreen = new Promise<void>((resolve) => {
+      const drop = () => { this.unshownOutcomes.delete(key); };
+
+      port?.onDisconnect.addListener(drop);
+      this.unshownOutcomes.set(key, () => {
+        drop();
+        port?.onDisconnect.removeListener?.(drop);
+        resolve();
+      });
+    });
+
+    return { onScreen };
+  }
+
+  /** The page shows the outcome of one of its own requests. False when no outcome waits for that. */
+  private outcomeShown(id: string, port?: Port): boolean {
+    const shown = this.unshownOutcomes.get(subscriptionIdentity(id, port));
+
+    shown?.();
+
+    return shown !== undefined;
   }
 
   async accountsForget({ address, type }: RequestAccountForget): Promise<boolean> {
@@ -2087,14 +2122,14 @@ export default class Extension extends FWExtensionBase {
     };
     port?.onDisconnect.addListener(close);
 
+    const shown = this.untilShown(id, port);
     let outcome: BasicTxResponse | undefined;
-    // False once the page is gone: nobody has seen the outcome, so an adapter keeps its record to report it later.
-    const callback = (response: BasicTxResponse): boolean => {
-      if (outcome) return subscribed;
-      outcome = response;
-      if (subscribed) notify(response);
+    // An adapter keeps the send's record until the page has shown the outcome.
+    const callback = (response: BasicTxResponse): UntilShown => {
+      if (!outcome && subscribed) notify(response);
+      outcome ??= response;
 
-      return subscribed;
+      return shown;
     };
 
     try {
@@ -2132,7 +2167,7 @@ export default class Extension extends FWExtensionBase {
 
   private async executeTransfer(
     request: RequestTransfer,
-    callback: (response: BasicTxResponse) => boolean,
+    callback: ReportTransfer,
     approvedBalance?: BalanceItem
   ): Promise<void> {
     const { networkKey, from, to, assetId, isMobile, relayChain, amount = '0' } = request;
@@ -2286,23 +2321,10 @@ export default class Extension extends FWExtensionBase {
     return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: publicEvmTransferError(error) }] };
   }
 
-  /** Runs `step` with whether the page that asked is still there to be told what became of an earlier send. */
-  private async withPage<T>(port: Port | undefined, step: (open: () => boolean) => Promise<T>): Promise<T> {
-    let open = true;
-    const close = () => { open = false; };
-    port?.onDisconnect.addListener(close);
-
-    try {
-      return await step(() => open);
-    } finally {
-      port?.onDisconnect.removeListener?.(close);
-    }
-  }
-
   /** The most the cancel of the account's EVM send of unknown outcome on the network would pay now. Signs nothing. */
-  private async checkEvmCancel(request: RequestEvmCancelPreviousSend, report: () => boolean): Promise<ResponseCheckEvmCancel> {
+  private async checkEvmCancel(request: RequestEvmCancelPreviousSend, shown: UntilShown): Promise<ResponseCheckEvmCancel> {
     try {
-      return { fee: formatUnits(await quoteEvmCancel({ ...this.evmCancelTarget(request), report }), 18), errors: [] };
+      return { fee: formatUnits(await quoteEvmCancel({ ...this.evmCancelTarget(request), report: () => shown }), 18), errors: [] };
     } catch (error) {
       return { errors: this.evmCancelFailure(error).errors };
     }
@@ -2312,7 +2334,7 @@ export default class Extension extends FWExtensionBase {
    * Cancels the account's EVM send of unknown outcome on the network within the approved fee. The key opens only for
    * that account, once the cancel is priced within the approval, as for a send.
    */
-  private async makeEvmCancel(request: RequestEvmCancelPreviousSend, report: () => boolean): Promise<BasicTxResponse> {
+  private async makeEvmCancel(request: RequestEvmCancelPreviousSend, shown: UntilShown): Promise<BasicTxResponse> {
     try {
       const target = this.evmCancelTarget(request);
       const { owner, networkKey, chainId, api } = target;
@@ -2329,7 +2351,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey;
       };
       const { accepted, transactionHash } = await cancelEvmInDoubtSend({
-        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard, report,
+        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard, report: () => shown,
       });
 
       // Either way the earlier send stays recorded until the network includes the cancel or the call.
@@ -2506,14 +2528,15 @@ export default class Extension extends FWExtensionBase {
     }
 
     const notify = this.state.subscriptionService.createSubscription<'pri(accounts.makeCrossChain)'>(id, port);
+    const shown = this.untilShown(id, port);
     let subscribed = true;
     let told = false;
-    // False once the page is gone, as for makeTransfer.
-    const callback = (response: BasicTxResponse): boolean => {
+    // The record stays until the page has shown the outcome, as for makeTransfer.
+    const callback = (response: BasicTxResponse): UntilShown => {
       if (subscribed && !told) notify(response);
       told = true;
 
-      return subscribed;
+      return shown;
     };
     const closeSubscription = () => {
       if (!subscribed) return;
@@ -3485,10 +3508,13 @@ export default class Extension extends FWExtensionBase {
         return this.makeTransfer(id, request as RequestTransfer, port);
 
       case 'pri(accounts.checkEvmCancel)':
-        return this.withPage(port, (open) => this.checkEvmCancel(request as RequestEvmCancelPreviousSend, open));
+        return this.checkEvmCancel(request as RequestEvmCancelPreviousSend, this.untilShown(id, port));
 
       case 'pri(accounts.makeEvmCancel)':
-        return this.withPage(port, (open) => this.makeEvmCancel(request as RequestEvmCancelPreviousSend, open));
+        return this.makeEvmCancel(request as RequestEvmCancelPreviousSend, this.untilShown(id, port));
+
+      case 'pri(accounts.outcomeShown)':
+        return this.outcomeShown(request as string, port);
 
       case 'pri(accounts.checkCrossChain)':
         return this.checkCrossChain(request as RequestCheckCrossChain);
@@ -3797,7 +3823,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.nftService.fetchNfts(request as string);
 
       case 'pri(nft.send)':
-        return this.withPage(port, (open) => this.state.nftService.sendNft(request as RequestNftTransfer, open));
+        return this.state.nftService.sendNft(request as RequestNftTransfer, this.untilShown(id, port));
 
       case 'pri(nft.checkSend)':
         return this.state.nftService.checkSend(request as NftTx);

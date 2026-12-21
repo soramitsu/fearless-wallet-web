@@ -281,10 +281,10 @@ describe('background transfer results and fee approval', () => {
     const callback = vi.fn();
     const cancel = vi.fn();
     const extension = extensionWith(vi.fn(() => ({ privateKey: 'test' })), callback, cancel);
-    let disconnect: () => void;
-    const port = { onDisconnect: { addListener: (fn: () => void) => { disconnect = fn; }, removeListener: vi.fn() } };
+    const listeners: (() => void)[] = [];
+    const port = { onDisconnect: { addListener: (fn: () => void) => { listeners.push(fn); }, removeListener: vi.fn() } };
     evm.makeEVMTransfer.mockImplementationOnce(async (params) => {
-      disconnect();
+      listeners.forEach((disconnect) => disconnect());
       (params.acquireKey as () => string)();
       (params.callback as (value: BasicTxResponse) => void)({ status: true });
     });
@@ -294,12 +294,14 @@ describe('background transfer results and fee approval', () => {
     expect(callback).not.toHaveBeenCalled();
     await vi.advanceTimersByTimeAsync(500);
     expect(cancel).toHaveBeenCalledExactlyOnceWith('id', port);
-    expect(port.onDisconnect.removeListener).toHaveBeenCalledWith(disconnect);
+    expect(port.onDisconnect.removeListener.mock.calls.every(([listener]) => listeners.includes(listener))).toBe(true);
+    expect(port.onDisconnect.removeListener).toHaveBeenCalled();
   });
 
   it('reports a failed Substrate estimate as retryable and passes the native fee cap through to submission', async () => {
     vi.useFakeTimers();
     substrate.estimateFee.mockRejectedValueOnce(new Error('transfer_fee_unavailable'));
+    // It returns the page's answer from an async function: the send must not wait until the page shows the outcome.
     substrate.makeTransfer.mockImplementationOnce(async ({ callback }) => callback({ status: true }));
     const extension = extensionWith(vi.fn(), vi.fn());
     const transfer = request({ from: 'sender', networkKey: 'Relay', approvedMaxFee: '0.01' });

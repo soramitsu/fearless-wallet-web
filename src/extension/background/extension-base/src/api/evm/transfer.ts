@@ -1,6 +1,7 @@
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
 import { type ReportTransfer } from '@extension-base/api/previousSend';
+import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import {
   EVM_PREVIOUS_SEND_PENDING,
   EvmPreviousSendError,
@@ -262,8 +263,8 @@ export function evmPreviousSendResponse(
  * Signs and sends the reviewed call. A send whose outcome stays unknown is remembered (`inDoubtSends.ts`). Until it is
  * resolved, the account sends nothing else on the chain, and the same call is signed again only with its nonce, so the
  * network includes at most one of them. `confirm` waits for an accepted transaction's receipt; without it, an accepted
- * transaction counts as settled. `report` tells the page of an accepted transaction, or of an earlier send that is settled,
- * before the record goes: when it answers that nobody was there, the record stays and the account's next send says it.
+ * transaction counts as settled. `report` tells the page of an accepted transaction, or of an earlier send that is settled:
+ * until the page has shown it the record stays, and the account's next send says it.
  */
 export async function signAndSendEvmTransaction({
   api: web3Api,
@@ -354,7 +355,8 @@ export async function signAndSendEvmTransaction({
 
     // Either transaction of a pinned nonce has the same effect, and only one can be included.
     const confirmation = confirm ? await confirm(transactionHash).catch((): EvmSendConfirmation => 'unknown') : undefined;
-    if (report?.({ status: true }) !== false && confirmation !== 'unknown') await forget([transactionHash, ...earlier]);
+    const shown = report?.({ status: true });
+    if (confirmation !== 'unknown') await forgetOnceShown(shown, () => forget([transactionHash, ...earlier]));
     return confirmation ? { accepted, transactionHash, confirmation } : { accepted, transactionHash };
   });
 }
@@ -414,8 +416,8 @@ interface EvmCancelParams {
   chainId: bigint;
   finalGuard?: () => void;
   inDoubt?: EvmInDoubtSendStore;
-  /** Whether the page that asked is still there: otherwise the record of a settled send stays for the next one. */
-  report?: () => boolean | void;
+  /** Whether the page that asked has shown the outcome: until then the record of a settled send stays for the next one. */
+  report?: () => Shown;
 }
 
 /**
@@ -430,7 +432,7 @@ async function prepareEvmCancel(
   owner: string,
   chainId: bigint,
   inDoubt: EvmInDoubtSendStore,
-  report?: () => boolean | void
+  report?: () => Shown
 ): Promise<{ record: EvmInDoubtSend; transaction: Transaction }> {
   // Only a node of this chain may settle or price its record.
   if ((await prepareWithin(api.getNetwork())).chainId !== chainId) throw new Error('transfer_failed');

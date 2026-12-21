@@ -48,7 +48,7 @@ export async function assertSubstrateSendAvailable(
 
 /**
  * Refuses a direct send while an earlier send from this account on this network, by any route, may still be included,
- * with that send's hash. One that is final is reported the same way once, and forgotten when a page has the report.
+ * with that send's hash. One that is final is reported the same way once, and forgotten when a page has shown it.
  */
 export async function assertNoUnresolvedSubstrateSend(
   address: string,

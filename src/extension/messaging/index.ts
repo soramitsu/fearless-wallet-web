@@ -14,6 +14,7 @@ import type {
 import type { Message } from '@extension-base/types';
 import { IS_EXTENSION } from '@/consts/global';
 import { takeBackgroundPort } from '@/extension/messaging/backgroundPort';
+import { rememberAnswer } from '@/extension/messaging/outcomeShown';
 
 interface Handler {
   resolve: (data: unknown) => void;
@@ -48,6 +49,8 @@ function connectCallback(data: Message['data']) {
 
     return;
   }
+
+  if (!handler.subscriber) rememberAnswer(data.subscription ?? data.response, data.id);
 
   // Progress belongs to a single request. Its final response or a disconnect releases the handler.
   if (handler.progress && data.subscription !== undefined) return handler.progress(data.subscription);

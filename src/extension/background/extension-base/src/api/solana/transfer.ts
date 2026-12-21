@@ -10,6 +10,7 @@ import {
   type SolanaRpcNetwork,
 } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
+import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import { type BalanceItem } from '@extension-base/api/evm/types';
 import { type ResponseSolanaTransferQuote, type SolanaTokenPlan } from '@extension-base/background/types/types';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
@@ -414,7 +415,7 @@ async function makeSolanaTransfer(
     if (outcome === 'pending') throw new SolanaTransactionStatusUnknownError(signature);
 
     // A page closed before the result leaves the record, so the next send says that this one went through.
-    if (params.callback?.({ status: true }) !== false) await forgetRecord();
+    await forgetOnceShown(params.callback?.({ status: true }), forgetRecord);
 
     setTimeout(() => {
       params.state.balanceService

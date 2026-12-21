@@ -1,4 +1,5 @@
 import { TransferErrorCode, type BasicTxResponse, type ApiProps } from '@extension-base/background/types/types';
+import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { HandleBasicTx } from '@extension-base/api/evm/transfer';
 import {
@@ -15,8 +16,8 @@ interface SendExtrinsicProps {
   isSavePass?: boolean;
   apiProps: ApiProps;
   /**
-   * Settles or keeps the send's record once the outcome is known. After a success it runs only once a page has the
-   * result: nobody has seen it otherwise, so the record stays and the next send says that this one was included.
+   * Settles or keeps the send's record once the outcome is known. After a success it runs only once a page has shown
+   * the result: until then the record stays, and the next send says that this one was included.
    */
   onOutcome?: (outcome: TrackedSendOutcome) => Promise<void>;
 }
@@ -64,5 +65,7 @@ export const sendExtrinsic = async ({ callback, extrinsic, txState, onOutcome }:
     txState.errors = [{ code: TransferErrorCode.TRANSFER_ERROR, message: outcome.reason }];
   }
 
-  if (callback?.(txState) !== false && outcome.kind === 'included') await settle();
+  const shown = callback?.(txState);
+
+  if (outcome.kind === 'included') await forgetOnceShown(shown, settle);
 };

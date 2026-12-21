@@ -159,9 +159,9 @@ describe('NFT transfer authority', () => {
     expect(api.send).not.toHaveBeenCalled();
   });
 
-  it('reports a confirmed send whose page closed before the result, and sends no second unit', async () => {
+  it('reports a confirmed send whose page never showed the result, and sends no second unit', async () => {
     const { service, tx, api, chain } = fixture('ERC1155');
-    await service.sendNft(tx, () => false);
+    await service.sendNft(tx, { onScreen: new Promise(() => {}) });
 
     const [first] = rawSends(api);
     expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
@@ -169,9 +169,12 @@ describe('NFT transfer authority', () => {
     chain.latest = 8;
     chain.pending = 8;
 
-    await expect(service.sendNft(tx, () => true)).resolves.toEqual({ status: true, hash: first.hash, errors: [] });
+    let show!: () => void;
+    await expect(service.sendNft(tx, { onScreen: new Promise((resolve) => { show = resolve; }) })).resolves.toEqual({ status: true, hash: first.hash, errors: [] });
     expect(rawSends(api)).toHaveLength(1);
-    expect(journal()).toEqual([]);
+    expect(journal()).toHaveLength(1);
+    show();
+    await vi.waitFor(() => expect(journal()).toEqual([]));
   });
 
   it('does not export a key after an unsuccessful unlock', async () => {

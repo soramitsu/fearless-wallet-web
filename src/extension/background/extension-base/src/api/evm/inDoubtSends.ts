@@ -1,6 +1,7 @@
 import { getAddress } from 'ethers';
 import { storage } from '@extension-base/stores/Storage';
 import { withJournalLock } from '@extension-base/stores/JournalLock';
+import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 
 /**
  * An EVM send whose outcome is not known: signed, recorded before it is broadcast, and kept until the network proves
@@ -208,7 +209,7 @@ type Settlement =
  * Reads the latest nonce, then each recorded transaction's receipt. A transaction with a receipt was included, and
  * settles the nonce for every transaction signed with it; without one, a latest nonce above the recorded one means
  * another transaction used it, so none of them can be included any more. A settled record is removed, one with an
- * outcome to tell only once `report` has told a page of it. Any lookup failure throws `pending` with the earlier hash
+ * outcome to tell only once a page that `report` told has shown it. Any lookup failure throws `pending` with the earlier hash
  * and keeps the record.
  */
 async function settleEvmInDoubtSend(
@@ -216,7 +217,7 @@ async function settleEvmInDoubtSend(
   record: EvmInDoubtSend,
   client: EvmInDoubtClient,
   sameCall: boolean,
-  report?: (settled: { landed?: string; cancelled?: string }) => boolean | void
+  report?: (settled: { landed?: string; cancelled?: string }) => Shown
 ): Promise<Settlement> {
   const cancels = cancelsOf(record);
   let landed: string | undefined;
@@ -242,8 +243,8 @@ async function settleEvmInDoubtSend(
   if (!included && latest <= record.nonce) return { settled: false };
   const silent = landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
-  if (silent || report?.({ landed, cancelled }) !== false)
-    await store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined);
+  await forgetOnceShown(silent ? undefined : report?.({ landed, cancelled }), () =>
+    store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined));
 
   return { settled: true, landed, cancelled };
 }
@@ -252,15 +253,15 @@ async function settleEvmInDoubtSend(
  * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
  * cancel; any other send is refused. A success is reported once: as this send's outcome for the same call, otherwise
- * by refusing this send. An included cancel is reported once, by refusing this send. `report` tells the page before the
- * record goes: the hash of a success of the same call, or the refusal. When it answers that nobody was there, the
- * record stays and the next send says it again. Any lookup failure signs nothing and keeps the record.
+ * by refusing this send. An included cancel is reported once, by refusing this send. `report` tells the page: the
+ * hash of a success of the same call, or the refusal. Until the page has shown it the record stays, and the next send
+ * says it again. Any lookup failure signs nothing and keeps the record.
  */
 export async function resolveEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   call: EvmInDoubtCall,
   client: EvmInDoubtClient,
-  report?: (answer: string | EvmPreviousSendError) => boolean | void
+  report?: (answer: string | EvmPreviousSendError) => Shown
 ): Promise<EvmInDoubtResolution> {
   const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
 
@@ -288,15 +289,15 @@ export async function resolveEvmInDoubtSend(
  * The account's record on the chain, before a cancel is signed for it: only while its send can still be included.
  * Throws `evm_no_previous_send` without a record, or when the network settled it without a success to report (the
  * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `pending` when a
- * lookup failed. Nothing is signed in any of these cases. When `report` answers that nobody is there to be told, the
- * record stays.
+ * lookup failed. Nothing is signed in any of these cases. The record of an outcome that
+ * `report` told stays until the page has shown it.
  */
 export async function openEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   owner: string,
   chainId: string,
   client: EvmInDoubtClient,
-  report?: () => boolean | void
+  report?: () => Shown
 ): Promise<EvmInDoubtSend> {
   const record = (await store.list()).find((entry) => sameAccount(entry, owner, chainId));
 

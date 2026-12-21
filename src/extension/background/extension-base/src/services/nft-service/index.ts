@@ -1,3 +1,4 @@
+import { type UntilShown } from '@extension-base/utils/onceShown';
 import { Subject } from 'rxjs';
 import { type EvmSendConfirmation, evmPreviousSendResponse, signAndSendEvmTransaction } from '@extension-base/api/evm/transfer';
 import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
@@ -223,8 +224,8 @@ export class NftService {
     return write;
   }
 
-  /** `open` answers whether the page that asked is still there: otherwise the send's record stays to be reported later. */
-  sendNft(request: RequestNftTransfer, open?: () => boolean): Promise<ResponseNftTransfer> {
+  /** `shown` settles once the page has shown the outcome. Until then the send's record stays, to be reported later. */
+  sendNft(request: RequestNftTransfer, shown?: UntilShown): Promise<ResponseNftTransfer> {
     const tx = { ...request };
     if (!isAddress(tx.from) || !isAddress(tx.contract)) return Promise.resolve(failedSend('estimationFailed'));
     if (!isAddress(tx.to)) return Promise.resolve(failedSend('incorrectRecipient'));
@@ -235,12 +236,12 @@ export class NftService {
     ]);
     const pending = this.pendingSends.get(key);
     if (pending) return pending;
-    const sending = this.submitNft(tx, open).finally(() => this.pendingSends.delete(key));
+    const sending = this.submitNft(tx, shown).finally(() => this.pendingSends.delete(key));
     this.pendingSends.set(key, sending);
     return sending;
   }
 
-  private async submitNft(tx: RequestNftTransfer, open?: () => boolean): Promise<ResponseNftTransfer> {
+  private async submitNft(tx: RequestNftTransfer, shown?: UntilShown): Promise<ResponseNftTransfer> {
     const { approvedMaxFee, walletAddress, chainId, from, network, contract } = tx;
     if (typeof approvedMaxFee !== 'string' || !/^\d+(?:\.\d{1,18})?$/.test(approvedMaxFee))
       return failedSend('transfer_fee_approval_required');
@@ -293,7 +294,7 @@ export class NftService {
         api, networkKey: network, acquireKey, approvedMaxFee, finalGuard,
         tx: { from, to: contract, data: estimate.data, value: 0n, chainId: BigInt(chainId) },
         confirm: (sent) => this.confirmNft(api, sent),
-        report: open,
+        report: () => shown,
       }));
     } catch (error) {
       if (error === unlockFailed) return failedSend('unlock_failed');

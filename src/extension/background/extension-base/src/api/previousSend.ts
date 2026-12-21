@@ -1,8 +1,9 @@
 import { TransferErrorCode } from '@extension-base/background/types/types';
+import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 
-/** Passes a send's outcome to the page that asked for it. False when that page is gone, so nobody has seen it. */
-export type ReportTransfer = (response: BasicTxResponse) => boolean | void;
+/** Passes a send's outcome to the page that asked for it, and answers whether it was shown there. */
+export type ReportTransfer = (response: BasicTxResponse) => Shown;
 
 /** What the Send screen is told when an earlier send, of this hash, stopped a new one before it was signed. */
 export const previousSendResponse = (
@@ -12,8 +13,8 @@ export const previousSendResponse = (
 
 /**
  * Stops a send because an earlier one of the account went through without the user knowing. The record of the earlier
- * send goes only once a page has this report: a page closed meanwhile costs one more stop, never a second payment
- * without a word.
+ * send goes only once a page has shown this report: a page closed meanwhile costs one more stop, never a second
+ * payment without a word.
  */
 export async function stopForPreviousSend(
   code: 'bitcoin_previous_send_confirmed' | 'solana_previous_send_confirmed' | 'solana_previous_send_unverified',
@@ -21,13 +22,13 @@ export async function stopForPreviousSend(
   forget: () => Promise<void>,
   transactionHash?: string
 ): Promise<never> {
-  const reported = report?.({
+  const shown = report?.({
     status: false,
     ...(transactionHash === undefined ? {} : { transactionHash }),
     errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: code }],
   });
 
-  if (reported !== false) await forget();
+  await forgetOnceShown(shown, forget);
 
   throw new Error(code);
 }

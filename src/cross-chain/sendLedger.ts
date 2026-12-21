@@ -1,5 +1,6 @@
 import { u8aToHex } from '@polkadot/util';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
+import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import {
   CROSS_CHAIN_EXTRINSIC_INVALID,
   normalizeExtrinsicHash,
@@ -92,9 +93,6 @@ export type SignedSendExtrinsic = {
   hash: { toHex: () => string };
 };
 
-/** Mortal records are long past any polkadot-js mortality period after this; drop them instead of keeping them forever. */
-const MORTAL_RECORD_RETENTION_MS = 7 * 24 * 60 * 60 * 1000;
-
 const HASH = /^[0-9a-f]{64}$/;
 
 const isRecordObject = (value: unknown): value is Record<string, unknown> =>
@@ -180,10 +178,7 @@ export class CrossChainSendLedger {
   private readonly sending = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
 
-  constructor(
-    private readonly store: CrossChainSendRecordStore,
-    private readonly now: () => number = () => Date.now()
-  ) {}
+  constructor(private readonly store: CrossChainSendRecordStore) {}
 
   /**
    * Claims the account on a chain (`sendOriginKey`) for one send at a time. The returned function releases it and may
@@ -273,19 +268,18 @@ export class CrossChainSendLedger {
     });
   }
 
+  /** Every record, however old: it can be of a send that went through and nobody was told of. The chain settles it. */
   private async read(): Promise<CrossChainSendRecords> {
     const stored = await this.store.load();
     const records: CrossChainSendRecords = {};
     if (!isRecordObject(stored)) return records;
 
-    const oldest = this.now() - MORTAL_RECORD_RETENTION_MS;
     for (const [key, value] of Object.entries(stored)) {
       const record = parseRecord(key, value);
       if (!record) {
         console.warn('Ignoring a malformed cross-chain send record');
         continue;
       }
-      if (record.expiresAtBlock !== null && record.recordedAt < oldest) continue;
       records[key] = record;
     }
 
@@ -303,15 +297,15 @@ export class CrossChainSendLedger {
 /**
  * Refuses a send while an earlier send from the same account on the same chain, by any route, may still be included. A
  * previous send that is final is reported once, with its hash, and then forgotten: the user must check it before
- * sending again. `report` tells the page first; when it answers that nobody was there, the record stays and the next
- * send says it again. A failed lookup keeps the record and refuses.
+ * sending again. `report` tells the page first; until that page has shown it, the record stays and the next send says
+ * it again. A failed lookup keeps the record and refuses.
  */
 export async function assertNoUnresolvedSend(
   ledger: CrossChainSendLedger,
   origin: SendOrigin,
   api: CrossChainSendResolutionApi,
   unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved',
-  report?: (error: CrossChainPreviousSendUnresolvedError) => boolean | void
+  report?: (error: CrossChainPreviousSendUnresolvedError) => Shown
 ): Promise<void> {
   const previous = await ledger.inspect(origin, api);
   if (previous.state === 'none') return;
@@ -319,7 +313,7 @@ export async function assertNoUnresolvedSend(
   const { address, routeId, hash } = previous.record;
   const error = new CrossChainPreviousSendUnresolvedError(hash, unresolved);
 
-  if (previous.state === 'consumed' && report?.(error) !== false) await ledger.clear(address, routeId, hash);
+  if (previous.state === 'consumed') await forgetOnceShown(report?.(error), () => ledger.clear(address, routeId, hash));
 
   throw error;
 }

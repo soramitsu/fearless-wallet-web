@@ -7,6 +7,7 @@ import {
   type BitcoinFeeEstimates,
 } from '@extension-base/services/bitcoin-indexer-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
+import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import { captureBitcoinSession, guardBitcoinScope } from './guard';
 import {
@@ -278,13 +279,12 @@ export async function makeBitcoinTransfer(
 
     invalidateBitcoinQuoteCache(source.accountAddress, network);
 
-    // The record is forgotten only after the user has the result. If reporting it throws, or the page closed before it,
+    // The record is forgotten only once the user has seen the result. If reporting it throws, or the page never shows it,
     // the record stays: it holds the next send until this transaction confirms, and that send then says that it did.
-    if (callback?.({ status: true }) !== false) {
-      await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
+    await forgetOnceShown(callback?.({ status: true }), () =>
+      pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
         // Fixed messages only: errors from storage and nodes can carry addresses and transaction ids.
-        .catch(() => console.warn('Failed to clear a settled Bitcoin pending send'));
-    }
+        .catch(() => console.warn('Failed to clear a settled Bitcoin pending send')));
 
     setTimeout(() => {
       state.balanceService

@@ -342,6 +342,8 @@ export interface RequestSignatures {
   // The cancel of an EVM send whose outcome is unknown: its fee, then the cancel itself.
   'pri(accounts.checkEvmCancel)': [RequestEvmCancelPreviousSend, ResponseCheckEvmCancel];
   'pri(accounts.makeEvmCancel)': [RequestEvmCancelPreviousSend, BasicTxResponse];
+  // The outcome of this request of the same page, a send or an EVM cancel, is on screen.
+  'pri(accounts.outcomeShown)': [string, boolean];
 
   'pri(accounts.checkCrossChain)': [RequestCheckCrossChain, ResponseCheckCrossChain];
   'pri(accounts.makeCrossChain)': [RequestCrossChain, BasicTxResponse, BasicTxResponse];

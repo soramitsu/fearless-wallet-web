@@ -7,6 +7,7 @@ import {
 } from '@extension-base/background/types/types';
 import { captureConsole } from '../helpers/consoleOutput';
 import type State from '@extension-base/background/handlers/State';
+import type { UntilShown } from '@extension-base/utils/onceShown';
 import { crossChainQuoteTokens } from '@/cross-chain/quoteTokens';
 import { CrossChainPreviousSendUnresolvedError } from '@/cross-chain/sendLedger';
 
@@ -235,24 +236,30 @@ describe('cross-chain background handler', () => {
     expect(cancelSubscription).toHaveBeenCalledOnce();
   });
 
-  it('tells the send whether the page is still there, and passes it one answer only', async () => {
+  it('tells the send once the page shows its outcome, and passes the page one answer only', async () => {
     const { disconnect, extension, port, updates } = setup();
-    const answers: unknown[] = [];
+    const shown: string[] = [];
     const stopped = { status: false, outcome: 'unknown' as const, transactionHash: HASH, errors: [] };
-    crossChain.makeCrossChain.mockImplementationOnce(async ({ callback }: { callback: (response: BasicTxResponse) => boolean }) => {
-      answers.push(callback(stopped));
+    type Report = { callback: (response: BasicTxResponse) => UntilShown };
+    crossChain.makeCrossChain.mockImplementationOnce(async ({ callback }: Report) => {
+      void callback(stopped).onScreen.then(() => shown.push('stopped'));
       throw new CrossChainPreviousSendUnresolvedError(HASH);
-    }).mockImplementationOnce(async ({ callback }: { callback: (response: BasicTxResponse) => boolean }) => {
+    }).mockImplementationOnce(async ({ callback }: Report) => {
       disconnect();
-      answers.push(callback({ status: true, transactionHash: HASH }));
+      void callback({ status: true, transactionHash: HASH }).onScreen.then(() => shown.push('sent'));
 
       return { status: true, transactionHash: HASH };
     });
 
-    await extension.handle('send', 'pri(accounts.makeCrossChain)', request(), port);
-    await extension.handle('send', 'pri(accounts.makeCrossChain)', request(), port);
+    await extension.handle('first', 'pri(accounts.makeCrossChain)', request(), port);
+    expect(shown).toEqual([]);
+    await extension.handle('ack', 'pri(accounts.outcomeShown)', 'first', port);
+    expect(shown).toEqual(['stopped']);
 
-    expect(answers).toEqual([true, false]);
+    // This page closes before its outcome: nobody can show it any more.
+    await extension.handle('second', 'pri(accounts.makeCrossChain)', request(), port);
+    await extension.handle('ack', 'pri(accounts.outcomeShown)', 'second', port);
+    expect(shown).toEqual(['stopped']);
     expect(updates).toEqual([stopped]);
   });
 

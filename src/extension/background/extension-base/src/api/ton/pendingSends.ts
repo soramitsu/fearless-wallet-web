@@ -1,6 +1,7 @@
 import { beginCell, storeMessage, type Address, type Cell } from '@ton/core';
 import { storage } from '@extension-base/stores/Storage';
 import { withJournalLock } from '@extension-base/stores/JournalLock';
+import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import { TonProviderError, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import type { TonWalletState } from '@extension-base/services/ton-provider/types';
 
@@ -211,8 +212,8 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
   afterLookup: () => void;
   /** Unix seconds. */
   nowSeconds: () => number;
-  /** Tells the page of a processed send before its record goes. False when nobody was there: the record stays. */
-  report?: (error: TonTransactionStatusUnknownError) => boolean | void;
+  /** Tells the page of a processed send. Its record stays until the page has shown that. */
+  report?: (error: TonTransactionStatusUnknownError) => Shown;
 }): Promise<TonWalletState> {
   let record: TonPendingSend | undefined;
 
@@ -248,7 +249,7 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
     case 'processed': {
       const error = new TonTransactionStatusUnknownError(record!.hash, 'ton_previous_send_processed');
 
-      if (report?.(error) !== false) await forget(store, record!);
+      await forgetOnceShown(report?.(error), () => forget(store, record!));
       throw error;
     }
     default:
@@ -268,7 +269,7 @@ export async function broadcastTonSend({ store, record, beforeSend, send, report
   record: TonPendingSend;
   beforeSend: () => void;
   send: () => Promise<void>;
-  report?: () => boolean | void;
+  report?: () => Shown;
 }): Promise<void> {
   try {
     await store.save(record);
@@ -294,5 +295,5 @@ export async function broadcastTonSend({ store, record, beforeSend, send, report
     throw error;
   }
 
-  if (report?.() !== false) await forget(store, record);
+  await forgetOnceShown(report?.(), () => forget(store, record));
 }

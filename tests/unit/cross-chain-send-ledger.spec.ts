@@ -85,7 +85,7 @@ describe('cross-chain send ledger', () => {
 
   it('keeps a recorded send pending while it can still be included', async () => {
     const { store } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     await ledger.record(record());
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_063, nonce: 7 }))).resolves.toEqual({
@@ -100,7 +100,7 @@ describe('cross-chain send ledger', () => {
 
   it('reports a used nonce as final and leaves clearing to the send that reports it', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     await ledger.record(record());
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_010, nonce: 8 }))).resolves.toEqual({
@@ -112,7 +112,7 @@ describe('cross-chain send ledger', () => {
 
   it('forgets a send that expired without using its nonce: it can never be included', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     await ledger.record(record());
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_064, nonce: 7 }))).resolves.toEqual({ state: 'none' });
@@ -125,7 +125,7 @@ describe('cross-chain send ledger', () => {
     ['had never sent anything before', 0, 0],
   ])('reports an expired send once when the account %s: nobody can tell whether it was included', async (_case, signed, nonce) => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     const sent = record({ nonce: signed });
     await ledger.record(sent);
 
@@ -152,7 +152,7 @@ describe('cross-chain send ledger', () => {
 
       return { nonce: { toNumber: () => 7 } };
     });
-    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore().store);
     await ledger.record(record());
 
     await ledger.inspect(ORIGIN, api);
@@ -162,7 +162,7 @@ describe('cross-chain send ledger', () => {
   });
 
   it('keeps an immortal send pending until its nonce is used', async () => {
-    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore().store);
     await ledger.record(record({ expiresAtBlock: null }));
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 10_000_000, nonce: 7 }))).resolves.toMatchObject({
@@ -174,7 +174,7 @@ describe('cross-chain send ledger', () => {
   });
 
   it('keeps the route blocked when the chain cannot be read', async () => {
-    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore().store);
     await ledger.record(record());
 
     await expect(ledger.inspect(ORIGIN, chain({ fail: true }))).resolves.toMatchObject({ state: 'pending' });
@@ -185,7 +185,7 @@ describe('cross-chain send ledger', () => {
 
   it('clears only the record of the same extrinsic', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     await ledger.record(record({ hash: 'cd'.repeat(32) }));
 
     await ledger.clear(ALICE, ROUTE, 'ab'.repeat(32));
@@ -197,7 +197,7 @@ describe('cross-chain send ledger', () => {
 
   it('refuses to write a malformed record', async () => {
     const { store } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
 
     await expect(ledger.record(record({ hash: '0xabc' }))).rejects.toThrow('cross_chain_send_record_invalid');
     await expect(ledger.record(record({ nonce: -1 }))).rejects.toThrow('cross_chain_send_record_invalid');
@@ -207,7 +207,7 @@ describe('cross-chain send ledger', () => {
   it('passes a storage failure to the sender, which must then not send', async () => {
     const { store } = memoryStore();
     store.save.mockRejectedValueOnce(new Error('QuotaExceededError'));
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
 
     await expect(ledger.record(record())).rejects.toThrow('QuotaExceededError');
     await expect(ledger.record(record())).resolves.toBeUndefined();
@@ -215,23 +215,56 @@ describe('cross-chain send ledger', () => {
 
   it('keeps records written concurrently for different accounts', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
 
     await Promise.all([ledger.record(record()), ledger.record(record({ address: BOB, hash: 'cd'.repeat(32) }))]);
 
     expect(Object.keys(stored() ?? {})).toHaveLength(2);
   });
 
-  it('ignores malformed stored entries and drops mortal records past retention, keeping immortal ones', async () => {
-    const old = NOW - 8 * 24 * 60 * 60 * 1000;
-    const immortal = record({ address: BOB, expiresAtBlock: null, recordedAt: old });
+  describe('settles a record of eight days ago from the chain, never by its age', () => {
+    const old = () => {
+      const { store, stored } = memoryStore({ [crossChainSendRecordKey(ALICE, ROUTE)]: record({ recordedAt: Date.now() - 8 * 24 * 60 * 60 * 1000 }) });
+
+      return { ledger: new CrossChainSendLedger(store), stored };
+    };
+    const send = (ledger: CrossChainSendLedger, api: CrossChainSendResolutionApi) =>
+      assertNoUnresolvedSend(ledger, ORIGIN, api, 'substrate_previous_send_unresolved');
+
+    it('says once that it went through, then lets the next send go', async () => {
+      const { ledger, stored } = old();
+      const api = chain({ head: 120_000, nonce: 8 });
+
+      await expect(send(ledger, api)).rejects.toMatchObject({ transactionHash: 'ab'.repeat(32) });
+      expect(stored()).toEqual({});
+      await expect(send(ledger, api)).resolves.toBeUndefined();
+    });
+
+    it('forgets one that never landed without a word', async () => {
+      const { ledger, stored } = old();
+
+      await expect(send(ledger, chain({ head: 120_000, nonce: 7 }))).resolves.toBeUndefined();
+      expect(stored()).toEqual({});
+    });
+
+    it('keeps it while the chain cannot be read', async () => {
+      const { ledger, stored } = old();
+
+      await expect(send(ledger, chain({ fail: true }))).rejects.toMatchObject({ transactionHash: 'ab'.repeat(32) });
+      expect(Object.keys(stored() ?? {})).toHaveLength(1);
+      await expect(send(ledger, chain({ head: 120_000, nonce: 8 }))).rejects.toMatchObject({ transactionHash: 'ab'.repeat(32) });
+      expect(stored()).toEqual({});
+    });
+  });
+
+  it('ignores malformed stored entries, and keeps every other record', async () => {
+    const immortal = record({ address: BOB, expiresAtBlock: null });
     const { store, stored } = memoryStore({
-      [crossChainSendRecordKey(ALICE, ROUTE)]: record({ recordedAt: old }),
       [crossChainSendRecordKey(BOB, ROUTE)]: immortal,
       [crossChainSendRecordKey(ALICE, 'tampered')]: record(),
       junk: 'value',
     });
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
 
     await expect(ledger.inspect(ORIGIN, chain())).resolves.toEqual({ state: 'none' });
@@ -246,7 +279,7 @@ describe('cross-chain send ledger', () => {
   });
 
   it('holds back every route from the account on that chain, whatever encoding or route recorded it', async () => {
-    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore().store);
     // A cross-chain send recorded under its route and the network's name, as before.
     await ledger.record(record());
     const polkadotAlice = encodeAddress(decodeAddress(ALICE), 0);
@@ -261,7 +294,7 @@ describe('cross-chain send ledger', () => {
   });
 
   it('holds a cross-chain route back behind a direct send from the account on that chain', async () => {
-    const ledger = new CrossChainSendLedger(memoryStore().store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore().store);
     await ledger.record(record({ ...substrateSendRoute(ALICE, POLKADOT), hash: 'cd'.repeat(32) }));
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_063 }))).resolves.toMatchObject({
@@ -272,7 +305,7 @@ describe('cross-chain send ledger', () => {
 
   it('never resolves a send on another chain from this chain\'s nonce', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     const kusama = record({ originNet: 'Kusama' });
     await ledger.record(kusama);
 
@@ -282,7 +315,7 @@ describe('cross-chain send ledger', () => {
 
   it('reports a send that may still be included before one whose nonce was used, and forgets expired ones', async () => {
     const { store, stored } = memoryStore();
-    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const ledger = new CrossChainSendLedger(store);
     await ledger.record(record({ nonce: 6, hash: '11'.repeat(32) }));
     await ledger.record(record({ routeId: 'expired', nonce: 7, hash: '22'.repeat(32), expiresAtBlock: 1_010 }));
     await ledger.record(record({ ...substrateSendRoute(ALICE, POLKADOT), nonce: 7, hash: '33'.repeat(32) }));
@@ -310,7 +343,7 @@ describe('cross-chain send ledger', () => {
   });
 
   it.each([undefined, null, {}, [], 'text'])('treats stored value %j as no records', async (initial) => {
-    const ledger = new CrossChainSendLedger(memoryStore(initial).store, () => NOW);
+    const ledger = new CrossChainSendLedger(memoryStore(initial).store);
 
     await expect(ledger.inspect(ORIGIN, chain())).resolves.toEqual({ state: 'none' });
   });

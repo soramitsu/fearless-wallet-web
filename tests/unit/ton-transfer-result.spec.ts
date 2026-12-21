@@ -3,6 +3,7 @@ import Extension from '@extension-base/background/handlers/Extension';
 import { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import type { ReportTransfer } from '@extension-base/api/previousSend';
 import type State from '@extension-base/background/handlers/State';
+import type { UntilShown } from '@extension-base/utils/onceShown';
 import type { BasicTxResponse, RequestTypes } from '@extension-base/background/types/types';
 import { getTransactionFailurePresentation, getTransactionOutcome } from '@/helpers/transactionFailure';
 
@@ -123,7 +124,7 @@ describe('transfer failure response', () => {
   });
 
   it.each([['open', true], ['closed before the result', false]] as const)(
-    'tells the network adapter whether anybody saw the result, with the page %s', async (_case, open) => {
+    'tells the network adapter once the page shows the result, with the page %s', async (_case, open) => {
       const notify = vi.fn();
       const listeners = new Set<() => void>();
       const onDisconnect = {
@@ -137,18 +138,23 @@ describe('transfer failure response', () => {
         balanceService: { getTokenBalance: () => ({ symbol: 'TON', balances: [] }) },
       } as unknown as State), { cancelSubscription: vi.fn(() => true) }) as unknown as {
         makeTransfer(id: string, request: unknown, port: unknown): Promise<BasicTxResponse>;
+        outcomeShown(id: string, port: unknown): boolean;
       };
-      const seen: unknown[] = [];
+      const shown = vi.fn();
+      const port = { onDisconnect };
 
       ton.report = (callback) => {
         if (!open) listeners.forEach((disconnect) => disconnect());
-        seen.push(callback({ status: true }));
+        void (callback({ status: true }) as UntilShown).onScreen.then(shown);
       };
       vi.useFakeTimers();
       await expect(extension.makeTransfer('id', {
         networkKey: 'ton', from: 'from', to: 'to', assetId: 'TON', amount: '1', approvedMaxFee: '0.02',
-      }, { onDisconnect })).resolves.toEqual({ status: true });
-      expect(seen).toEqual([open]);
+      }, port)).resolves.toEqual({ status: true });
+      expect(shown).not.toHaveBeenCalled();
+      expect(extension.outcomeShown('id', port)).toBe(open);
+      await Promise.resolve();
+      expect(shown).toHaveBeenCalledTimes(open ? 1 : 0);
       expect(notify).toHaveBeenCalledTimes(open ? 1 : 0);
     });
 });

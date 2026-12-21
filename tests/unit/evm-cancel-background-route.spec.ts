@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import Extension from '@extension-base/background/handlers/Extension';
 import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import type State from '@extension-base/background/handlers/State';
+import type { UntilShown } from '@extension-base/utils/onceShown';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 
 const cancel = vi.hoisted(() => ({
@@ -114,24 +115,33 @@ describe('the background request that cancels an earlier EVM send', () => {
   it.each([
     ['pri(accounts.checkEvmCancel)', cancel.quoteEvmCancel],
     ['pri(accounts.makeEvmCancel)', cancel.cancelEvmInDoubtSend],
-  ] as const)('tells %s whether the page that asked is still there', async (type, step) => {
+  ] as const)('tells %s once the page that asked shows the outcome', async (type, step) => {
     const { extension } = extensionWith();
+    const shown = vi.fn();
     const listeners = new Set<() => void>();
     const port = { onDisconnect: {
       addListener: (listener: () => void) => listeners.add(listener), removeListener: (listener: () => void) => listeners.delete(listener),
     } };
-    const open: unknown[] = [];
     const stop = async ({ report }: Record<string, unknown>) => {
-      open.push((report as () => boolean)());
-      listeners.forEach((close) => close());
-      open.push((report as () => boolean)());
+      void (report as () => UntilShown)().onScreen.then(shown);
       throw new EvmPreviousSendError('evm_previous_send_confirmed', '0x' + 'ab'.repeat(32), false);
     };
-    step.mockImplementationOnce(stop as never);
+    const ask = (id: string) => {
+      step.mockImplementationOnce(stop as never);
 
-    await extension.handle('id', type, { address: owner, networkKey: 'ethereum', approvedMaxFee: '1' } as never, port as never);
-    expect(open).toEqual([true, false]);
+      return extension.handle(id, type, { address: owner, networkKey: 'ethereum', approvedMaxFee: '1' } as never, port as never);
+    };
+
+    await ask('first');
+    expect(shown).not.toHaveBeenCalled();
+    await extension.handle('ack', 'pri(accounts.outcomeShown)', 'first', port as never);
+    expect(shown).toHaveBeenCalledOnce();
     expect(listeners.size).toBe(0);
+
+    await ask('second');
+    listeners.forEach((close) => close());
+    await extension.handle('ack', 'pri(accounts.outcomeShown)', 'second', port as never);
+    expect(shown).toHaveBeenCalledOnce();
   });
 
   it.each([undefined, '', '0x', '-1', 'one'])('refuses a network whose chain ID is %j', async (chainId) => {

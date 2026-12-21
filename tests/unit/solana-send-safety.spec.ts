@@ -671,7 +671,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const { client } = withNode({ blockHeight: 457, lookup: { slot: 1_001, value: [null] }, slot: 1_000 });
       const outcome = await resolveSolanaPendingSends([record], client, undefined, false, () => 1_000);
 
-      expect(outcome).toEqual({ resolved: [record], unresolved: [], unverified: [] });
+      expect(outcome).toEqual({ paid: [], resolved: [record], unresolved: [], unverified: [] });
     });
 
     it.each<[string, string[]]>([
@@ -683,7 +683,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const { client } = withNode({ blockHeight: 457, lookup: { slot: 1_001, value: [null] }, slot: 1_000 }, rpcUrls);
       const outcome = await resolveSolanaPendingSends([record], client, undefined, false, () => 1_000);
 
-      expect(outcome).toEqual({ resolved: [], unresolved: [record], unverified: [] });
+      expect(outcome).toEqual({ paid: [], resolved: [], unresolved: [record], unverified: [] });
     });
 
     it.each<[string, string[], number]>([
@@ -696,7 +696,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const { client } = withNode({ blockHeight: 457, lookup: { slot: 1_001, value: [null] }, slot: 1_000 }, rpcUrls);
       const outcome = await resolveSolanaPendingSends([record], client, undefined, false, () => judgedAt);
 
-      expect(outcome).toEqual({ resolved: [], unresolved: [], unverified: [record] });
+      expect(outcome).toEqual({ paid: [], resolved: [], unresolved: [], unverified: [record] });
     });
   });
 
@@ -823,20 +823,89 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     }, expect.any(Function));
   });
 
-  it('lets a new send through once the earlier one landed or expired', async () => {
-    const store = memoryPendingStore([
-      {
-        accountAddress: 'stored-account',
-        createdAt: 1,
-        lastValidBlockHeight: 300,
-        network: 'mainnet',
-        signature: '5'.repeat(88),
-        transactionBase64: 'AQID',
-      },
-    ]);
+  describe('an earlier send whose result the user never saw', () => {
+    const earlier = (letter = '5', overrides: Partial<SolanaPendingSend> = {}): SolanaPendingSend => ({
+      accountAddress: 'stored-account',
+      createdAt: 1,
+      lastValidBlockHeight: 300,
+      network: 'mainnet',
+      signature: letter.repeat(88),
+      transactionBase64: 'AQID',
+      ...overrides,
+    });
+    const confirmed = { confirmationStatus: 'confirmed', confirmations: 1, err: null, slot: 130 };
+    const failed = { ...confirmed, err: { InstructionError: [0, 'Custom'] } };
 
-    await makeSolanaTransfer(solParams(), createClient({ blockHeights: [400] }), sendOptions(store));
-    expect(store.records).toEqual([]);
+    it.each<[string, Partial<SolanaPendingSend>]>([
+      ['of this account', {}],
+      // Its bytes name no account here, so it could be this one's.
+      ['of an unknown account', { accountAddress: 'removed', senderAddress: undefined }],
+    ])('is reported once when it went through, %s, and only then does the next send go', async (_case, overrides) => {
+      const store = memoryPendingStore([earlier('5', overrides)]);
+      const client = createClient();
+      const callback = vi.fn();
+
+      await expect(makeSolanaTransfer(solParams({ callback }), client, sendOptions(store)))
+        .rejects.toThrow('solana_previous_send_confirmed');
+      expect(callback).toHaveBeenCalledExactlyOnceWith({
+        status: false, transactionHash: '5'.repeat(88), errors: [{ code: 'transferError', message: 'solana_previous_send_confirmed' }],
+      });
+      expect(client.getLatestBlockhash).not.toHaveBeenCalled();
+      expect(client.sendRawTransaction).not.toHaveBeenCalled();
+      expect(store.records).toEqual([]);
+
+      await makeSolanaTransfer(solParams(), client, sendOptions(store));
+      expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+    });
+
+    it('is not said to have gone through when the network included it as failed', async () => {
+      const store = memoryPendingStore([earlier()]);
+      const client = createClient({ statuses: [failed, confirmed] });
+      const callback = vi.fn();
+
+      await makeSolanaTransfer(solParams({ callback }), client, sendOptions(store));
+      expect(callback).toHaveBeenCalledExactlyOnceWith({ status: true });
+      expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+      expect(store.records).toEqual([]);
+    });
+
+    it('keeps its record when the page closed before the report', async () => {
+      const store = memoryPendingStore([earlier()]);
+
+      await expect(makeSolanaTransfer(solParams({ callback: () => false }), createClient(), sendOptions(store)))
+        .rejects.toThrow('solana_previous_send_confirmed');
+      expect(store.records).toEqual([earlier()]);
+
+      await expect(makeSolanaTransfer(solParams(), createClient(), sendOptions(store)))
+        .rejects.toThrow('solana_previous_send_confirmed');
+      expect(store.records).toEqual([]);
+    });
+
+    it('is reported by itself when there are two, and waits while one may still land', async () => {
+      const store = memoryPendingStore([earlier('5'), earlier('6'), earlier('7')]);
+      const client = createClient({ blockHeights: [100], statuses: [confirmed, confirmed, null, confirmed] });
+
+      await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_previous_send_pending');
+      expect(store.records).toHaveLength(3);
+
+      for (const left of [['6', '7'], ['7'], []]) {
+        await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_previous_send_confirmed');
+        expect(store.records.map(({ signature }) => signature[0])).toEqual(left);
+      }
+      expect(client.getLatestBlockhash).not.toHaveBeenCalled();
+    });
+
+    it('is reported when the page closed while this send was still being confirmed', async () => {
+      const store = memoryPendingStore();
+      const client = createClient();
+
+      await makeSolanaTransfer(solParams({ callback: () => false }), client, sendOptions(store));
+      expect(store.records).toHaveLength(1);
+
+      await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_previous_send_confirmed');
+      expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+      expect(store.records).toEqual([]);
+    });
   });
 
   it('lets a new send through once two hosts prove the earlier one expired', async () => {
@@ -996,14 +1065,15 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
         sendRawTransaction: vi.fn(async () => 'sig'),
       };
       const records = [record('a'.repeat(88), 300), record('b'.repeat(88), 100), record('c'.repeat(88), 300)];
-      const { resolved, unresolved, unverified } = await resolveSolanaPendingSends(records, client, undefined, true, () => 1_000);
+      const { paid, resolved, unresolved, unverified } = await resolveSolanaPendingSends(records, client, undefined, true, () => 1_000);
 
       expect(client.resolveSignatures).toHaveBeenCalledWith([
         { lastValidBlockHeight: 300, signature: 'a'.repeat(88) },
         { lastValidBlockHeight: 100, signature: 'b'.repeat(88) },
         { lastValidBlockHeight: 300, signature: 'c'.repeat(88) },
       ]);
-      expect(resolved.map(({ signature }) => signature[0])).toEqual(['a', 'b']);
+      expect(paid.map(({ signature }) => signature[0])).toEqual(['a']);
+      expect(resolved.map(({ signature }) => signature[0])).toEqual(['b']);
       expect(unresolved.map(({ signature }) => signature[0])).toEqual(['c']);
       expect(unverified).toEqual([]);
       // Only the record still in flight is rebroadcast, with the same bytes.
@@ -1029,7 +1099,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const outcome = await resolveSolanaPendingSends([young, old, legacy as SolanaPendingSend], client, undefined, true, () => 1_000);
 
       // One host on a young record waits for a second host; a record older than six hours or with no time is unverified.
-      expect(outcome).toEqual({ resolved: [], unresolved: [young], unverified: [old, legacy] });
+      expect(outcome).toEqual({ paid: [], resolved: [], unresolved: [young], unverified: [old, legacy] });
       expect(client.sendRawTransaction).not.toHaveBeenCalled();
     });
 

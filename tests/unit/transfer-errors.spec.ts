@@ -44,6 +44,12 @@ describe('transfer error locale mapping', () => {
     expect(getTransferErrorLocaleKey('cross_chain_send_in_progress')).toBe('assets.transactionPending');
   });
 
+  it('says that an earlier Bitcoin or Solana send went through when that stopped the new one', () => {
+    for (const code of ['bitcoin_previous_send_confirmed', 'solana_previous_send_confirmed'])
+      expect(getTransferErrorLocaleKey(code)).toBe('assets.evmPreviousSendConfirmed');
+    expect(en.assets.evmPreviousSendConfirmed).toMatch(/went through\. Nothing new was sent/u);
+  });
+
   it('says why an EVM transfer stopped at an earlier send of the account', () => {
     expect(getTransferErrorLocaleKey('evm_previous_send_pending')).toBe('assets.evmPreviousSendPending');
     expect(getTransferErrorLocaleKey('evm_previous_send_confirmed')).toBe('assets.evmPreviousSendConfirmed');

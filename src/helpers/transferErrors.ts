@@ -18,6 +18,8 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   bitcoin_insufficient_spendable: 'assets.bitcoinInsufficientSpendable',
   bitcoin_previous_send_pending: 'assets.bitcoinPreviousSendPending',
   bitcoin_previous_send_unconfirmed: 'assets.bitcoinPreviousSendUnconfirmed',
+  // The earlier send went through although its result was never shown. Nothing was signed; the next send goes.
+  bitcoin_previous_send_confirmed: 'assets.evmPreviousSendConfirmed',
   bitcoin_too_many_inputs: 'assets.bitcoinTooManyInputs',
   // An earlier EVM send of the account on the network may still be included, or the network could not be asked.
   // Nothing was signed. For the same transfer the response carries the earlier hash and an unknown outcome.
@@ -40,6 +42,8 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   solana_token_source_limit: 'assets.solanaSourceLimit',
   solana_previous_send_pending: 'assets.solanaPreviousSendPending',
   solana_previous_send_unverified: 'assets.solanaPreviousSendUnverified',
+  // As for Bitcoin.
+  solana_previous_send_confirmed: 'assets.evmPreviousSendConfirmed',
   solana_recipient_off_curve: 'assets.solanaRecipientOffCurve',
   solana_recipient_program: 'assets.solanaRecipientProgram',
   solana_recipient_token_account: 'assets.solanaRecipientTokenAccount',

@@ -107,9 +107,10 @@ export const getDefaultSolanaPendingSendStore = (): SolanaPendingSendStore =>
   (defaultStore ??= createStorageSolanaPendingSendStore());
 
 /**
- * Splits pending sends into resolved, unverified and still in flight. A record
- * is resolved once its outcome can no longer change: the signature is confirmed
- * (successfully or not), or two distinct hosts have each finalized past its
+ * Splits pending sends into paid, resolved, unverified and still in flight. A
+ * record is paid once its signature is confirmed without an error: the user
+ * hears of it before anything new is sent. It is resolved once nothing was and
+ * can be paid: it is confirmed as failed, or two distinct hosts have each finalized past its
  * last valid block height and still have no trace of it, after which the bytes
  * can never be included again (`SolanaRpcClient.resolveSignatures` holds the
  * per-node rule), and the record is young enough to trust that (see
@@ -130,15 +131,16 @@ export async function resolveSolanaPendingSends(
   assertCurrent?: () => void,
   rebroadcast = true,
   now: () => number = Date.now
-): Promise<{ resolved: SolanaPendingSend[]; unresolved: SolanaPendingSend[]; unverified: SolanaPendingSend[] }> {
+): Promise<Record<'paid' | 'resolved' | 'unresolved' | 'unverified', SolanaPendingSend[]>> {
   assertCurrent?.();
-  if (!records.length) return { resolved: [], unresolved: [], unverified: [] };
+  if (!records.length) return { paid: [], resolved: [], unresolved: [], unverified: [] };
 
   try {
     const resolutions = await client.resolveSignatures(
       records.map(({ lastValidBlockHeight, signature }) => ({ lastValidBlockHeight, signature }))
     );
     assertCurrent?.();
+    const paid: SolanaPendingSend[] = [];
     const resolved: SolanaPendingSend[] = [];
     const unresolved: SolanaPendingSend[] = [];
     const unverified: SolanaPendingSend[] = [];
@@ -148,7 +150,7 @@ export async function resolveSolanaPendingSends(
     records.forEach((record, index) => {
       const resolution = resolutions[index];
 
-      if (resolution?.state === 'landed') resolved.push(record);
+      if (resolution?.state === 'landed') (resolution.status?.err ? resolved : paid).push(record);
       else if (resolution?.state !== 'expired') {
         unresolved.push(record);
         inFlight.push(record);
@@ -167,11 +169,11 @@ export async function resolveSolanaPendingSends(
       })
     );
 
-    return { resolved, unresolved, unverified };
+    return { paid, resolved, unresolved, unverified };
   } catch {
     // A lookup/broadcast failure preserves evidence, but must not hide reset.
     assertCurrent?.();
-    return { resolved: [], unresolved: records, unverified: [] };
+    return { paid: [], resolved: [], unresolved: records, unverified: [] };
   }
 }
 

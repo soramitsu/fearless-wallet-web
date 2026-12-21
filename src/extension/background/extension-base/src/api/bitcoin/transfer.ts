@@ -1,5 +1,6 @@
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
-import { type BasicTxResponse, type ResponseBitcoinTransferQuote } from '@extension-base/background/types/types';
+import { stopForPreviousSend, type ReportTransfer } from '@extension-base/api/previousSend';
+import { type ResponseBitcoinTransferQuote } from '@extension-base/background/types/types';
 import {
   BitcoinBroadcastError,
   BitcoinEsploraClient,
@@ -39,8 +40,6 @@ import { WalletEcosystem, type NetworkName } from '@/interfaces';
 const BITCOIN_DECIMALS = 8;
 const MAX_SATOSHI = 2_100_000_000_000_000n;
 
-type HandleBasicTx = (data: BasicTxResponse) => void;
-
 type BitcoinTransferParams = {
   amount: string;
   approvedMaxFee?: string;
@@ -51,7 +50,7 @@ type BitcoinTransferParams = {
   bitcoinIncludeWrapped?: boolean;
   bitcoinMaxInputs?: number;
   bitcoinSelectedOutpoints?: BitcoinOutpoint[];
-  callback?: HandleBasicTx;
+  callback?: ReportTransfer;
   from: string;
   networkKey: NetworkName;
   state: State;
@@ -198,11 +197,17 @@ export async function makeBitcoinTransfer(
 
     await assertScope();
     const discovered = await discoverBitcoinTransferSources(source, network, indexer, { ...discoveryOptions, includeWrapped, assertCurrent, assertScope });
-    const { inMempool, unresolved } = await loadPendingSends(pendingStore, source, network, indexer, params.state);
+    const { inMempool, paid, unresolved } = await loadPendingSends(pendingStore, source, network, indexer, params.state);
 
     // Its coins are spent in the mempool, so no new transaction could conflict
     // with it: nothing new is signed until it confirms.
     if (inMempool.length) throw new Error('bitcoin_previous_send_unconfirmed');
+    // Its result never reached the user, who may be about to pay the same again: say so once, then the next send goes.
+    if (paid.length) {
+      const [{ txid }] = paid;
+
+      await stopForPreviousSend('bitcoin_previous_send_confirmed', callback, () => pendingStore.remove([txid], network), txid);
+    }
 
     await assertScope();
     const prepared = await prepareBitcoinSend({
@@ -273,13 +278,13 @@ export async function makeBitcoinTransfer(
 
     invalidateBitcoinQuoteCache(source.accountAddress, network);
 
-    // The record is forgotten only after the caller has the result. If reporting it throws, the caller may
-    // retry: the kept record then holds that retry until this transaction resolves, so it cannot pay twice.
-    callback?.({ status: true });
-
-    await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
-      // Fixed messages only: errors from storage and nodes can carry addresses and transaction ids.
-      .catch(() => console.warn('Failed to clear a settled Bitcoin pending send'));
+    // The record is forgotten only after the user has the result. If reporting it throws, or the page closed before it,
+    // the record stays: it holds the next send until this transaction confirms, and that send then says that it did.
+    if (callback?.({ status: true }) !== false) {
+      await pendingStore.remove([prepared.txid, ...conflicting.map(({ txid }) => txid)], network)
+        // Fixed messages only: errors from storage and nodes can carry addresses and transaction ids.
+        .catch(() => console.warn('Failed to clear a settled Bitcoin pending send'));
+    }
 
     setTimeout(() => {
       state.balanceService
@@ -421,15 +426,15 @@ export function invalidateBitcoinQuoteCache(_accountAddress?: string, _network?:
   quoteDiscoveryCache = new WeakMap();
 }
 
-// Forgets the account's pending sends whose outcome is proven and returns the
-// ones still in the mempool or unknown.
+// Forgets the account's pending sends that can never confirm and returns the
+// others. One that confirmed stays for the send that reports it: a quote says nothing.
 async function loadPendingSends(
   store: BitcoinPendingSendStore,
   source: BitcoinTransferSource,
   network: BitcoinNetworkKind,
   client: Partial<BitcoinPendingSendClient>,
   state: State
-): Promise<{ inMempool: BitcoinPendingSend[]; unresolved: BitcoinPendingSend[] }> {
+): Promise<Record<'inMempool' | 'paid' | 'unresolved', BitcoinPendingSend[]>> {
   const accounts = state.keyringService.getAllAccounts();
   const senderOf = (record: BitcoinPendingSend): string | undefined => {
     const account = accounts.find(({ address }) => address === record.accountAddress);
@@ -443,13 +448,13 @@ async function loadPendingSends(
   );
   const unknownOwner = (record: BitcoinPendingSend) => senderOf(record) === undefined;
 
-  if (!records.length) return { inMempool: [], unresolved: [] };
+  if (!records.length) return { inMempool: [], paid: [], unresolved: [] };
   if (!client.getTransactionStatus || !client.getOutspend) {
     if (records.some(unknownOwner)) throw new Error('bitcoin_previous_send_pending');
-    return { inMempool: [], unresolved: records };
+    return { inMempool: [], paid: [], unresolved: records };
   }
 
-  const { inMempool, resolved, unresolved } = await resolveBitcoinPendingSends(
+  const { inMempool, paid, resolved, unresolved } = await resolveBitcoinPendingSends(
     records,
     client as BitcoinPendingSendClient
   );
@@ -459,7 +464,7 @@ async function loadPendingSends(
   // its public chain outcome, but never assume an unknown record is unrelated.
   if ([...inMempool, ...unresolved].some(unknownOwner)) throw new Error('bitcoin_previous_send_pending');
 
-  return { inMempool, unresolved };
+  return { inMempool, paid, unresolved };
 }
 
 function latestPendingSend(records: BitcoinPendingSend[]): BitcoinPendingSend | undefined {

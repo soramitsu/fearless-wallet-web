@@ -351,10 +351,12 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(client.broadcastTransaction).toHaveBeenCalledTimes(boundary === 'reset' ? 1 : 2);
   }, 15_000);
 
-  it('allows sending after an orphaned legacy Bitcoin record is proven resolved', async () => {
+  it('allows sending after an orphaned legacy Bitcoin record is proven settled and reported', async () => {
     const record = pendingRecord({ accountAddress: 'removed primary' });
     const store = memoryPendingStore([record]);
     const client = transferClient({ statuses: { [record.txid]: { confirmed: true } } });
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
     await makeBitcoinTransfer(params(), client, discovery, store);
     expect(client.broadcastTransaction).toHaveBeenCalledOnce();
     expect(store.records).toEqual([]);
@@ -491,9 +493,26 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records).toHaveLength(1);
   });
 
-  it('lets a new send proceed normally once the earlier transaction confirmed', async () => {
+  it('says once that the earlier transaction confirmed, also after a quote, and then sends normally', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
+    const callback = vi.fn();
+
+    // The Send screen quotes several times before the send. A quote says nothing, so it must not forget the record.
+    for (const amount of ['0', '0.0005']) {
+      const quote = await quoteBitcoinTransfer(params(createState(), { amount }), client, discovery, store);
+
+      expect(quote.unavailableReason).toBeUndefined();
+      expect(store.records).toHaveLength(1);
+    }
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(callback).toHaveBeenCalledExactlyOnceWith({
+      status: false, transactionHash: 'aa'.repeat(32), errors: [{ code: 'transferError', message: 'bitcoin_previous_send_confirmed' }],
+    });
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+    expect(store.records).toEqual([]);
 
     await makeBitcoinTransfer(params(), client, discovery, store);
 
@@ -501,7 +520,53 @@ describe('Bitcoin ambiguous broadcast guard', () => {
 
     expect(tx.ins).toHaveLength(1);
     expect(store.records).toEqual([]);
-  });
+  }, 15_000);
+
+  it('does not say that an earlier transaction went through when a competing spend confirmed', async () => {
+    const record = pendingRecord();
+    const store = memoryPendingStore([record]);
+    const [coin] = record.outpoints;
+    const client = transferClient({
+      outspends: { [`${coin.txid}:${coin.vout}`]: { spent: true, txid: 'ee'.repeat(32), status: { confirmed: true } } },
+      utxos: [utxo(100_000, '11'.repeat(32))],
+    });
+    const callback = vi.fn();
+
+    await makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store);
+    expect(callback).toHaveBeenCalledExactlyOnceWith({ status: true });
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('keeps the record while no page is there to show the report', async () => {
+    const store = memoryPendingStore([pendingRecord()]);
+    const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback: () => false }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(store.records).toHaveLength(1);
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(store.records).toEqual([]);
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it('holds and then reports a send whose page closed before its result', async () => {
+    const store = memoryPendingStore();
+    const statuses: Record<string, { confirmed: boolean } | null> = {};
+    const client = transferClient({ statuses });
+
+    await makeBitcoinTransfer(params(createState(), { callback: () => false }), client, discovery, store);
+    expect(store.records).toHaveLength(1);
+
+    const [{ txid }] = store.records;
+
+    statuses[txid] = { confirmed: false };
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_unconfirmed');
+    statuses[txid] = { confirmed: true };
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+  }, 15_000);
 
   it('keeps the original payment pending while a competing spend is unconfirmed', async () => {
     const record = pendingRecord();
@@ -657,12 +722,13 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     };
     const txids = (records: BitcoinPendingSend[]) => records.map(({ txid }) => txid);
 
-    const { inMempool, resolved, unresolved } = await resolveBitcoinPendingSends(
+    const { inMempool, paid, resolved, unresolved } = await resolveBitcoinPendingSends(
       [record('aa'.repeat(32)), record('bb'.repeat(32)), record('cc'.repeat(32)), record('dd'.repeat(32))],
       client
     );
 
-    expect(txids(resolved)).toEqual(['aa'.repeat(32)]);
+    expect(txids(paid)).toEqual(['aa'.repeat(32)]);
+    expect(txids(resolved)).toEqual([]);
     expect(txids(inMempool)).toEqual(['dd'.repeat(32)]);
     expect(txids(unresolved)).toEqual(['bb'.repeat(32), 'cc'.repeat(32)]);
 
@@ -674,6 +740,9 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     // A coin spent by this very transaction: it is in the mempool.
     client.getOutspend.mockResolvedValue({ spent: true, txid: 'bb'.repeat(32) });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).inMempool)).toEqual(['bb'.repeat(32)]);
+    // The same, in a block, whatever the status lookup said: it went through.
+    client.getOutspend.mockResolvedValue({ spent: true, txid: 'bb'.repeat(32), status: { confirmed: true } } as never);
+    expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).paid)).toEqual(['bb'.repeat(32)]);
     // Spent, but the indexer does not say by what: still unknown.
     client.getOutspend.mockResolvedValue({ spent: true });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).unresolved)).toEqual(['bb'.repeat(32)]);

@@ -1,0 +1,27 @@
+import { TransferErrorCode } from '@extension-base/background/types/types';
+import type { BasicTxResponse } from '@extension-base/background/types/types';
+
+/** Passes a send's outcome to the page that asked for it. False when that page is gone, so nobody has seen it. */
+export type ReportTransfer = (response: BasicTxResponse) => boolean | void;
+
+/**
+ * Stops a send because an earlier one of the account went through without the user knowing. The record of the earlier
+ * send goes only once a page has this report: a page closed meanwhile costs one more stop, never a second payment
+ * without a word.
+ */
+export async function stopForPreviousSend(
+  code: 'bitcoin_previous_send_confirmed' | 'solana_previous_send_confirmed' | 'solana_previous_send_unverified',
+  report: ReportTransfer | undefined,
+  forget: () => Promise<void>,
+  transactionHash?: string
+): Promise<never> {
+  const reported = report?.({
+    status: false,
+    ...(transactionHash === undefined ? {} : { transactionHash }),
+    errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: code }],
+  });
+
+  if (reported !== false) await forget();
+
+  throw new Error(code);
+}

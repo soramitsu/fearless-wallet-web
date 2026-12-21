@@ -1,5 +1,6 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import { stopForPreviousSend, type ReportTransfer } from '@extension-base/api/previousSend';
 import {
   SolanaBroadcastError,
   createClusterBoundSolanaRpcClient,
@@ -10,7 +11,7 @@ import {
 } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { type BalanceItem } from '@extension-base/api/evm/types';
-import { type BasicTxResponse, type ResponseSolanaTransferQuote, type SolanaTokenPlan } from '@extension-base/background/types/types';
+import { type ResponseSolanaTransferQuote, type SolanaTokenPlan } from '@extension-base/background/types/types';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import {
   getDefaultSolanaPendingSendStore,
@@ -88,14 +89,13 @@ const REBROADCAST_EVERY_POLLS = 2;
 const EXPIRY_CHECK_EVERY_POLLS = 3;
 const MAX_CONFIRMATION_WAIT_MS = 120_000;
 
-type HandleBasicTx = (data: BasicTxResponse) => void;
 
 type SolanaTransferParams = {
   amount: string;
   /** The total cost (fees plus any account-creation deposit) the user reviewed on the Send screen, in SOL. */
   approvedMaxFee?: string;
   assetId?: string;
-  callback?: HandleBasicTx;
+  callback?: ReportTransfer;
   from: string;
   networkKey: NetworkName;
   solanaComputeUnitPriceMicroLamports?: number;
@@ -311,23 +311,30 @@ async function makeSolanaTransfer(
     const records = (await pendingStore.list()).filter(record => record.network === network);
     const senders = new Map(records.map(record => [record, senderOf(record)]));
     const unknown = records.filter(record => senders.get(record) === undefined);
+    const forget = (sends: SolanaPendingSend[]) => pendingStore.remove(sends.map(({ signature }) => signature), network);
+    const requireSettled = async (sends: SolanaPendingSend[], rebroadcast: boolean) => {
+      const { paid, resolved, unresolved, unverified } =
+        await resolveSolanaPendingSends(sends, transferClient, assertCurrent, rebroadcast, now);
+
+      if (resolved.length) await forget(resolved);
+      // A Solana transaction cannot conflict with an earlier one, so a new send waits
+      // until the previous one has landed or expired.
+      if (unresolved.length) throw new Error('solana_previous_send_pending');
+      // An earlier send too old (or undated) for its expiry to be corroborated may have landed. Its record is released
+      // so sends are never blocked for good, but this send stops: the user checks the history before sending again.
+      if (unverified.length) {
+        await stopForPreviousSend('solana_previous_send_unverified', params.callback, () => forget(unverified));
+      }
+      // Its result never reached the user, who may be about to pay the same again: say so once, then the next send goes.
+      if (paid.length) {
+        await stopForPreviousSend('solana_previous_send_confirmed', params.callback, () => forget([paid[0]]), paid[0].signature);
+      }
+    };
+
     // Unknown legacy ownership may be resolved by reads, never by rebroadcast
     // from a different selected account. An unresolved record blocks new sends.
-    const unknownOutcome = await resolveSolanaPendingSends(unknown, transferClient, assertCurrent, false, now);
-    const releasedUnknown = [...unknownOutcome.resolved, ...unknownOutcome.unverified];
-    if (releasedUnknown.length) await pendingStore.remove(releasedUnknown.map(({ signature }) => signature), network);
-    if (unknownOutcome.unresolved.length) throw new Error('solana_previous_send_pending');
-    const pending = records.filter(record => senders.get(record) === source.solanaAddress);
-    const { resolved, unresolved, unverified } = await resolveSolanaPendingSends(pending, transferClient, assertCurrent, true, now);
-    const released = [...resolved, ...unverified];
-
-    if (released.length) await pendingStore.remove(released.map(({ signature }) => signature), network);
-    // A Solana transaction cannot conflict with an earlier one, so a new send waits
-    // until the previous one has landed or expired.
-    if (unresolved.length) throw new Error('solana_previous_send_pending');
-    // An earlier send too old (or undated) for its expiry to be corroborated may have landed. Its record is released
-    // so sends are never blocked for good, but this send stops: the user checks the history before sending again.
-    if (unknownOutcome.unverified.length || unverified.length) throw new Error('solana_previous_send_unverified');
+    await requireSettled(unknown, false);
+    await requireSettled(records.filter(record => senders.get(record) === source.solanaAddress), true);
 
     assertCurrent();
     const prepared = await prepareSolanaTransfer(params, transferClient, assertCurrent, approvedMaxFeeLamports);
@@ -401,12 +408,13 @@ async function makeSolanaTransfer(
       transactionBase64,
     });
 
-    if (outcome !== 'pending') await forgetRecord();
+    if (outcome === 'failed' || outcome === 'expired') await forgetRecord();
     if (outcome === 'failed') throw new Error('solana_transaction_failed');
     if (outcome === 'expired') throw new Error('solana_transaction_expired');
     if (outcome === 'pending') throw new SolanaTransactionStatusUnknownError(signature);
 
-    params.callback?.({ status: true });
+    // A page closed before the result leaves the record, so the next send says that this one went through.
+    if (params.callback?.({ status: true }) !== false) await forgetRecord();
 
     setTimeout(() => {
       params.state.balanceService

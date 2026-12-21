@@ -103,8 +103,9 @@ export const getDefaultBitcoinPendingSendStore = (): BitcoinPendingSendStore =>
 
 /**
  * Sorts the account's pending sends by what the indexer proves about them:
- * - `resolved`: the transaction confirmed, or a competing spend of one of
- *   its coins confirmed, ruling it out;
+ * - `paid`: the transaction itself confirmed. The user hears of it before
+ *   anything new is sent;
+ * - `resolved`: a competing spend of one of its coins confirmed, ruling it out;
  * - `inMempool`: the network has the transaction but has not confirmed it.
  *   Its coins are no longer listed as spendable, so a new transaction cannot
  *   conflict with it, and a new send has to wait until it confirms;
@@ -116,8 +117,9 @@ export const getDefaultBitcoinPendingSendStore = (): BitcoinPendingSendStore =>
 export async function resolveBitcoinPendingSends(
   records: BitcoinPendingSend[],
   client: BitcoinPendingSendClient
-): Promise<{ inMempool: BitcoinPendingSend[]; resolved: BitcoinPendingSend[]; unresolved: BitcoinPendingSend[] }> {
+): Promise<Record<'inMempool' | 'paid' | 'resolved' | 'unresolved', BitcoinPendingSend[]>> {
   const inMempool: BitcoinPendingSend[] = [];
+  const paid: BitcoinPendingSend[] = [];
   const resolved: BitcoinPendingSend[] = [];
   const unresolved: BitcoinPendingSend[] = [];
 
@@ -126,7 +128,7 @@ export async function resolveBitcoinPendingSends(
       const status = await client.getTransactionStatus(record.txid);
 
       if (status) {
-        (status.confirmed ? resolved : inMempool).push(record);
+        (status.confirmed ? paid : inMempool).push(record);
         continue;
       }
 
@@ -140,8 +142,10 @@ export async function resolveBitcoinPendingSends(
         return { ...spend, status: await client.getTransactionStatus(spend.txid) };
       }));
 
-      if (outspends.some(({ spent, txid, status }) => spent && txid && status?.confirmed)) {
-        resolved.push(record);
+      const confirmed = outspends.filter(({ spent, txid, status }) => spent && txid && status?.confirmed);
+
+      if (confirmed.length) {
+        (confirmed.some(({ txid }) => txid === record.txid) ? paid : resolved).push(record);
       } else if (outspends.some(({ spent, txid }) => spent && txid === record.txid)) {
         // Endpoints can lag each other: one that names this transaction as the
         // spender of its coin has it, whatever the status lookup said.
@@ -154,5 +158,5 @@ export async function resolveBitcoinPendingSends(
     }
   }
 
-  return { inMempool, resolved, unresolved };
+  return { inMempool, paid, resolved, unresolved };
 }

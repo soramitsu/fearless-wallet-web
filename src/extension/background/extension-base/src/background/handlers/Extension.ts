@@ -2088,10 +2088,13 @@ export default class Extension extends FWExtensionBase {
     port?.onDisconnect.addListener(close);
 
     let outcome: BasicTxResponse | undefined;
-    const callback = (response: BasicTxResponse) => {
-      if (outcome) return;
+    // False once the page is gone: nobody has seen the outcome, so an adapter keeps its record to report it later.
+    const callback = (response: BasicTxResponse): boolean => {
+      if (outcome) return subscribed;
       outcome = response;
       if (subscribed) notify(response);
+
+      return subscribed;
     };
 
     try {
@@ -2129,7 +2132,7 @@ export default class Extension extends FWExtensionBase {
 
   private async executeTransfer(
     request: RequestTransfer,
-    callback: (response: BasicTxResponse) => void,
+    callback: (response: BasicTxResponse) => boolean,
     approvedBalance?: BalanceItem
   ): Promise<void> {
     const { networkKey, from, to, assetId, isMobile, relayChain, amount = '0' } = request;

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Extension from '@extension-base/background/handlers/Extension';
 import { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import type { ReportTransfer } from '@extension-base/api/previousSend';
 import type State from '@extension-base/background/handlers/State';
 import type { BasicTxResponse, RequestTypes } from '@extension-base/background/types/types';
 import { getTransactionFailurePresentation, getTransactionOutcome } from '@/helpers/transactionFailure';
@@ -18,10 +19,16 @@ vi.mock('@extension-base/api/substrate/transfer', () => ({}));
 vi.mock('@extension-base/api/substrate/sora', () => ({}));
 vi.mock('@extension-base/api/substrate/crossChain', () => ({}));
 vi.mock('@extension-base/api/substrate/typeRegistry', () => ({}));
-const ton = vi.hoisted(() => ({ failure: (): unknown => new Error('rpc broadcast failed') }));
+const ton = vi.hoisted(() => ({
+  failure: (): unknown => new Error('rpc broadcast failed'),
+  report: undefined as ((callback: ReportTransfer) => void) | undefined,
+}));
 vi.mock('@extension-base/api/ton/transfer', () => ({
   requireTonTransferPlan: () => ({ fee: '0.02' }),
-  makeTonTransfer: async () => { throw ton.failure(); },
+  makeTonTransfer: async ({ callback }: { callback: ReportTransfer }) => {
+    if (!ton.report) throw ton.failure();
+    ton.report(callback);
+  },
 }));
 vi.mock('@extension-base/services/wallet-connect-service/utils', () => ({ getEip155MessageAddress: () => 'old-evm' }));
 vi.mock('@extension-base/services/wallet-connect-service/consts', () => ({}));
@@ -40,9 +47,8 @@ vi.mock('@extension-base/background/handlers/ExtensionBase', () => ({
   default: class { constructor(protected state: State) {} },
 }));
 
-
-
 afterEach(() => {
+  ton.report = undefined;
   vi.clearAllTimers();
   vi.useRealTimers();
 });
@@ -115,4 +121,34 @@ describe('transfer failure response', () => {
     expect(callback).toHaveBeenCalledExactlyOnceWith(result);
     expect(vi.getTimerCount()).toBe(1);
   });
+
+  it.each([['open', true], ['closed before the result', false]] as const)(
+    'tells the network adapter whether anybody saw the result, with the page %s', async (_case, open) => {
+      const notify = vi.fn();
+      const listeners = new Set<() => void>();
+      const onDisconnect = {
+        addListener: (listener: () => void) => listeners.add(listener),
+        removeListener: (listener: () => void) => listeners.delete(listener),
+      };
+      const extension = Object.assign(new Extension({
+        keyringService: { unlockPair: vi.fn(), getSubstrateAddress: () => 'from' },
+        subscriptionService: { createSubscription: () => notify },
+        networkService: { networkMap: { ton: {} } },
+        balanceService: { getTokenBalance: () => ({ symbol: 'TON', balances: [] }) },
+      } as unknown as State), { cancelSubscription: vi.fn(() => true) }) as unknown as {
+        makeTransfer(id: string, request: unknown, port: unknown): Promise<BasicTxResponse>;
+      };
+      const seen: unknown[] = [];
+
+      ton.report = (callback) => {
+        if (!open) listeners.forEach((disconnect) => disconnect());
+        seen.push(callback({ status: true }));
+      };
+      vi.useFakeTimers();
+      await expect(extension.makeTransfer('id', {
+        networkKey: 'ton', from: 'from', to: 'to', assetId: 'TON', amount: '1', approvedMaxFee: '0.02',
+      }, { onDisconnect })).resolves.toEqual({ status: true });
+      expect(seen).toEqual([open]);
+      expect(notify).toHaveBeenCalledTimes(open ? 1 : 0);
+    });
 });

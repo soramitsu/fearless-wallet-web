@@ -221,11 +221,11 @@ describe('a pending Solana send on the wallet\'s standard mainnet nodes', () => 
     expect(calls.filter(({ method }) => method === 'sendTransaction').map(({ url }) => url)).toEqual([FIRST]);
   });
 
-  it('is settled when the witness saw it land, although one standard host proved its expiry', async () => {
+  it('is reported as gone through when the witness saw it land, although one standard host proved its expiry', async () => {
     const lost = await journalLostSend();
     const { calls, outcome } = await nextSend({ [FIRST]: 'proof', [SECOND]: 'dead', [WITNESS]: 'landed' });
 
-    expect(outcome).toBe('sent');
+    expect(outcome).toBe('solana_previous_send_confirmed');
     expect(records).toEqual([]);
     expect(calls.some(({ params }) => params[0] === lost.transactionBase64)).toBe(false);
   });

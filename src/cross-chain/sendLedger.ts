@@ -19,6 +19,9 @@ import {
  * - the account nonce moved past the recorded nonce: the extrinsic was included, or another one took its place, so it
  *   can never be included any more. The user is told once, with the hash, and the record is removed;
  * - the nonce did not move and the chain is past the extrinsic's mortality: it can never be included, nothing was sent;
+ * - the chain is past its mortality and the nonce is below the recorded one, or 0: an account that spends its whole
+ *   balance is removed and starts again at nonce 0, so the chain cannot say whether it was included. The user is told
+ *   once, as for a used nonce;
  * - otherwise it may still be included, and the account stays blocked on that chain.
  *
  * Failing to read the chain keeps the account blocked.
@@ -53,7 +56,7 @@ export type PreviousCrossChainSend =
   | { state: 'none' }
   /** The extrinsic may still be included. */
   | { state: 'pending'; record: CrossChainSendRecord }
-  /** The nonce was used: the extrinsic was included or replaced and is final. */
+  /** It is final, and the user must check it: its nonce was used, or the account may have been removed since. */
   | { state: 'consumed'; record: CrossChainSendRecord };
 
 export class CrossChainPreviousSendUnresolvedError extends Error {
@@ -208,7 +211,8 @@ export class CrossChainSendLedger {
 
   /**
    * The earlier sends from this account on this chain, by any route, resolved from the chain: pending while one may
-   * still be included; otherwise consumed when one used its nonce; otherwise none. Expired ones are forgotten.
+   * still be included; otherwise consumed when one used its nonce or may have removed the account; otherwise none.
+   * Other expired ones are forgotten.
    */
   async inspect(origin: SendOrigin, api: CrossChainSendResolutionApi): Promise<PreviousCrossChainSend> {
     const records = Object.values(await this.serialized(() => this.read())).filter((record) =>
@@ -225,8 +229,11 @@ export class CrossChainSendLedger {
       let consumed: CrossChainSendRecord | undefined;
       let pending: CrossChainSendRecord | undefined;
       for (const record of records) {
-        if (nonce > record.nonce) consumed ??= record;
-        else if (record.expiresAtBlock !== null && head >= record.expiresAtBlock) {
+        const expired = record.expiresAtBlock !== null && head >= record.expiresAtBlock;
+        const restarted = nonce < record.nonce || nonce === 0;
+
+        if (nonce > record.nonce || (expired && restarted)) consumed ??= record;
+        else if (expired) {
           await this.clear(record.address, record.routeId, record.hash);
         } else pending ??= record;
       }

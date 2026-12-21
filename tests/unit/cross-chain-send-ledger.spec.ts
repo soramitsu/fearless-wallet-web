@@ -1,5 +1,6 @@
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import {
+  assertNoUnresolvedSend,
   CrossChainSendLedger,
   crossChainSendRecordKey,
   sendOriginKey,
@@ -116,6 +117,26 @@ describe('cross-chain send ledger', () => {
 
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_064, nonce: 7 }))).resolves.toEqual({ state: 'none' });
     expect(stored()).toEqual({});
+  });
+
+  it.each([
+    ['spent its whole balance and was removed', 7, 0],
+    ['was removed and has sent again since', 7, 3],
+    ['had never sent anything before', 0, 0],
+  ])('reports an expired send once when the account %s: nobody can tell whether it was included', async (_case, signed, nonce) => {
+    const { store, stored } = memoryStore();
+    const ledger = new CrossChainSendLedger(store, () => NOW);
+    const sent = record({ nonce: signed });
+    await ledger.record(sent);
+
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_063, nonce }))).resolves.toEqual({ state: 'pending', record: sent });
+    await expect(ledger.inspect(ORIGIN, chain({ head: 1_064, nonce }))).resolves.toEqual({ state: 'consumed', record: sent });
+    expect(Object.values(stored() ?? {})).toEqual([sent]);
+
+    const gate = () => assertNoUnresolvedSend(ledger, ORIGIN, chain({ head: 1_064, nonce }), 'substrate_previous_send_unresolved');
+
+    await expect(gate()).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: sent.hash });
+    await expect(gate()).resolves.toBeUndefined();
   });
 
   it('reads the head before the nonce so the nonce covers every block up to it', async () => {

@@ -12,12 +12,12 @@ import {
   makeSolanaTransfer,
   quoteSolanaTransfer,
 } from '@extension-base/api/solana/transfer';
+import { SOLANA_EXPIRY_TRUST_MS, type SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
 import * as solanaRpc from '@extension-base/services/solana-rpc-service';
 import { SolanaRpcClient, SolanaRpcError } from '@extension-base/services/solana-rpc-service';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { randomSolanaAddress } from '../../scripts/local-chains/solana-genesis-accounts.mjs';
-import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
 import { fetchSolanaRpcHistory } from '@/history/solanaRpcHistory';
@@ -317,23 +317,28 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
   // The blockhash expires after 150 blocks, about a minute on an idle machine.
   // A loaded machine slows the validator's block production, so this case waits
   // for the real expiry instead of a wall-clock guess. One local node can never
-  // corroborate an expiry (that takes two hosts), so the send stays open and the
-  // next send releases it with a warning instead of reporting "nothing sent".
-  it('keeps a transaction that never reached the network open, then releases it with a warning, with nothing sent', async () => {
+  // corroborate an expiry (that takes two hosts), so the record holds every later
+  // send while a second host could still check it. Six hours on, no node need hold
+  // its history any more, and the next send releases it with a warning instead of
+  // reporting "nothing sent".
+  it('holds later sends for a transaction that never reached the network, then releases it with a warning, with nothing sent', async () => {
     const recipient = randomSolanaAddress();
     const before = await lamports(walletAddress);
     const silent = new SolanaRpcClient({ rpcUrls: [RPC_URL!] });
 
-    silent.sendRawTransaction = async () => {
+    const broadcast = vi.fn(async () => {
       throw new SolanaRpcError('solana_rpc_unavailable');
-    };
+    });
+
+    silent.sendRawTransaction = broadcast;
 
     await expect(
       makeSolanaTransfer(params(recipient, '0.3'), silent, { ...options, maxConfirmationWaitMs: 5_000 })
     ).rejects.toThrow('solana_broadcast_ambiguous');
     expect(pendingRecords).toHaveLength(1);
 
-    const [{ lastValidBlockHeight }] = pendingRecords;
+    const [record] = pendingRecords;
+    const { lastValidBlockHeight } = record;
     const deadline = Date.now() + EXPIRY_WAIT_MS;
 
     while ((await rpc.getBlockHeight('finalized')) <= lastValidBlockHeight) {
@@ -341,12 +346,20 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
       await new Promise((resolve) => setTimeout(resolve, 2_000));
     }
 
-    await expect(makeSolanaTransfer(params(recipient, '0.3'), silent, options)).rejects.toThrow(
+    // An expired transaction can never land, so it is not rebroadcast either.
+    broadcast.mockClear();
+    await expect(makeSolanaTransfer(params(recipient, '0.3'), silent, options)).rejects.toThrow('solana_previous_send_pending');
+    expect(pendingRecords).toEqual([record]);
+
+    const now = () => record.createdAt + SOLANA_EXPIRY_TRUST_MS;
+
+    await expect(makeSolanaTransfer(params(recipient, '0.3'), silent, { ...options, now })).rejects.toThrow(
       'solana_previous_send_unverified'
     );
+    expect(pendingRecords).toEqual([]);
+    expect(broadcast).not.toHaveBeenCalled();
     expect(await rpc.getAccountInfo(recipient)).toBeNull();
     expect(await lamports(walletAddress)).toBe(before);
-    expect(pendingRecords).toEqual([]);
   }, EXPIRY_WAIT_MS + 60_000);
 
   it('sends the quoted SOL maximum, leaving the account empty', async () => {

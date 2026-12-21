@@ -237,8 +237,14 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     expect(pendingRecords).toHaveLength(1);
 
     await mine(1);
-    // The indexer now proves the first transaction landed, so the record is
-    // resolved and the next, deliberate payment is not blocked.
+    // The indexer now proves the first transaction landed. The next send says so once, sends nothing, and the
+    // deliberate payment after it is not blocked.
+    const stopped = recording();
+
+    await expect(send(second, '0.005', stopped.client)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(stopped.broadcasts).toEqual([]);
+    expect(pendingRecords).toEqual([]);
+
     await send(second, '0.005', recording().client);
     expect(pendingRecords).toEqual([]);
 
@@ -273,7 +279,24 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     });
 
     await mine(1);
-    // Confirmed: the record is resolved and a deliberate new payment goes through.
+    // Confirmed: the next send says so and sends nothing. The record stays, and the one after says it again, until a
+    // page has shown it.
+    const [{ txid }] = pendingRecords;
+    const stopped = recording();
+    const unseen = vi.fn(() => ({ onScreen: new Promise<void>(() => {}) }));
+    let show!: () => void;
+    const seen = vi.fn(() => ({ onScreen: new Promise<void>((resolve) => { show = resolve; }) }));
+
+    for (const callback of [unseen, seen]) {
+      await expect(send(first, '0.001', stopped.client, { callback })).rejects.toThrow('bitcoin_previous_send_confirmed');
+      expect(callback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: false, transactionHash: txid }));
+      expect(pendingRecords).toEqual([expect.objectContaining({ txid })]);
+    }
+    show();
+    await vi.waitFor(() => expect(pendingRecords).toEqual([]));
+    expect(stopped.broadcasts).toEqual([]);
+
+    // A deliberate new payment goes through.
     await send(first, '0.001', recording().client);
     expect(pendingRecords).toEqual([]);
 

@@ -16,6 +16,7 @@ import { SOLANA_EXPIRY_TRUST_MS, type SolanaPendingSend } from '@extension-base/
 import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
 import * as solanaRpc from '@extension-base/services/solana-rpc-service';
 import { SolanaRpcClient, SolanaRpcError } from '@extension-base/services/solana-rpc-service';
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { randomSolanaAddress } from '../../scripts/local-chains/solana-genesis-accounts.mjs';
 import type State from '@extension-base/background/handlers/State';
@@ -115,7 +116,7 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
     amount,
     approvedMaxFee: '1',
     assetId,
-    callback: vi.fn(),
+    callback: vi.fn(() => NOTHING_TO_TELL),
     from: 'e2e-account',
     networkKey: NETWORK_KEY,
     state,

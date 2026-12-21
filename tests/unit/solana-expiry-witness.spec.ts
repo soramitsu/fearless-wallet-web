@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { base58Encode } from '@polkadot/util-crypto';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -179,7 +180,7 @@ describe('a pending Solana send on the wallet\'s standard mainnet nodes', () => 
   /** One send through the wallet's own client, from the background's `fetch`. */
   const send = async (at: number, amount = '0.1', maxConfirmationWaitMs = 20_000) => {
     let now = at;
-    const callback = vi.fn();
+    const callback = vi.fn(() => NOTHING_TO_TELL);
 
     await makeSolanaTransfer(
       { amount, approvedMaxFee: '1', assetId: 'SOL', callback, from: 'account', networkKey: 'Solana', state, to: recipient },

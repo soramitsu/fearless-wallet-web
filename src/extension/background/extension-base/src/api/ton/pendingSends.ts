@@ -15,13 +15,16 @@ import type { TonWalletState } from '@extension-base/services/ton-provider/types
  * seqno exclude each other. So before a new send from the same wallet on the same network:
  *
  * - the seqno moved past the recorded one: the recorded message, or another with its seqno, was processed. This is
- *   reported once, with the recorded hash, the record is removed, and the send stops;
+ *   reported once, with the recorded hash, and the send stops;
  * - the seqno equals the recorded one and the clock read before the lookup is past `valid_until` by the margin: the
- *   message can never be processed. The record is removed and the send goes on;
+ *   message has expired, unless the node lags or the clock is wrong, and the node does not say how old its answer is.
+ *   So this too is reported once, with the recorded hash, and the send stops. A website can choose a `valid_until`
+ *   years ahead, so the wait ends after a few minutes in any case, and when the clock was set back;
  * - otherwise the message may still be processed, and the send is refused.
  *
- * A failed lookup, or a record that cannot be read, refuses the send and keeps the record. The record holds only
- * public data, never key material, and is written before the message leaves the wallet.
+ * A report removes the record once a page has shown it, and then the next send goes. A failed lookup, or a record that
+ * cannot be read, refuses the send and keeps the record. The record holds only public data, never key material, and is
+ * written before the message leaves the wallet.
  */
 export type TonPendingSend = {
   /** The wallet contract's raw address, `workchain:hex`. */
@@ -49,6 +52,8 @@ export type TonPendingSendStore = {
 
 /** Clock skew between the wallet and the chain, and the lag of the provider's seqno, are taken to stay below this. */
 export const TON_SEND_CLOCK_MARGIN_SECONDS = 60;
+/** How long a message in doubt holds back the next send at most, before the margin: as long as the wallet's own live. */
+export const TON_SEND_HOLD_SECONDS = 300;
 
 /**
  * The broadcast may have reached the network, or an earlier one was processed. `transactionHash` is the message hash
@@ -57,12 +62,16 @@ export const TON_SEND_CLOCK_MARGIN_SECONDS = 60;
 export class TonTransactionStatusUnknownError extends Error {
   constructor(
     readonly transactionHash: string,
-    code: 'ton_broadcast_ambiguous' | 'ton_previous_send_processed' = 'ton_broadcast_ambiguous'
+    code: 'ton_broadcast_ambiguous' | 'ton_previous_send_processed' | 'ton_previous_send_unverified' = 'ton_broadcast_ambiguous'
   ) {
     super(code);
     this.name = 'TonTransactionStatusUnknownError';
   }
 }
+
+/** Whether a send stopped, with nothing signed, to report an earlier one. The next send goes once a page showed that. */
+export const reportsPreviousTonSend = (error: unknown): error is TonTransactionStatusUnknownError =>
+  error instanceof TonTransactionStatusUnknownError && error.message !== 'ton_broadcast_ambiguous';
 
 const HASH = /^[0-9a-f]{64}$/u;
 const RAW_ADDRESS = /^-?[0-9]{1,3}:[0-9a-f]{64}$/u;
@@ -172,11 +181,11 @@ export function isDefiniteTonBroadcastRefusal(error: unknown): boolean {
 export type TonSendGateDecision =
   /** No record: sign with the seqno that was read. */
   | 'sign'
-  /** The recorded message can never be processed: remove its record and sign. */
-  | 'expired'
+  /** The network took no message with the recorded seqno in time, as far as it tells: report the recorded hash, and stop. */
+  | 'unverified'
   /** The recorded message may still be processed, or the chain could not be read: refuse. */
   | 'pending'
-  /** The wallet processed a message with the recorded seqno: report it with the recorded hash, remove the record, stop. */
+  /** The wallet processed a message with the recorded seqno: report it with the recorded hash, and stop. */
   | 'processed';
 
 /**
@@ -187,9 +196,12 @@ export function decideTonSendGate(record: TonPendingSend | undefined, seqno: num
   if (!record) return 'sign';
   if (seqno === undefined) return 'pending';
   if (seqno > record.seqno) return 'processed';
-  if (seqno === record.seqno && nowSeconds >= record.validUntil + TON_SEND_CLOCK_MARGIN_SECONDS) return 'expired';
+  if (seqno < record.seqno) return 'pending';
 
-  return 'pending';
+  const recordedAt = Math.floor(record.recordedAt / 1000);
+  const holdUntil = Math.min(record.validUntil, recordedAt + TON_SEND_HOLD_SECONDS) + TON_SEND_CLOCK_MARGIN_SECONDS;
+
+  return nowSeconds >= recordedAt && nowSeconds < holdUntil ? 'pending' : 'unverified';
 }
 
 const forget = (store: TonPendingSendStore, record: TonPendingSend): Promise<void> =>
@@ -201,7 +213,8 @@ const forget = (store: TonPendingSendStore, record: TonPendingSend): Promise<voi
 /**
  * Reads the wallet's state for a new send and applies the gate. Returns the state to sign with, or throws:
  * `ton_previous_send_pending` while an earlier message may still be processed or cannot be checked, and
- * `TonTransactionStatusUnknownError('ton_previous_send_processed')`, once, when it was processed.
+ * once each, `TonTransactionStatusUnknownError('ton_previous_send_processed')` when it was processed and
+ * `TonTransactionStatusUnknownError('ton_previous_send_unverified')` when it has expired, as far as the network tells.
  */
 export async function admitTonSend({ store, network, address, lookup, afterLookup, nowSeconds, report }: {
   store: TonPendingSendStore;
@@ -212,8 +225,8 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
   afterLookup: () => void;
   /** Unix seconds. */
   nowSeconds: () => number;
-  /** Tells the page of a processed send. Its record stays until the page has shown that. */
-  report?: (error: TonTransactionStatusUnknownError) => Shown;
+  /** Tells the page of the earlier send. Its record stays until the page has shown that. */
+  report: ((error: TonTransactionStatusUnknownError) => Shown) | undefined;
 }): Promise<TonWalletState> {
   let record: TonPendingSend | undefined;
 
@@ -239,19 +252,20 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
   // Without a record the send stops with the lookup's own failure, as before.
   if (failure && !record) throw failure.error;
 
+  const stop = async (code: 'ton_previous_send_processed' | 'ton_previous_send_unverified'): Promise<never> => {
+    const error = new TonTransactionStatusUnknownError(record!.hash, code);
+
+    await forgetOnceShown(report?.(error), () => forget(store, record!));
+    throw error;
+  };
+
   switch (decideTonSendGate(record, state?.seqno, now)) {
     case 'sign':
       return state!;
-    case 'expired':
-      await forget(store, record!);
-
-      return state!;
-    case 'processed': {
-      const error = new TonTransactionStatusUnknownError(record!.hash, 'ton_previous_send_processed');
-
-      await forgetOnceShown(report?.(error), () => forget(store, record!));
-      throw error;
-    }
+    case 'processed':
+      return stop('ton_previous_send_processed');
+    case 'unverified':
+      return stop('ton_previous_send_unverified');
     default:
       throw new Error('ton_previous_send_pending');
   }
@@ -259,17 +273,17 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
 
 /**
  * Records the signed message, then sends it. `beforeSend` runs after the record is written and before the message
- * leaves; if it throws, nothing was sent and the record is removed. A broadcast that succeeds, or that the provider
- * definitely refused, removes the record; a refusal is thrown as it came. Any other failure keeps the record and throws
- * `TonTransactionStatusUnknownError` with the message hash. `report` passes a broadcast that succeeded on first: when it
- * answers that nobody was there, the record stays and the next send says what became of this one.
+ * leaves; if it throws, nothing was sent and the record is removed, as after a definite refusal by the provider, which
+ * is thrown as it came. A broadcast that succeeds removes the record once the page that `report` tells has shown it;
+ * until then the next send says what became of this one. Any other failure keeps the record and throws
+ * `TonTransactionStatusUnknownError` with the message hash.
  */
 export async function broadcastTonSend({ store, record, beforeSend, send, report }: {
   store: TonPendingSendStore;
   record: TonPendingSend;
   beforeSend: () => void;
   send: () => Promise<void>;
-  report?: () => Shown;
+  report: (() => Shown) | undefined;
 }): Promise<void> {
   try {
     await store.save(record);

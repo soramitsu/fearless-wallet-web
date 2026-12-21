@@ -1,7 +1,7 @@
 import { getAddress } from 'ethers';
 import { storage } from '@extension-base/stores/Storage';
 import { withJournalLock } from '@extension-base/stores/JournalLock';
-import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
+import { forgetOnceShown, NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 
 /**
  * An EVM send whose outcome is not known: signed, recorded before it is broadcast, and kept until the network proves
@@ -261,7 +261,7 @@ async function settleEvmInDoubtSend(
   const told: Told = included ? { landed, cancelled } : { unverified: record.hashes[0] };
   const silent = included && landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
-  await forgetOnceShown(silent ? undefined : report?.(told), () =>
+  await forgetOnceShown(silent ? NOTHING_TO_TELL : report?.(told), () =>
     store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined));
 
   return { settled: true, ...told };
@@ -299,7 +299,7 @@ export async function resolveEvmInDoubtSend(
   const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, (settled) => {
     answer = sameCall && settled.landed !== undefined ? settled.landed : previousSendSettled(settled);
 
-    return answer && report?.(answer);
+    return answer === undefined ? NOTHING_TO_TELL : report?.(answer);
   });
 
   if (outcome.settled) {

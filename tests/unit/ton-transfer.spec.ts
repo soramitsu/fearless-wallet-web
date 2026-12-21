@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { describe, expect, it, vi } from 'vitest';
 import { Address, beginCell, loadMessage, storeMessage, type Cell, type MessageRelaxed } from '@ton/core';
 import { makeTonTransfer, quoteTonTransfer } from '@extension-base/api/ton/transfer';
@@ -56,7 +57,7 @@ function setup(precision = 6, jetton = true, { recipientStatus = 'nonexist', to 
       mnemonicToKeyPair,
     } },
   };
-  const request = { networkKey, from: owner.toString(), to: to ?? recipient.toString(), assetId };
+  const request = { networkKey, from: owner.toString(), to: to ?? recipient.toString(), assetId, callback: () => NOTHING_TO_TELL };
   const quote = (amount: string) => quoteTonTransfer({ ...request, amount }, state as never);
   const send = async (amount: string) => makeTonTransfer({
     ...request, amount, tonTransferPlan: quote(amount).tonTransferPlan,
@@ -552,7 +553,7 @@ describe('TON send whose broadcast may have reached the network', () => {
     const ctx = inDoubt();
     const sendTo = (open: boolean) => makeTonTransfer(
       // Each send quotes first, as the form does. A quote settles nothing: it has no way to tell anyone.
-      { ...ctx.request, amount: '1', tonTransferPlan: ctx.quote('1').tonTransferPlan, callback: () => open },
+      { ...ctx.request, amount: '1', tonTransferPlan: ctx.quote('1').tonTransferPlan, callback: () => (open ? NOTHING_TO_TELL : undefined) },
       ctx.state as never, { pendingStore: ctx.store, now: () => T * 1000 });
 
     await sendTo(false);
@@ -571,6 +572,27 @@ describe('TON send whose broadcast may have reached the network', () => {
     await sendTo(true);
     expect(ctx.broadcast).toHaveBeenCalledTimes(2);
     expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it.each([
+    ['a node that lags', T + 120],
+    ['a phone clock that runs ahead', T + 86_400],
+  ])('never forgets a message in silence because of %s', async (_case, at) => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    // The first message goes through, or did, but the wallet still reads the seqno before it.
+    ctx.at(at);
+    const sendTo = (open: boolean) => makeTonTransfer(
+      { ...ctx.request, amount: '1', tonTransferPlan: ctx.quote('1').tonTransferPlan, callback: () => (open ? NOTHING_TO_TELL : undefined) },
+      ctx.state as never, { pendingStore: ctx.store, now: () => at * 1000 });
+
+    await expect(sendTo(false)).rejects.toMatchObject({ message: 'ton_previous_send_unverified', transactionHash: hash });
+    expect(await ctx.recorded()).toMatchObject({ hash });
+    // The node catches up before the next confirm: the user hears of the first one before anything is signed.
+    ctx.getWalletState.mockResolvedValue({ seqno: 2, deployed: true });
+    await expect(sendTo(true)).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect(ctx.broadcast).toHaveBeenCalledOnce();
   });
 
   it('writes the record before the message leaves the wallet, and removes it once the send succeeds', async () => {
@@ -615,16 +637,39 @@ describe('TON send whose broadcast may have reached the network', () => {
     expect(ctx.broadcast).toHaveBeenCalledTimes(2);
   });
 
-  it('lets a send go with the same seqno once the message in doubt has expired unprocessed', async () => {
+  it('reports once, with its hash, that a message in doubt seems to have expired, then lets the next send go', async () => {
     const ctx = inDoubt();
-    await firstInDoubt(ctx);
-    // valid_until is T + 60; with the 60 s margin the message is past doubt from T + 120.
+    const { hash } = await firstInDoubt(ctx);
+    // valid_until is T + 60, and the margin 60 s. The node cannot say that its seqno is from after that time.
     ctx.at(T + 120);
+    const reported = await ctx.send().then(() => undefined, (e: unknown) => e);
+    expect(reported).toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(reported).toMatchObject({ message: 'ton_previous_send_unverified', transactionHash: hash });
+    expect(ctx.createTransfer).toHaveBeenCalledOnce();
+    expect(await ctx.recorded()).toBeUndefined();
+
     await ctx.send();
     expect(ctx.createTransfer).toHaveBeenCalledTimes(2);
     expect(ctx.createTransfer.mock.calls[1][0]).toMatchObject({ seqno: 1, timeout: T + 180 });
     expect(ctx.broadcast).toHaveBeenCalledTimes(2);
     expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it.each([
+    // [valid_until, when the message was recorded, clock now, answer]: seconds after T, with an unchanged seqno.
+    ['before it expires', 60, 0, 119, 'ton_previous_send_pending'],
+    ['once it has expired', 60, 0, 120, 'ton_previous_send_unverified'],
+    ['when a website asked for years', 10 * 365 * 86_400, 0, 359, 'ton_previous_send_pending'],
+    ['six minutes after a website asked for years', 10 * 365 * 86_400, 0, 360, 'ton_previous_send_unverified'],
+    ['when the clock was set back since', 60, 0, -1, 'ton_previous_send_unverified'],
+  ])('holds back the next send no longer than a few minutes: %s', async (_case, validUntil, recordedAt, now, message) => {
+    const ctx = inDoubt();
+    await ctx.store.save({
+      address: ctx.address, network: 'mainnet', seqno: 1, validUntil: T + validUntil, hash: 'ab'.repeat(32), recordedAt: (T + recordedAt) * 1000,
+    });
+    ctx.at(T + now);
+    await expect(ctx.send()).rejects.toThrow(message);
+    expect(ctx.createTransfer).not.toHaveBeenCalled();
   });
 
   it('refuses a retry and keeps the record when the seqno cannot be read', async () => {
@@ -659,7 +704,7 @@ describe('TON send whose broadcast may have reached the network', () => {
 
   it('is gated by a record a TON Connect send left for the same wallet and network', async () => {
     const ctx = inDoubt();
-    await ctx.store.save({ address: ctx.address, network: 'mainnet', seqno: 1, validUntil: T + 300, hash: 'ab'.repeat(32), recordedAt: 0 });
+    await ctx.store.save({ address: ctx.address, network: 'mainnet', seqno: 1, validUntil: T + 300, hash: 'ab'.repeat(32), recordedAt: T * 1000 });
     await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
     // The other network's journal entry is separate.
     expect(await ctx.store.get('testnet', ctx.address)).toBeUndefined();

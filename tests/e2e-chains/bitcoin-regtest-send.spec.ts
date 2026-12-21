@@ -8,6 +8,7 @@
  */
 import { makeBitcoinTransfer, quoteBitcoinTransfer } from '@extension-base/api/bitcoin/transfer';
 import { BitcoinBroadcastError, BitcoinEsploraClient } from '@extension-base/services/bitcoin-indexer-service';
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { createBitcoindRpc } from '../../scripts/local-chains/bitcoind-rpc.mjs';
 import { toRegtestAddress, toTestnetAddress } from '../../scripts/local-chains/esplora-regtest-shim.mjs';
@@ -116,7 +117,7 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
   const decode = async (txHex: string): Promise<RpcTx> => rpc.call('decoderawtransaction', [txHex]);
   const send = async (to: string, amount: string, client: BitcoinEsploraClient, extra: Record<string, unknown> = {}) =>
     makeBitcoinTransfer(
-      { amount, approvedMaxFee: (await quote(to, amount)).fee, callback: vi.fn(), from: 'e2e-account', networkKey: NETWORK_KEY, state, to, ...extra },
+      { amount, approvedMaxFee: (await quote(to, amount)).fee, callback: vi.fn(() => NOTHING_TO_TELL), from: 'e2e-account', networkKey: NETWORK_KEY, state, to, ...extra },
       client,
       discovery,
       pendingStore

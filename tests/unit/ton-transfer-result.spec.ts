@@ -76,6 +76,7 @@ describe('transfer failure response', () => {
   it.each([
     ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
     ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
+    ['ton_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
   ] as const)('reports %s as an unknown outcome with the message hash', async (code, key) => {
     const hash = 'ab'.repeat(32);
     ton.failure = () => new TonTransactionStatusUnknownError(hash, code);

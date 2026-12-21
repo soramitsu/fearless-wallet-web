@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import {
   COMPUTE_BUDGET_PROGRAM_ADDRESS,
   SOLANA_COMPUTE_UNIT_LIMITS,
@@ -205,7 +206,7 @@ const solParams = (overrides: Record<string, unknown> = {}) => ({
   amount: '0.5',
   approvedMaxFee: '1',
   assetId: 'SOL',
-  callback: vi.fn(),
+  callback: vi.fn(() => NOTHING_TO_TELL),
   from: 'stored-account',
   networkKey: 'Solana',
   state: createState(),
@@ -843,7 +844,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     ])('is reported once when it went through, %s, and only then does the next send go', async (_case, overrides) => {
       const store = memoryPendingStore([earlier('5', overrides)]);
       const client = createClient();
-      const callback = vi.fn();
+      const callback = vi.fn(() => NOTHING_TO_TELL);
 
       await expect(makeSolanaTransfer(solParams({ callback }), client, sendOptions(store)))
         .rejects.toThrow('solana_previous_send_confirmed');
@@ -861,7 +862,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     it('is not said to have gone through when the network included it as failed', async () => {
       const store = memoryPendingStore([earlier()]);
       const client = createClient({ statuses: [failed, confirmed] });
-      const callback = vi.fn();
+      const callback = vi.fn(() => NOTHING_TO_TELL);
 
       await makeSolanaTransfer(solParams({ callback }), client, sendOptions(store));
       expect(callback).toHaveBeenCalledExactlyOnceWith({ status: true });
@@ -872,7 +873,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     it('keeps its record when the page closed before the report', async () => {
       const store = memoryPendingStore([earlier()]);
 
-      await expect(makeSolanaTransfer(solParams({ callback: () => false }), createClient(), sendOptions(store)))
+      await expect(makeSolanaTransfer(solParams({ callback: () => undefined }), createClient(), sendOptions(store)))
         .rejects.toThrow('solana_previous_send_confirmed');
       expect(store.records).toEqual([earlier()]);
 
@@ -899,7 +900,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const store = memoryPendingStore();
       const client = createClient();
 
-      await makeSolanaTransfer(solParams({ callback: () => false }), client, sendOptions(store));
+      await makeSolanaTransfer(solParams({ callback: () => undefined }), client, sendOptions(store));
       expect(store.records).toHaveLength(1);
 
       await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_previous_send_confirmed');

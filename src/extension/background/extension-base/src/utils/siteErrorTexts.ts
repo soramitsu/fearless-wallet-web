@@ -173,6 +173,7 @@ const REFUSED = [
   'ton_key_mismatch',
   'ton_previous_send_pending',
   'ton_previous_send_processed',
+  'ton_previous_send_unverified',
   'Too many TON requests are waiting',
   'Unable to approve external signature',
   'Unable to export Solana signing seed',

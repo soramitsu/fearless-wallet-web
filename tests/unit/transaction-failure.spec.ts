@@ -322,6 +322,7 @@ describe('TON send outcomes', () => {
   it.each([
     ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
     ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
+    ['ton_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
   ])('shows the hash of %s with %s', (message, key) => {
     expect(getUnknownTransactionHash(unknown(message))).toBe('cd'.repeat(32));
     expect(getTransactionOutcome(unknown(message))).toBe('unconfirmed');
@@ -332,7 +333,7 @@ describe('TON send outcomes', () => {
     ['en', english], ['ru', russian], ['akk', akkadian], ['egy', egyptian],
   ] as const)('names every TON send error in %s', (_locale, messages) => {
     const assets = (messages as { assets: Record<string, unknown> }).assets;
-    for (const code of ['ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_send_record_unavailable']) {
+    for (const code of ['ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_previous_send_unverified', 'ton_send_record_unavailable']) {
       const key = SEND_ERROR_LOCALE_KEYS[code];
       expect(key, code).toMatch(/^assets\./);
       const text = assets[key.slice('assets.'.length)];

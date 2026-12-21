@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const phishing = vi.hoisted(() => ({ denied: vi.fn(async () => false) }));
@@ -357,7 +358,7 @@ describe('TON Connect service: requests', () => {
     const [id] = Object.keys(context.handler.signTonSubject.value);
     const queued = context.handler.getTonSignRequest(id)!;
 
-    queued.resolve(await context.service.approveSigning(queued, () => undefined));
+    queued.resolve(await context.service.approveSigning(queued, () => undefined, () => NOTHING_TO_TELL));
 
     return context.handler.signTonSubject;
   }
@@ -604,7 +605,7 @@ describe('TON Connect key cleanup', () => {
     const tx = { validUntil: NOW + 60, messages: [
       { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
     ] };
-    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOW);
+    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOTHING_TO_TELL, () => NOW);
     return { ...ctx, raw, ring, send, beforeSend };
   }
 
@@ -696,10 +697,10 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
     const ctx = setup({ deployed: true });
     const store = createStorageTonPendingSendStore(backend as never);
     let clock = NOW;
-    const tx = { validUntil: NOW + 60, messages: [
-      { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
-    ] };
-    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, () => undefined, () => clock, '-239', store);
+    const send = (validUntil = NOW + 60, reportPrevious: () => Shown = () => NOTHING_TO_TELL) =>
+      sendTonConnectTransaction(ctx.state as never, ADDRESS, { validUntil, messages: [
+        { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
+      ] }, () => undefined, reportPrevious, () => clock, '-239', store);
     const sentHash = (call: number) => {
       const sent = loadMessage((ctx.provider.sendMessage.mock.calls[call][0] as Cell).beginParse());
       if (sent.info.type !== 'external-in') throw new Error('Expected an external message');
@@ -749,11 +750,33 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
     expect(await ctx.recorded()).toBeUndefined();
   });
 
-  it('lets a request go once the message in doubt has expired unprocessed', async () => {
+  it('keeps an earlier transfer that went through until the approval window has shown it', async () => {
     const ctx = inDoubt();
-    await firstInDoubt(ctx);
+    const { hash } = await firstInDoubt(ctx);
+    ctx.provider.getWalletState.mockResolvedValue({ seqno: 8, deployed: true });
+    let show!: () => void;
+    // No window, one that closed before it showed anything, and one that shows it.
+    for (const report of [() => undefined, () => ({ onScreen: new Promise<void>(() => {}) }), () => ({ onScreen: new Promise<void>((resolve) => { show = resolve; }) })]) {
+      await expect(ctx.send(NOW + 60, report)).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+      expect(await ctx.recorded()).toMatchObject({ hash });
+    }
+    show();
+    await vi.waitFor(async () => expect(await ctx.recorded()).toBeUndefined());
+    expect(ctx.provider.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('says once that a message that seems to have expired may have gone through, then lets a request go', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
     ctx.at(NOW + 120);
-    await expect(ctx.send()).rejects.toThrow('The request has expired');
+    for (const report of [() => undefined, () => NOTHING_TO_TELL] as const) {
+      expect(await ctx.recorded()).toMatchObject({ hash });
+      await expect(ctx.send(NOW + 300, report)).rejects.toMatchObject({ message: 'ton_previous_send_unverified', transactionHash: hash });
+    }
+    expect(await ctx.recorded()).toBeUndefined();
+    expect(ctx.keyOpenings()).toBe(1);
+    await ctx.send(NOW + 300);
+    expect(ctx.provider.sendMessage).toHaveBeenCalledTimes(2);
     expect(await ctx.recorded()).toBeUndefined();
   });
 

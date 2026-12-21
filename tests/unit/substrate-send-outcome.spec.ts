@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SUBSTRATE_SEND_TIMEOUT_MS, sendExtrinsic } from '@extension-base/api/substrate/shared/sendExtrinsic';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
@@ -290,7 +291,7 @@ describe('a Substrate send whose outcome is unknown holds back the next send fro
 
   const send = (
     extrinsic: unknown,
-    { address = ALICE, chainId = POLKADOT, sendsInDoubt = ledger.ledger, callback = vi.fn() } = {}
+    { address = ALICE, chainId = POLKADOT, sendsInDoubt = ledger.ledger, callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL) } = {}
   ) =>
     signAndSendExtrinsic(
       {
@@ -307,7 +308,7 @@ describe('a Substrate send whose outcome is unknown holds back the next send fro
 
   async function lostSend() {
     const recordedBeforeReport = vi.fn((_response: BasicTxResponse) => ledger.stored()[RECORD_KEY]);
-    const response = await send(transfer('lost'), { callback: vi.fn((response) => recordedBeforeReport(response)) });
+    const response = await send(transfer('lost'), { callback: vi.fn((response) => { recordedBeforeReport(response); return NOTHING_TO_TELL; }) });
 
     // The Send screen keeps showing the hash, and the record was written before it was told.
     expect(getUnknownTransactionHash(response)).toBe(HASH);
@@ -461,7 +462,7 @@ describe('the Substrate transfer route', () => {
     return { api, chain, extrinsics, state };
   }
 
-  const sendOneDot = (state: State, callback = vi.fn()) =>
+  const sendOneDot = (state: State, callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL)) =>
     makeTransfer({
       amount: '1', approvedMaxFee: '0.001', assetId: 'dot', callback, from: ALICE,
       isMobile: false, networkKey: 'Polkadot', state, to: BOB,
@@ -491,7 +492,7 @@ describe('the Substrate transfer route', () => {
     const recorded = () => storage.items.crossChainSendsInDoubt;
     const kept = { [RECORD_KEY]: expect.objectContaining({ nonce: 7, hash: HASH }) };
 
-    await sendOneDot(state, vi.fn(() => false));
+    await sendOneDot(state, vi.fn((_response: BasicTxResponse): Shown => undefined));
     expect(recorded()).toEqual(kept);
 
     chain.nonce = 8;
@@ -500,7 +501,7 @@ describe('the Substrate transfer route', () => {
     expect(recorded()).toEqual(kept);
 
     for (const open of [false, true]) {
-      const callback = vi.fn(() => open);
+      const callback = vi.fn(() => (open ? NOTHING_TO_TELL : undefined));
 
       expect(recorded()).toEqual(kept);
       await expect(sendOneDot(state, callback)).rejects.toMatchObject({ transactionHash: HASH });

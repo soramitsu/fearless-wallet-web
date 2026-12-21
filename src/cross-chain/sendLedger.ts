@@ -331,7 +331,7 @@ export async function assertNoUnresolvedSend(
   origin: SendOrigin,
   api: CrossChainSendResolutionApi,
   unresolved: 'cross_chain_previous_send_unresolved' | 'substrate_previous_send_unresolved',
-  report?: (error: CrossChainPreviousSendUnresolvedError) => Shown
+  report: ((error: CrossChainPreviousSendUnresolvedError) => Shown) | undefined
 ): Promise<void> {
   const previous = await ledger.inspect(origin, api);
   if (previous.state === 'none') return;
@@ -382,7 +382,8 @@ async function chainHead(api: CrossChainSendResolutionApi, unavailable: string):
  * The record of a signed extrinsic, read after signing: its nonce, its hash and the first block at which it can no
  * longer be included. The era holds only the phase of that block within a period, so the head read here says which
  * period it is. That head can come from a node behind the one that gave the signing header: read half a period later,
- * the era gives the right block for any head less than half a period from the signing header.
+ * the era gives the right block for any head less than half a period from the signing header. A node further behind than
+ * that (about three minutes) dates it a period early.
  */
 export async function signedSendRecord(
   { address, routeId, originNet }: SendRoute,

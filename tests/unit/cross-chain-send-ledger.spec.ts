@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { TypeRegistry } from '@polkadot/types';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import {
@@ -180,7 +181,7 @@ describe('cross-chain send ledger', () => {
     await expect(ledger.inspect(ORIGIN, chain({ head: 1_064, nonce }))).resolves.toEqual({ state: 'consumed', record: sent });
     expect(Object.values(stored() ?? {})).toEqual([sent]);
 
-    const gate = () => assertNoUnresolvedSend(ledger, ORIGIN, chain({ head: 1_064, nonce }), 'substrate_previous_send_unresolved');
+    const gate = () => assertNoUnresolvedSend(ledger, ORIGIN, chain({ head: 1_064, nonce }), 'substrate_previous_send_unresolved', () => NOTHING_TO_TELL);
 
     await expect(gate()).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: sent.hash });
     await expect(gate()).resolves.toBeUndefined();
@@ -276,7 +277,7 @@ describe('cross-chain send ledger', () => {
       return { ledger: new CrossChainSendLedger(store), stored };
     };
     const send = (ledger: CrossChainSendLedger, api: CrossChainSendResolutionApi) =>
-      assertNoUnresolvedSend(ledger, ORIGIN, api, 'substrate_previous_send_unresolved');
+      assertNoUnresolvedSend(ledger, ORIGIN, api, 'substrate_previous_send_unresolved', () => NOTHING_TO_TELL);
 
     it('says once that it went through, then lets the next send go', async () => {
       const { ledger, stored } = old();

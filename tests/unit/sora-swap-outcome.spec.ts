@@ -30,6 +30,7 @@ vi.mock('@/sora', async (original) => {
       formatAddress: (address: string) => address,
       connected: true,
       chainId: '12'.repeat(32),
+      answering: (_shown: unknown, operation: () => Promise<unknown>) => operation(),
       swap: { build: mocks.build, submit: mocks.execute },
       fee: mocks.fee,
       calcStaticNetworkFees: vi.fn(async () => undefined),
@@ -160,7 +161,7 @@ describe('SORA swap response boundary', () => {
   });
 
   it('reports each check and forwards network stages only to the requesting popup', async () => {
-    const port = {} as Port;
+    const port = { onDisconnect: { addListener: vi.fn() } } as unknown as Port;
     mocks.execute.mockImplementationOnce(async (...args) => {
       const notify = args[1];
       notify('queued');

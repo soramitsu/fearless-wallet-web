@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import * as bitcoin from 'bitcoinjs-lib';
 
 import {
@@ -121,7 +122,7 @@ const transferClient = ({
 const params = (state = createState(), overrides: Record<string, unknown> = {}) => ({
   amount: '0.0005',
   approvedMaxFee: '1',
-  callback: vi.fn(),
+  callback: vi.fn(() => NOTHING_TO_TELL),
   from: 'stored-account',
   networkKey: 'Bitcoin',
   state,
@@ -496,7 +497,7 @@ describe('Bitcoin ambiguous broadcast guard', () => {
   it('says once that the earlier transaction confirmed, also after a quote, and then sends normally', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
-    const callback = vi.fn();
+    const callback = vi.fn(() => NOTHING_TO_TELL);
 
     // The Send screen quotes several times before the send. A quote says nothing, so it must not forget the record.
     for (const amount of ['0', '0.0005']) {
@@ -530,7 +531,7 @@ describe('Bitcoin ambiguous broadcast guard', () => {
       outspends: { [`${coin.txid}:${coin.vout}`]: { spent: true, txid: 'ee'.repeat(32), status: { confirmed: true } } },
       utxos: [utxo(100_000, '11'.repeat(32))],
     });
-    const callback = vi.fn();
+    const callback = vi.fn(() => NOTHING_TO_TELL);
 
     await makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store);
     expect(callback).toHaveBeenCalledExactlyOnceWith({ status: true });
@@ -542,7 +543,7 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     const store = memoryPendingStore([pendingRecord()]);
     const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
 
-    await expect(makeBitcoinTransfer(params(createState(), { callback: () => false }), client, discovery, store))
+    await expect(makeBitcoinTransfer(params(createState(), { callback: () => undefined }), client, discovery, store))
       .rejects.toThrow('bitcoin_previous_send_confirmed');
     expect(store.records).toHaveLength(1);
     await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
@@ -555,7 +556,7 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     const statuses: Record<string, { confirmed: boolean } | null> = {};
     const client = transferClient({ statuses });
 
-    await makeBitcoinTransfer(params(createState(), { callback: () => false }), client, discovery, store);
+    await makeBitcoinTransfer(params(createState(), { callback: () => undefined }), client, discovery, store);
     expect(store.records).toHaveLength(1);
 
     const [{ txid }] = store.records;

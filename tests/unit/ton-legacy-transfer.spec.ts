@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { Address, Cell, fromNano, loadMessage, loadMessageRelaxed } from '@ton/core';
 import { signVerify } from '@ton/crypto';
 import CryptoJS from 'crypto-js';
@@ -87,7 +88,7 @@ async function upgradedState({ status = 'active', globalId = -239, provider = {}
   return { decodeMnemonicVerified, getAccountSeqno, sendBlockchainMessage, state };
 }
 
-async function transfer(state: State, amount = '0.5', balance?: BalanceItem, callback = vi.fn()) {
+async function transfer(state: State, amount = '0.5', balance?: BalanceItem, callback = vi.fn(() => NOTHING_TO_TELL)) {
   const jetton = Boolean(balance?.walletAddress);
   const assetId = jetton ? new Address(0, Buffer.alloc(32, 123)).toString() : tonMainnet.assets[0].id;
   const request = { networkKey: NETWORK_KEY, from: account.address, to: recipient.address, amount, assetId };
@@ -114,7 +115,7 @@ describe('TON accounts imported from BIP39 phrases in 3.0.x', () => {
   it('sign transfers with the stored key after the upgrade', async () => {
     mocks.records = [legacyRecord(account)];
     const { sendBlockchainMessage, state } = await upgradedState();
-    const callback = vi.fn();
+    const callback = vi.fn(() => NOTHING_TO_TELL);
 
     await transfer(state, '0.5', undefined, callback);
 

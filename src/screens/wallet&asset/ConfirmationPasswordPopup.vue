@@ -277,7 +277,7 @@ import SealFigure from '@/components/SealFigure.vue';
 import { playSound, prepareSounds } from '@/feel/sound';
 import { IS_EXTENSION } from '@/consts/global';
 import { sendNft } from '@/extension/messaging/nfts';
-import { outcomeShown } from '@/extension/messaging/outcomeShown';
+import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
 import { isSameString, setClipboard } from '@/helpers';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -296,19 +296,6 @@ const ASSET_HISTORY_ROUTE = 'AssetHistory';
 const SENDS = ['transfer', 'crossChain', 'nft'];
 const ACCOUNT_ACCESS_ROUTE = 'AccountAccessRecovery';
 const EVM_UNVERIFIED_KEY = 'assets.evmPreviousSendUnverified';
-
-/** Settles when the page is visible: at once, or when the user comes back to a hidden tab or window. */
-const pageVisible = () =>
-  new Promise<void>((resolve) => {
-    const check = () => {
-      if (document.visibilityState === 'hidden') return;
-      document.removeEventListener('visibilitychange', check);
-      resolve();
-    };
-
-    document.addEventListener('visibilitychange', check);
-    check();
-  });
 
 export default defineComponent({
   name: 'ConfirmationPasswordPopup',
@@ -758,7 +745,7 @@ export default defineComponent({
     applyTransactionResponse(response: BasicTxResponse | ResponseNftTransfer | undefined) {
       this.transactionResponse = response ?? null;
       this.transactionState = getTransactionOutcome(response);
-      if (SENDS.includes(this.extrinsicType)) void this.confirmShown(response);
+      void this.confirmShown(response);
     },
     /**
      * Tells the background once this answer is on screen: until then it keeps the send's record, and the account's next

@@ -4,7 +4,7 @@ import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { getPrecisionValue } from '@extension-base/api/substrate';
 import { BasicTxErrorCode, TransferErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
 import { sendsInDoubtLedger } from '@extension-base/api/substrate/shared/sendsInDoubt';
-import { forgetOnceShown } from '@extension-base/utils/onceShown';
+import { forgetOnceShown, NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import type { CrossChainProps, MakeCrossChainProps } from '@extension-base/api/substrate/types';
 import type State from '@extension-base/background/handlers/State';
 import type { KeyringPair } from '@subwallet/keyring/types';
@@ -402,7 +402,7 @@ async function signAndTrackCrossChain(
   // After a success the record stays until a page has shown it. Otherwise the next send says that this one was included.
   const shown = callback?.(response);
   if (settlesCrossChainSendRecord(outcome)) {
-    await forgetOnceShown(outcome.kind === 'included' ? shown : undefined, () =>
+    await forgetOnceShown(outcome.kind === 'included' ? shown : NOTHING_TO_TELL, () =>
       ledger.clear(address, props.routeId, record.hash).catch(() => {
         // The record stays and is resolved from the chain on the next send of this route.
         console.warn('Unable to clear a resolved cross-chain send record');

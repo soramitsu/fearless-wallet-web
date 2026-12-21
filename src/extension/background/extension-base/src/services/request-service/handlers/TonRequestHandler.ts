@@ -1,7 +1,7 @@
 import { BehaviorSubject } from 'rxjs';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import { siteApprovalsInProgress, sitePagesGone, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
   TonRequestPayload,
@@ -56,6 +56,7 @@ export default class TonRequestHandler {
       // A closed page drops its request as Reject would, unless an approval may already be sending it.
       const cancel = () => {
         if (queued.method !== 'sendTransaction' || !siteApprovalsInProgress.has(queued)) queued.reject(new Error('Cancelled'));
+        else sitePagesGone.add(queued);
       };
       const complete = () => {
         if (settled || this.tonRequests[id] !== queued) return false;

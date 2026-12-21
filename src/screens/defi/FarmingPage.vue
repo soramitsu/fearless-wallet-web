@@ -143,6 +143,7 @@ import type {
   DemeterPoolsResponse,
 } from '@extension-base/services/pools-service/types';
 import { getDemeterPools, mutateDemeter } from '@/extension/messaging';
+import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
 import { useAccountsStore } from '@/stores/accounts';
 import { withTimeout } from '@/util/endpointFailover';
 import { useI18n } from '@/locales/useI18n';
@@ -157,6 +158,7 @@ const recoveryOnly = useWalletRecovery();
 const accounts = useAccountsStore();
 const walletAddress = computed(() => accounts.selectedWallet?.address);
 let catalogVersion = 0;
+let onPage = true;
 const route = useRoute();
 const router = useRouter();
 const positionElements = new Map<string, HTMLElement>();
@@ -168,7 +170,7 @@ const amount = ref('');
 const review = shallowRef<DemeterMutationRequest | null>(null);
 const pending = ref(false);
 const formError = ref('');
-const uncertainSubmission = ref<BasicTxResponse | null>(null);
+const uncertainSubmission = shallowRef<BasicTxResponse | null>(null);
 const uncertainHash = computed(() => getUnknownTransactionHash(uncertainSubmission.value));
 
 const positions = computed(
@@ -361,16 +363,29 @@ async function confirmAction(): Promise<void> {
     const outcome = getTransactionOutcome(result);
     if (outcome === 'unconfirmed' || result?.outcome === 'unknown') {
       uncertainSubmission.value = result;
+      void confirmShown(result, () => uncertainSubmission.value === result);
     } else if (outcome === 'failed') {
       formError.value = t('farmingPage.fallback.transaction');
     } else {
       await loadPools();
+      // The position that it changed says that it went through.
+      void confirmShown(result, () => !!catalog.value && request.walletAddress === walletAddress.value);
     }
   } catch {
     if (review.value === request) formError.value = t('farmingPage.fallback.transaction');
   } finally {
     if (review.value === request) pending.value = false;
   }
+}
+
+/**
+ * Tells the background once this page shows an operation's outcome: until then the background keeps its record, and the
+ * account's next operation says what became of it.
+ */
+async function confirmShown(answer: BasicTxResponse, onScreen: () => boolean): Promise<void> {
+  await nextTick();
+  await pageVisible();
+  if (onPage && onScreen()) await outcomeShown(answer);
 }
 
 async function focusLinkedPosition(): Promise<void> {
@@ -389,6 +404,7 @@ watch(recoveryOnly, (restricted) => {
 });
 watch(walletAddress, loadPools, { immediate: true, flush: 'sync' });
 onBeforeUnmount(() => {
+  onPage = false;
   catalogVersion++;
   review.value = null;
 });

@@ -60,6 +60,8 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   ton_broadcast_ambiguous: 'assets.tonBroadcastUnconfirmed',
   ton_previous_send_pending: 'assets.tonPreviousSendPending',
   ton_previous_send_processed: 'assets.tonPreviousSendProcessed',
+  // The earlier TON message has expired, as far as the network tells. Nothing was signed; the next send goes.
+  ton_previous_send_unverified: 'assets.evmPreviousSendUnverified',
   ton_send_record_unavailable: 'assets.tonSendRecordUnavailable',
 });
 

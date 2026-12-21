@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import {
   JsonRpcProvider,
   Network,
@@ -181,7 +182,7 @@ function startSend(callback: NonNullable<Parameters<typeof makeEVMTransfer>[0]['
 
 /** Sends 0.01 ETH and returns what the Send screen was told, and after how long. */
 async function send() {
-  const callback = vi.fn();
+  const callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL);
   const started = Date.now();
   let settled = false;
   const acquireKey = vi.fn(() => sender.privateKey);
@@ -198,7 +199,7 @@ async function send() {
 
 /** Sends `amount` ETH, and returns what the Send screen was told and whether a key was taken. */
 async function attempt(amount = '0.01', pageOpen = true) {
-  const callback = vi.fn((_response: BasicTxResponse) => pageOpen);
+  const callback = vi.fn((_response: BasicTxResponse) => (pageOpen ? NOTHING_TO_TELL : undefined));
   const started = Date.now();
   let settled = false;
   const acquireKey = vi.fn(() => sender.privateKey);
@@ -239,7 +240,7 @@ describe('local EVM signing failures', () => {
     'transfer_fee_changed', 'transfer_fee_unavailable', 'transfer_fee_approval_required',
     'legacy_password_required', 'previous_password_required', 'ton_seed_needs_previous_password',
   ])('returns only the public code %s, without its cause', async (message) => {
-    const callback = vi.fn();
+    const callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL);
     await failGuard(new Error(message, { cause: 'synthetic private detail' }), callback);
     expect(callback).toHaveBeenCalledExactlyOnceWith({ status: false, errors: [{ code: 'transferError', message }] });
     expect(console.warn).not.toHaveBeenCalled();
@@ -255,7 +256,7 @@ describe('local EVM signing failures', () => {
       Object.defineProperty(new Error(), 'message', { get: read }),
       { toString: read }, { message: { toString: read } }, revoked.proxy,
     ]) {
-      const callback = vi.fn();
+      const callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL);
       await failGuard(reason, callback);
       expect(callback).toHaveBeenCalledExactlyOnceWith({
         status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }],
@@ -266,7 +267,7 @@ describe('local EVM signing failures', () => {
   });
 
   it('rethrows a fresh reset signal without propagating its diagnostics', async () => {
-    const callback = vi.fn();
+    const callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL);
     const reset = Object.assign(new WalletResetContextChanged(), { message: 'synthetic private detail', cause: 'marker' });
     const reason = await failGuard(reset, callback).catch((error: unknown) => error);
     expect(reason).toBeInstanceOf(WalletResetContextChanged);
@@ -288,7 +289,7 @@ describe('an EVM send before submission', () => {
       return rpc(name, params);
     });
     const sign = vi.spyOn(SigningKey.prototype, 'sign');
-    const callback = vi.fn();
+    const callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL);
     const acquireKey = vi.fn(() => sender.privateKey);
     // Extension.makeTransfer reports preparation errors to the same subscriber.
     const sending = startSend(callback, acquireKey).catch((error) => callback({ status: false, errors: [{ message: error.message }] }));
@@ -828,7 +829,7 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     background(node);
     const acquireKey = vi.fn(() => sender.privateKey);
     const { value, error } = await settle(module.cancelEvmInDoubtSend({
-      api: node, networkKey: 'Ethereum', owner: sender.address.toLowerCase(), chainId: 1n, acquireKey, approvedMaxFee,
+      api: node, networkKey: 'Ethereum', owner: sender.address.toLowerCase(), chainId: 1n, acquireKey, approvedMaxFee, report: () => NOTHING_TO_TELL,
     }));
 
     return { result: value, error, acquireKey } as Cancelled & { acquireKey: typeof acquireKey };
@@ -1163,13 +1164,13 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     chain.latest = 8;
     const node = new FakeNode(new Set());
     background(node);
-    const asked = (report: () => boolean) => settle<unknown>(ask({
+    const asked = (report: () => typeof NOTHING_TO_TELL | undefined) => settle<unknown>(ask({
       api: node, networkKey: 'Ethereum', owner: sender.address, chainId: 1n, acquireKey: () => sender.privateKey, approvedMaxFee: '1', report,
     }));
 
-    expect((await asked(() => false)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
+    expect((await asked(() => undefined)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
     expect(journal()).toHaveLength(1);
-    expect((await asked(() => true)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
+    expect((await asked(() => NOTHING_TO_TELL)).error).toMatchObject({ code: 'evm_previous_send_confirmed', transactionHash: first.hash });
     expect(journal()).toEqual([]);
     expect(chain.broadcasts).toHaveLength(1);
   });
@@ -1238,7 +1239,7 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     chain.pending = 8;
     vi.resetModules();
     const again = await import('@extension-base/api/evm/transfer');
-    const callbacks = [vi.fn(), vi.fn()];
+    const callbacks = [vi.fn(() => NOTHING_TO_TELL), vi.fn(() => NOTHING_TO_TELL)];
 
     for (const callback of callbacks) {
       const sending = again.makeEVMTransfer({

@@ -82,6 +82,8 @@ function fixture(type = 'ERC721') {
   return { service, tx, state, keyring, balance, fees, api, sign, submitted, abi, refresh, chain };
 }
 
+/** A page that shows the result at once. */
+const SEEN = { onScreen: Promise.resolve() };
 const journal = () => (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; nonce: number }>;
 const rawSends = (api: { send: { mock: { calls: [string, string[]][] } } }) =>
   api.send.mock.calls.filter(([method]) => method === 'eth_sendRawTransaction').map(([, [raw]]) => Transaction.from(raw));
@@ -332,7 +334,7 @@ describe('NFT transfer authority', () => {
   it.each(['broadcast', 'receipt'] as const)('signs an ERC1155 retry after an unanswered %s with the earlier nonce', async (mode) => {
     vi.useFakeTimers();
     const { service, tx, api, first } = await unknownErc1155(mode);
-    const retry = service.sendNft(tx);
+    const retry = service.sendNft(tx, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     const sent = rawSends(api);
     expect(sent).toHaveLength(2);
@@ -347,7 +349,7 @@ describe('NFT transfer authority', () => {
     const { service, tx, api, sign, chain, first, keyring, refresh } = await unknownErc1155('receipt');
     chain.receipts.set(first.hash!, '0x1');
     chain.latest = 8;
-    const retry = service.sendNft(tx);
+    const retry = service.sendNft(tx, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(await retry).toStrictEqual({ status: true, hash: first.hash, errors: [] });
     expect(sign).toHaveBeenCalledOnce();
@@ -362,7 +364,7 @@ describe('NFT transfer authority', () => {
     vi.useFakeTimers();
     const { service, tx, api, sign, chain, first, keyring } = await unknownErc1155('broadcast');
     chain.lookupsFail = true;
-    const retry = service.sendNft(tx);
+    const retry = service.sendNft(tx, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(await retry).toStrictEqual({
       status: false, outcome: 'unknown', transactionHash: first.hash, errors: [{ message: 'evm_previous_send_pending' }],
@@ -381,7 +383,7 @@ describe('NFT transfer authority', () => {
     const { NftService: RestartedService } = await import('@extension-base/services/nft-service');
     const restarted = new RestartedService(state as unknown as State);
     vi.spyOn(restarted, 'getNftForActiveNetworks').mockResolvedValue();
-    const retry = restarted.sendNft(tx);
+    const retry = restarted.sendNft(tx, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     const sent = rawSends(api);
     expect(sent).toHaveLength(2);
@@ -392,7 +394,7 @@ describe('NFT transfer authority', () => {
   it('refuses another NFT transfer of the account while the earlier send is unresolved, and sends it once that one failed', async () => {
     vi.useFakeTimers();
     const { service, tx, api, sign, chain, first } = await unknownErc1155('broadcast');
-    const refused = service.sendNft({ ...tx, tokenId: '8' });
+    const refused = service.sendNft({ ...tx, tokenId: '8' }, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     expect(await refused).toStrictEqual({ status: false, errors: [{ message: 'evm_previous_send_pending' }] });
     expect(sign).toHaveBeenCalledOnce();
@@ -401,7 +403,7 @@ describe('NFT transfer authority', () => {
 
     chain.receipts.set(first.hash!, '0x0');
     chain.latest = 8;
-    const other = service.sendNft({ ...tx, tokenId: '8' });
+    const other = service.sendNft({ ...tx, tokenId: '8' }, SEEN);
     await vi.advanceTimersByTimeAsync(90_000);
     expect((await other).status).toBe(true);
     const sent = rawSends(api);

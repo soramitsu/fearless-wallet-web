@@ -3,7 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 import Extension from '@extension-base/background/handlers/Extension';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
-import { forgetOnceShown, type Shown, type UntilShown } from '@extension-base/utils/onceShown';
+import { forgetOnceShown, NOTHING_TO_TELL, type Shown, type UntilShown } from '@extension-base/utils/onceShown';
 import type { ReportTransfer } from '@extension-base/api/previousSend';
 import type State from '@extension-base/background/handlers/State';
 import type { BasicTxResponse, Port, RequestTypes } from '@extension-base/background/types/types';
@@ -55,7 +55,13 @@ vi.mock('@/cross-chain/requestValidation', () => ({
   validateReviewedCrossChainRequest: () => ({ action: 'crossChainXcm', xcmAssetId: 'dot', execution: {}, minimum: '0.01' }),
 }));
 vi.mock('@/cross-chain/quoteTokens', () => ({ crossChainQuoteTokens: { consume: () => undefined } }));
-vi.mock('@/sora', () => ({}));
+vi.mock('@/sora', () => ({ api: {
+  // SoraClient hands the page's answer to the record of the operation; sora-send-in-doubt.spec.ts tests the real one.
+  answering: async (shown: Shown) => {
+    await sends.report(() => shown);
+    return { status: true };
+  },
+} }));
 vi.mock('@extension-base/api/bitcoin/transfer', () => ({ isBitcoinTransferNetwork: () => false, BitcoinTransactionStatusUnknownError: class extends Error {} }));
 vi.mock('@extension-base/api/iroha/transfer', () => ({ isIrohaTransferNetwork: () => false, IrohaTransactionStatusUnknownError: class extends Error {} }));
 vi.mock('@extension-base/api/iroha/productionTransferCodec', () => ({}));
@@ -180,6 +186,21 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
+describe('the record of a send', () => {
+  it.each([
+    ['stays when nobody shows its outcome', undefined, 0],
+    ['stays when a caller answers something else', true as unknown as Shown, 0],
+    ['stays while a page has yet to show it', { onScreen: new Promise<void>(() => {}) }, 0],
+    ['goes when a page showed it', { onScreen: Promise.resolve() }, 1],
+    ['goes when there is nothing to tell', NOTHING_TO_TELL, 1],
+  ])('%s', async (_case, shown, times) => {
+    const forget = vi.fn(async () => undefined);
+    await forgetOnceShown(shown, forget);
+    await flushPromises();
+    expect(forget).toHaveBeenCalledTimes(times);
+  });
+});
+
 describe('a send is forgotten only once its outcome was on a screen', () => {
   // The EVM cancel starts from a send that an earlier one holds, and asks what the cancel would cost.
   const kinds = [
@@ -190,6 +211,9 @@ describe('a send is forgotten only once its outcome was on a screen', () => {
     } }],
     ['nft', { extrinsicType: 'nft', tx: { network: 'ethereum' } }],
     ['evmCancel', { tx: { from: EVM, networkKey: 'ethereum' } }],
+    ['staking', { extrinsicType: 'bondExtra' }],
+    ['pool', { extrinsicType: 'addLiquidity' }],
+    ['swap', { extrinsicType: 'swap' }],
   ] as const;
 
   /** A dialog whose send, or cancel, has gone out and waits for its outcome. */

@@ -78,10 +78,11 @@ const UNCONFIRMED_MESSAGES: ReadonlySet<string> = new Set([
 
 // An unknown outcome these sends report says more than the generic text: the wallet refuses a new TON send until the
 // earlier message is settled, and reports once that it was processed, or that the network cannot say what became of an
-// earlier EVM send.
+// earlier TON or EVM send.
 const UNKNOWN_OUTCOME_MESSAGE_KEYS: ReadonlyMap<string, string> = new Map([
   ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
   ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
+  ['ton_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
   ['evm_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
 ]);
 

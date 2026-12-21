@@ -192,6 +192,19 @@
           </p>
         </template>
         <p v-if="actionError" ref="actionErrorElement" role="alert">{{ t('addWallet.google.somethingWrong') }}</p>
+        <!-- An earlier transfer stopped this approval once. The request stays: the user approves it again or rejects it. -->
+        <div v-if="previousSend" ref="previousSendElement" role="alert" class="signing-warning" data-testid="previousSend">
+          <p>{{ t(getTransactionFailurePresentation(previousSend).key) }}</p>
+          <code class="signing-hash" dir="ltr" data-testid="previousSendHash">{{ previousSendHash }}</code>
+          <FButton
+            text="common.copyHash"
+            iconName="copy"
+            type="secondary"
+            size="small"
+            data-testid="copyPreviousSendHash"
+            @click="setClipboard(previousSendHash)"
+          />
+        </div>
         <div ref="controls" class="signing-controls">
           <FButton
             :data-testid="rejectTestId"
@@ -229,7 +242,7 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { checkIfDenied } from '@polkadot/phishing';
 import { signingRequester } from './requester';
@@ -237,6 +250,7 @@ import { signingRequestKind, signingReview, type ReviewRequest } from './review'
 import { walletConnectReview } from './walletConnectReview';
 import WalletInfo from './WalletInfo.vue';
 import type { RetiredDestinationCode } from '@/cross-chain/reviewedRoutes';
+import type { BasicTxResponse } from '@extension-base/background/types/types';
 import { CROSS_CHAIN_DESTINATION_RETIRED, type CrossChainCallDestination } from '@/cross-chain/dappCrossChainCalls';
 import { useI18n } from '@/locales/useI18n';
 import { useNotify } from '@/plugins/soramitsuUI';
@@ -244,6 +258,9 @@ import { Components } from '@/router/routes';
 import { useExtensionStore } from '@/stores/extension';
 import { useNetworksStore } from '@/stores/networks';
 import { useDappSigningKillSwitchStore } from '@/stores/dappSigningKillSwitch';
+import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
+import { getTransactionFailurePresentation, getUnknownTransactionHash } from '@/helpers/transactionFailure';
+import { setClipboard } from '@/helpers';
 import { unconfirmedMobileHash } from '@/util/evmTransaction';
 import {
   DAPP_SIGNING_FAMILY_NAMES,
@@ -313,6 +330,9 @@ const pending = ref<'approve' | 'reject' | null>(null);
 const siteStatus = ref<'checking' | 'flagged' | 'unverified'>('checking');
 const actionError = ref(false);
 const actionErrorElement = ref<HTMLElement | null>(null);
+const previousSend = shallowRef<BasicTxResponse | null>(null);
+const previousSendHash = computed(() => getUnknownTransactionHash(previousSend.value) ?? '');
+const previousSendElement = ref<HTMLElement | null>(null);
 const rawExpanded = ref(false);
 const acknowledged = ref(false);
 const highRiskAcknowledged = ref(false);
@@ -390,6 +410,14 @@ const checkSite = async () => {
   }
   if (active && generation === checkGeneration) siteStatus.value = denied ? 'flagged' : 'unverified';
 };
+/** Shows why an earlier transfer stopped this approval, and tells the background once that is on screen. */
+const showPreviousSend = async (stop: BasicTxResponse) => {
+  previousSend.value = stop;
+  await nextTick();
+  previousSendElement.value?.scrollIntoView?.({ block: 'nearest' });
+  await pageVisible();
+  if (active && previousSend.value === stop) await outcomeShown(stop);
+};
 const act = async (action: 'approve' | 'reject') => {
   if (!isRendered() || pending.value || !request.value || (action === 'approve' && cannotApprove.value)) return;
   const { id } = request.value;
@@ -404,6 +432,7 @@ const act = async (action: 'approve' | 'reject') => {
     review.value?.method === 'sendTransaction';
   pending.value = action;
   actionError.value = false;
+  previousSend.value = null;
   try {
     if (action === 'reject') {
       if (props.walletConnect) {
@@ -414,7 +443,9 @@ const act = async (action: 'approve' | 'reject') => {
         ? await props.approveWalletConnect?.(signer, id)
         : await extensionStore.approveSign({ id, kind });
       if (props.walletConnect && !signed) throw new Error('WalletConnect request was not approved');
-      if (signed)
+      if (typeof signed === 'object') {
+        if (active && key === requestKey.value) void showPreviousSend(signed);
+      } else if (signed)
         notify({
           title: t(submits ? 'signingReview.submitted' : 'signingReview.signed', { origin: site }),
           message: '',
@@ -460,6 +491,7 @@ watch(
     acknowledged.value = false;
     highRiskAcknowledged.value = false;
     actionError.value = false;
+    previousSend.value = null;
     void checkSite();
     leaveEmpty();
     void focusReject();
@@ -603,6 +635,9 @@ onBeforeUnmount(() => {
 .signing-cross-chain {
   margin: 0 0 8px;
   font-weight: 700;
+}
+.signing-hash {
+  overflow-wrap: anywhere;
 }
 .signing-caution {
   color: var(--fw-text-2);

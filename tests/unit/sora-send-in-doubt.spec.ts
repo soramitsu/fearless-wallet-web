@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import { signAndSendExtrinsic } from '@extension-base/api/substrate/shared/signAndSendExtrinsic';
@@ -124,8 +125,18 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
     });
   }
 
+  /** Runs an operation for a page, as the background does; by default the page shows the answer at once. */
+  const answered = async <T>(run: () => Promise<T>, onScreen: Promise<void> = Promise.resolve()) => {
+    const outcome = await client.answering({ onScreen }, () => run().then(
+      (value) => ({ value, error: undefined }), (error: unknown) => ({ value: undefined, error })
+    ));
+    await new Promise((resolve) => setTimeout(resolve));
+    return outcome;
+  };
+  const NEVER = new Promise<void>(() => {});
+
   const wallet = () => ({ keyringService: { isResetting: false, walletResetRevision: 0 } }) as unknown as State;
-  const sendDirect = (extrinsic: unknown, callback = vi.fn()) =>
+  const sendDirect = (extrinsic: unknown, callback = vi.fn((_response: BasicTxResponse): Shown => NOTHING_TO_TELL)) =>
     signAndSendExtrinsic(
       {
         address: ALICE, apiProps: { api: client.api } as never, callback, chainId: SORA, network: 'SORA Mainnet',
@@ -173,16 +184,106 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
     expect(retry.signAsync).not.toHaveBeenCalled();
   });
 
-  it('reports the first once its nonce was used, with its hash, then lets the next go', async () => {
+  it('says that the first used its nonce, with its hash, until a page has shown it, then lets the next go', async () => {
     await lostOperation();
     node.nonce = 8;
-
-    await expect(client.submit(operation('finalized', NEXT))).rejects.toMatchObject({ transactionHash: FIRST });
-    expect(storage.stored()).toEqual({});
     const next = operation('finalized', NEXT);
-    await expect(client.submit(next)).resolves.toBeUndefined();
+
+    // No page, a page that closed before the answer, and a page that shows it.
+    await expect(client.submit(next)).rejects.toMatchObject({ transactionHash: FIRST });
+    for (const onScreen of [NEVER, Promise.resolve()]) {
+      expect(storage.stored()[RECORD_KEY]).toMatchObject({ hash: FIRST });
+      expect((await answered(() => client.submit(next), onScreen)).error).toMatchObject({ transactionHash: FIRST });
+    }
+    expect(storage.stored()).toEqual({});
+    expect(next.send).not.toHaveBeenCalled();
+
+    expect((await answered(() => client.submit(next))).error).toBeUndefined();
     expect(next.send).toHaveBeenCalledOnce();
     expect(storage.stored()).toEqual({});
+  });
+
+  it('does not stop the next operation when the page showed that the first went through', async () => {
+    for (const hash of [FIRST, NEXT, FIRST]) {
+      const tx = operation('finalized', hash);
+      expect((await answered(() => client.submit(tx))).error).toBeUndefined();
+      expect(tx.send).toHaveBeenCalledOnce();
+      expect(storage.stored()).toEqual({});
+      node.nonce += 1;
+    }
+  });
+
+  it('stops the next operation once when nobody saw that the first went through', async () => {
+    expect((await answered(() => client.submit(operation('finalized')), NEVER)).error).toBeUndefined();
+    expect(storage.stored()[RECORD_KEY]).toMatchObject({ hash: FIRST });
+    node.nonce = 8;
+
+    const repeated = operation('finalized', NEXT);
+    expect((await answered(() => client.submit(repeated))).error).toMatchObject({ transactionHash: FIRST });
+    expect(repeated.send).not.toHaveBeenCalled();
+    expect((await answered(() => client.submit(repeated))).error).toBeUndefined();
+    expect(repeated.send).toHaveBeenCalledOnce();
+  });
+
+  it('keeps the record when two operations overlap: nothing says which answer is about it', async () => {
+    let finish!: () => void;
+    const first = answered(async () => {
+      await client.submit(operation('finalized'));
+      // As a swap or a staking service does work of its own after the send.
+      await new Promise<void>((resolve) => { finish = resolve; });
+    }, NEVER);
+    await vi.waitFor(() => expect(finish).toBeTypeOf('function'));
+    // Another page shows its own answer, and nobody saw the first one.
+    expect((await answered(() => Promise.reject(new Error('The SORA network fee changed.')))).error).toBeDefined();
+    finish();
+    await first;
+    expect(storage.stored()[RECORD_KEY]).toMatchObject({ hash: FIRST });
+
+    // The next operation of a page is told as usual.
+    node.nonce = 8;
+    const next = operation('finalized', NEXT);
+    expect((await answered(() => client.submit(next))).error).toMatchObject({ transactionHash: FIRST });
+    expect(storage.stored()).toEqual({});
+    expect((await answered(() => client.submit(next))).error).toBeUndefined();
+    expect(storage.stored()).toEqual({});
+  });
+
+  it('keeps the record of an operation that outlived the one it overlapped', async () => {
+    const later = () => Promise.withResolvers<void>();
+    const [firstEnds, secondLands, thirdEnds] = [later(), later(), later()];
+    const refused = async (until: Promise<void>) => { await until; throw new Error('Refresh the liquidity amounts.'); };
+
+    const first = answered(() => refused(firstEnds.promise), NEVER);
+    const bond = operation('pending');
+    bond.send.mockImplementation(async (receive: (result: Runtime) => void) => {
+      void secondLands.promise.then(() => receive({ status: { isFinalized: true }, txIndex: 2, events: [success()] }));
+      return vi.fn();
+    });
+    const second = answered(() => client.submit(bond), NEVER);
+    await vi.waitFor(() => expect(bond.send).toHaveBeenCalledOnce());
+    firstEnds.resolve();
+    await first;
+    // The third starts beside the second, whose page is closed. Its own page shows why it stopped.
+    const third = answered(() => refused(thirdEnds.promise));
+    secondLands.resolve();
+    expect((await second).error).toBeUndefined();
+    thirdEnds.resolve();
+    expect((await third).error).toBeDefined();
+    expect(storage.stored()[RECORD_KEY]).toMatchObject({ hash: FIRST });
+
+    node.nonce = 8;
+    const repeated = operation('finalized', NEXT);
+    expect((await answered(() => client.submit(repeated))).error).toMatchObject({ transactionHash: FIRST });
+    expect(repeated.send).not.toHaveBeenCalled();
+    expect(storage.stored()).toEqual({});
+  });
+
+  it('does not take the answer of another operation for that of the first', async () => {
+    // The first went through, but its answer was lost on the way to the page.
+    await client.submit(operation('finalized'));
+    // The next ends before it reaches the chain, and the page shows why.
+    expect((await answered(() => Promise.reject(new Error('The SORA network fee changed.')))).error).toBeDefined();
+    expect(storage.stored()[RECORD_KEY]).toMatchObject({ hash: FIRST });
   });
 
   it('lets the next go once the first expired without using its nonce', async () => {
@@ -231,7 +332,7 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
   });
 
   it.each([
-    ['in a finalized block', 'finalized', false],
+    ['in a finalized block, which a page has yet to show', 'finalized', true],
     ['failed in a finalized block', 'failed', false],
     ['refused by the node when it was submitted', 'refused', false],
     ['found invalid by the pool, which another node may still include', 'invalid', true],
@@ -268,6 +369,7 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
 
     answer();
     await expect(sending).resolves.toBeUndefined();
+    await ledger.clear(ALICE, `substrate:${SORA}`, FIRST);
     await expect(client.submit(second)).resolves.toBeUndefined();
   });
 
@@ -304,7 +406,7 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
     await expect(client.submit(tx)).rejects.toMatchObject({ message: 'substrate_previous_send_unresolved', transactionHash: NEXT });
     expect(tx.send).not.toHaveBeenCalled();
     node.nonce = 8;
-    await expect(client.submit(tx)).rejects.toMatchObject({ transactionHash: NEXT });
+    expect((await answered(() => client.submit(tx))).error).toMatchObject({ transactionHash: NEXT });
     await expect(client.submit(tx)).resolves.toBeUndefined();
   });
 

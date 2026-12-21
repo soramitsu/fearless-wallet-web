@@ -1,6 +1,7 @@
 import { ApiPromise, WsProvider } from '@polkadot/api';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import { sendsInDoubtLedger } from '@extension-base/api/substrate/shared/sendsInDoubt';
+import { forgetOnceShown, NOTHING_TO_TELL, type UntilShown } from '@extension-base/utils/onceShown';
 import { FPNumber } from './number';
 import { amount, codec, slippageFactor, text, unwrap, XOR, VAL, type Runtime } from './runtime';
 export { amount, codec, observe, slippageFactor, text, unwrap, XOR, VAL, type Runtime } from './runtime';
@@ -80,6 +81,10 @@ export class SoraClient {
   demeterFarming = this.poolXyk.farming;
   ceresLiquidityLocker = this.poolXyk.locker;
   staking = new SoraStaking(this);
+  /** The operation that runs for a page with no other beside it (`answering`); `told` forgets the send its answer is about. */
+  private answer?: { told?: () => void };
+  /** How many operations run for a page now. */
+  private answers = 0;
   /**
    * Sends of each account whose outcome is not known yet, shared with direct transfers and cross-chain sends: one gate
    * per account on SORA, whatever sent it (see sendLedger.ts).
@@ -118,10 +123,38 @@ export class SoraClient {
     return codec((await extrinsic.paymentInfo(address, options)).partialFee);
   }
   /**
+   * Runs an operation for a page that answers with its outcome. The send that answer is about, the operation's own or
+   * the earlier one that stopped it, is forgotten once `shown` settles. Until then its record stays, and the account's
+   * next operation says what became of it. So does the record of an operation that overlapped another one, because
+   * nothing says which of the two answers is about it.
+   */
+  async answering<T>(shown: UntilShown, operation: () => Promise<T>): Promise<T> {
+    const answer: NonNullable<typeof this.answer> = {};
+    // One that starts beside another is not alone, and from then on the other is not either.
+    this.answer = this.answers === 0 ? answer : undefined;
+    this.answers += 1;
+    try {
+      const result = await operation();
+      if (answer.told && this.answer === answer) void shown.onScreen.then(answer.told);
+      return result;
+    } finally {
+      this.answers -= 1;
+      if (this.answer === answer) this.answer = undefined;
+    }
+  }
+
+  /** Settles once a page has shown the answer of the operation that runs now, if it runs alone (`answering`). */
+  private untilTold(): UntilShown {
+    const { answer } = this;
+    return { onScreen: new Promise((resolve) => { if (answer) answer.told = resolve; }) };
+  }
+
+  /**
    * Signs and sends one extrinsic from the selected account. A send whose outcome is unknown can still be included, and
    * a retry would take the next nonce, so both could land: a swap, a bond, a deposit or a farm stake made twice. The
    * send is therefore refused while an earlier send from this account on SORA, by any route, may still be included; and
-   * it is recorded after signing and before it leaves the wallet, and kept until the chain settles it.
+   * it is recorded after signing and before it leaves the wallet, and kept until the chain settles it. One that went
+   * through stays until a page has shown that; a swap has a journal of its own for that.
    */
   async submit(
     extrinsic: Runtime,
@@ -148,7 +181,8 @@ export class SoraClient {
     const release = this.sendsInDoubt.beginSend(sendOriginKey(origin), 'substrate_send_in_progress');
     try {
       // Under the claim, so that no other send from this account on SORA is recorded between this check and the record.
-      await assertNoUnresolvedSend(this.sendsInDoubt, origin, api, 'substrate_previous_send_unresolved');
+      await assertNoUnresolvedSend(this.sendsInDoubt, origin, api, 'substrate_previous_send_unresolved',
+        () => this.untilTold());
       check();
       // Use the same local signer and pool-aware nonce. A late signature cannot start a send after timeout.
       const signed = await withTimeout<Runtime>(extrinsic.signAsync(expectedPair, { nonce: -1 }), 120_000,
@@ -174,23 +208,24 @@ export class SoraClient {
         await forget();
         throw error;
       }
-      let settles = false;
+      let settled: 'succeeded' | 'failed' | undefined;
       try {
-        await this.broadcast(extrinsic, onProgress, () => { settles = true; });
+        await this.broadcast(extrinsic, onProgress, (succeeded) => { settled = succeeded ? 'succeeded' : 'failed'; });
       } finally {
         // Only an outcome that settles the extrinsic removes its record: in a finalized block, or refused outright when
         // it was submitted. An unknown outcome, or a pool that found it invalid, keeps it until the chain settles it.
-        if (settles) await forget();
+        if (settled)
+          await forgetOnceShown(settled === 'succeeded' && !checkpoint ? this.untilTold() : NOTHING_TO_TELL, forget);
       }
     } finally {
       release();
     }
   }
-  /** Sends a signed extrinsic and follows it to finality. `settled` is called when the outcome settles it. */
+  /** Sends a signed extrinsic and follows it to finality. `settled` is called when the outcome settles it, for good or ill. */
   private broadcast(
     extrinsic: Runtime,
     onProgress: ((progress: SoraSubmissionProgress) => void) | undefined,
-    settled: () => void
+    settled: (succeeded: boolean) => void
   ): Promise<void> {
     // No mnemonic export, account enumeration, or HTTP request is involved in signing.
     return new Promise<void>((resolve, reject) => {
@@ -224,7 +259,7 @@ export class SoraClient {
         done = true;
         clearTimeout(timer);
         stop(unsubscribe);
-        if (final) settled();
+        if (final) settled(!error);
         if (error) reject(error); else resolve();
       };
       const timer = setTimeout(() => finish(unknown()), 120_000);

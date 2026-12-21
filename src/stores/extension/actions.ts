@@ -19,6 +19,7 @@ import type {
   ActiveTabAuthorizeStatus,
   ApproveAuthRequest,
   AuthorizeRequest,
+  BasicTxResponse,
   MetadataRequest,
   ResponseAuthorizeList,
   SigningRequest,
@@ -161,7 +162,7 @@ type Actions = {
   subscribeTonConnectSessions(this: ExtensionStore): Promise<TonConnectSessionView[]>;
   disconnectTonConnectSession(this: ExtensionStore, origin: string): Promise<void>;
   signCancel(this: ExtensionStore, payload: ApprovePayload): Promise<void>;
-  approveSign(this: ExtensionStore, payload: ApprovePayload): Promise<boolean>;
+  approveSign(this: ExtensionStore, payload: ApprovePayload): Promise<boolean | BasicTxResponse>;
   subscribeExtensionRequests(this: ExtensionStore): Promise<boolean>;
   fetchTabStatus(this: ExtensionStore): Promise<void>;
   signSignature(
@@ -376,6 +377,9 @@ export const actions: Actions = {
   async approveSign({ id, kind }) {
     const queue = SIGNING_QUEUES[kind];
     const signed = await approveSign(id, kind);
+
+    // An earlier transfer stopped it: the screen says so, and the request stays.
+    if (typeof signed === 'object') return signed;
 
     removeSigningRequest(this, queue, id);
     routeSigningRequests(this);

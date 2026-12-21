@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   store: {} as Record<string, unknown>,
 }));
+vi.mock('@/extension/messaging/outcomeShown', () => ({ outcomeShown: vi.fn(async () => undefined), pageVisible: async () => undefined }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => mocks.store }));
 vi.mock('@/stores/networks', () => ({ useNetworksStore: () => ({ allNetworks: [] }) }));
 vi.mock('@/stores/dappSigningKillSwitch', () => ({ useDappSigningKillSwitchStore: () => ({ vetoes: {} }) }));

@@ -4,7 +4,7 @@ import { validatePolkadotSigningContext } from '@extension-base/services/wallet-
 import { chrome } from '@extension-base/utils/crossenv';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import { type UntilShown } from '@extension-base/utils/onceShown';
-import { type ReportTransfer } from '@extension-base/api/previousSend';
+import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
 import { checkIfDenied } from '@polkadot/phishing';
 import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
@@ -88,7 +88,7 @@ import {
   resolveSolanaSignAndSendTransaction,
   resolveSolanaSigning,
 } from '@extension-base/services/request-service/handlers/solanaSigning';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import { siteApprovalsInProgress, sitePagesGone, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import { createClusterBoundSolanaRpcClient } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
@@ -127,7 +127,7 @@ import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceipt
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
-import { TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
+import { reportsPreviousTonSend, TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
@@ -1068,8 +1068,12 @@ export default class Extension extends FWExtensionBase {
     }
   }
 
-  /** A TON Connect transaction or signData request the popup showed. The page must still be connected to its wallet. */
-  async signTonApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * A TON Connect transaction or signData request the popup showed. The page must still be connected to its wallet.
+   * When an earlier TON transfer went through, or may have, and nobody was told, this answers with that: the popup says
+   * it, and the request waits there for the user to approve it again or to reject it.
+   */
+  async signTonApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const request = this.state.requestService.getSignRequest(id, 'ton') as TonRequestsSubjectPayload | undefined;
 
     assert(request, 'Unable to find request');
@@ -1082,12 +1086,16 @@ export default class Extension extends FWExtensionBase {
       await this.assertDappSigningAllowed('ton', request);
       this.assertSigningRequestCurrent(request);
 
-      const response = await this.state.tonConnectService.approveSigning(request, () => this.assertSigningRequestCurrent(request));
+      const response = await this.state.tonConnectService.approveSigning(
+        request, () => this.assertSigningRequestCurrent(request), () => untilShown?.());
 
       request.resolve(response);
 
       return true;
     } catch (error) {
+      if (reportsPreviousTonSend(error) &&
+          this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request))
+        return previousSendResponse(error);
       if (this.state.requestService.getSignRequest(id, 'ton') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign TON request'));
       if (error instanceof DappSigningPausedError) throw error;
@@ -1130,13 +1138,13 @@ export default class Extension extends FWExtensionBase {
   }
 
   // The popup names the queue of the request it shows (`kind`): an approval only reaches that request.
-  async signingApprove({ id, kind }: RequestSigningApprove): Promise<boolean> {
+  async signingApprove({ id, kind }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const queued = this.state.requestService.getSignRequest(id, kind);
 
     assert(queued, 'Unable to find request');
 
     if (isSolanaSignRequest(queued)) return this.signSolanaApprove({ id });
-    if (isTonSignRequest(queued)) return this.signTonApprove({ id });
+    if (isTonSignRequest(queued)) return this.signTonApprove({ id }, untilShown);
     if (isEvmSignRequest(queued)) return this.signEvmApprove({ id }); // sign evm requests
 
     this.assertNormalWalletUse(queued.account.address);
@@ -1898,10 +1906,10 @@ export default class Extension extends FWExtensionBase {
     return this.createPolkamarktService().quote(request);
   }
 
-  private mutatePolkamarkt(request: PolkamarktMutationRequest) {
+  private async mutatePolkamarkt(request: PolkamarktMutationRequest) {
     this.assertNormalWalletUse(this.state.getAccountAddress(), isRecoveryPolkamarktAction(request.action));
     if (!this.state.actionCapabilityService.isActionEnabled('polkamarkt')) {
-      return Promise.resolve({ status: false, error: 'Polkamarkt actions are temporarily paused.' });
+      return { status: false, error: 'Polkamarkt actions are temporarily paused.' };
     }
     return this.createPolkamarktService().mutate(request);
   }
@@ -3531,7 +3539,7 @@ export default class Extension extends FWExtensionBase {
         return this.checkSwap(request as RequestCheckSwap);
 
       case 'pri(accounts.makeSwap)':
-        return this.makeSwap(id, request as RequestSwap, port);
+        return apiSora.answering(this.untilShown(id, port), () => this.makeSwap(id, request as RequestSwap, port));
 
       case 'pri(policy.soraDisclaimer.status)':
         return this.state.soraDisclaimerService.status;
@@ -3576,7 +3584,7 @@ export default class Extension extends FWExtensionBase {
         return this.getPolkamarktQuote(request as PolkamarktQuoteRequest);
 
       case 'pri(defi.polkamarkt.mutate)':
-        return this.mutatePolkamarkt(request as PolkamarktMutationRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.mutatePolkamarkt(request as PolkamarktMutationRequest));
 
       case 'pri(accounts.checkScamAddress)':
         return this.checkScamAddress(request as RequestCheckScam);
@@ -3595,7 +3603,7 @@ export default class Extension extends FWExtensionBase {
         return this.getMyStakingInfo(request as StakingNetworkRequest);
 
       case 'pri(staking.makeStaking)':
-        return this.makeStaking(request as MakeStakingRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.makeStaking(request as MakeStakingRequest));
 
       case 'pri(staking.getPayoutsFee)':
         return this.state.stakingService.getPayoutsFee(request as GetPayoutsFeeRequest);
@@ -3611,7 +3619,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.poolsService.getPoolsParams(request as PoolsParamsRequest);
 
       case 'pri(pools.makePool)':
-        return this.makePool(request as MakePoolsRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.makePool(request as MakePoolsRequest));
 
       case 'pri(pools.shareOfPool)':
         return this.getShareOfPool(request as GetShareOfPoolRequest);
@@ -3629,7 +3637,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.poolsService.getDemeterPools();
 
       case 'pri(pools.demeter.mutate)':
-        return this.mutateDemeter(request as DemeterMutationRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.mutateDemeter(request as DemeterMutationRequest));
 
       // price
       case 'pri(price.update.currency)':
@@ -3660,7 +3668,7 @@ export default class Extension extends FWExtensionBase {
 
       // signing
       case 'pri(signing.approve)':
-        return this.signingApprove(request as RequestSigningApprove);
+        return this.signingApprove(request as RequestSigningApprove, () => this.untilShown(id, port));
 
       case 'pri(signing.approve.signature)':
         return this.signingApproveSignature(request as RequestSigningApproveSignature);

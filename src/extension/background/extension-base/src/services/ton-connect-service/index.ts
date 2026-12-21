@@ -18,6 +18,8 @@ import {
   tonConnectAccounts,
   type TonConnectAccount,
 } from './signer';
+import type { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import type { Shown } from '@extension-base/utils/onceShown';
 import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
 import type {
@@ -537,8 +539,15 @@ export class TonConnectService {
     return true;
   }
 
-  /** Approves a queued transaction or signData request: the popup has shown it, the checks have passed. */
-  async approveSigning(request: TonRequestsSubjectPayload, assertCurrent: () => void): Promise<TonSigningResponse> {
+  /**
+   * Approves a queued transaction or signData request: the popup has shown it, the checks have passed.
+   * `reportPrevious` tells the popup of an earlier TON transfer that went through or may have, before this stops for it.
+   */
+  async approveSigning(
+    request: TonRequestsSubjectPayload,
+    assertCurrent: () => void,
+    reportPrevious: (error: TonTransactionStatusUnknownError) => Shown
+  ): Promise<TonSigningResponse> {
     const session = await this.session(request.url);
 
     // The page must still be connected to the wallet the request was queued for.
@@ -555,7 +564,7 @@ export class TonConnectService {
       const boc = await sendTonConnectTransaction(this.state, session.address, transaction, () => {
         assertCurrent();
         siteTransactionsBeingSent.add(request);
-      }, this.now, session.network);
+      }, reportPrevious, this.now, session.network);
 
       return { method: 'sendTransaction', boc };
     }

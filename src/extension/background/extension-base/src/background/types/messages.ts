@@ -313,7 +313,7 @@ export interface RequestSignatures {
   'pri(metadata.approve)': [RequestMetadataApprove, boolean];
   'pri(metadata.reject)': [RequestMetadataReject, boolean];
   'pri(metadata.requests)': [null, MetadataRequest[], MetadataRequest[]];
-  'pri(signing.approve)': [RequestSigningApprove, boolean];
+  'pri(signing.approve)': [RequestSigningApprove, boolean | BasicTxResponse];
   'pri(signing.approve.signature)': [RequestSigningApproveSignature, boolean];
   'pri(signing.cancel)': [RequestSigningCancel, boolean];
   'pri(signing.requests)': [null, SigningRequest[], SigningRequest[]];

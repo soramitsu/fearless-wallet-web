@@ -2,7 +2,7 @@ import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
-const mocks = vi.hoisted(() => ({ load: vi.fn(), mutate: vi.fn() }));
+const mocks = vi.hoisted(() => ({ load: vi.fn(), mutate: vi.fn(), shown: vi.fn(async () => undefined), visible: Promise.resolve() }));
 const route = reactive({ query: { position: 'second' } });
 vi.mock('vue-router', () => ({ useRoute: () => route, useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/consts/global', () => ({ CONTENT_FORM_HEIGHT: 379, IS_EXTENSION: false }));
@@ -10,6 +10,7 @@ const accounts = reactive({ accounts: [], selectedWallet: { address: 'alice' } }
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => accounts }));
 vi.mock('@/router/routes', () => ({ Components: { Pools: 'Pools' } }));
 vi.mock('@/extension/messaging', () => ({ getDemeterPools: mocks.load, mutateDemeter: mocks.mutate }));
+vi.mock('@/extension/messaging/outcomeShown', () => ({ outcomeShown: mocks.shown, pageVisible: () => mocks.visible }));
 vi.mock('@/locales/useI18n', () => ({ useI18n: () => ({ t: (key: string) => key }) }));
 import FarmingPage from '@/screens/defi/FarmingPage.vue';
 
@@ -128,6 +129,8 @@ describe('farming position review', () => {
     route.query.position = '';
     mocks.load.mockReset().mockResolvedValue(catalog);
     mocks.mutate.mockReset().mockResolvedValue({ status: true });
+    mocks.shown.mockClear();
+    mocks.visible = Promise.resolve();
   });
   afterEach(() => {
     wrappers.splice(0).forEach(wrapper => wrapper.unmount());
@@ -208,6 +211,48 @@ describe('farming position review', () => {
     expect(wrapper.find('.review-lines').exists()).toBe(true);
     expect(button('submitting').attributes('disabled')).toBeDefined();
     expect(mocks.load).toHaveBeenCalledTimes(2);
+  });
+
+  describe('tells the background that its answer is on screen', () => {
+    const stopped = { status: false, outcome: 'unknown', transactionHash: 'ab'.repeat(32), errors: [{ message: 'substrate_previous_send_unresolved' }] };
+    async function confirmed(answer: object, meanwhile: (wrapper: Awaited<ReturnType<typeof screen>>['wrapper']) => void = () => undefined) {
+      mocks.mutate.mockResolvedValueOnce(answer);
+      const { wrapper, click } = await screen();
+      await click('claim');
+      await click('review');
+      let show!: () => void;
+      mocks.visible = new Promise<void>((resolve) => { show = resolve; });
+      await click('confirm');
+      await flushPromises();
+      expect(mocks.shown).not.toHaveBeenCalled();
+      meanwhile(wrapper);
+      await flushPromises();
+      show();
+      await flushPromises();
+    }
+
+    it.each([['the operation went through', { status: true }], ['an earlier one stopped it', stopped]])('when %s', async (_case, answer) => {
+      await confirmed(answer);
+      expect(mocks.shown).toHaveBeenCalledExactlyOnceWith(answer);
+    });
+
+    it.each([['the operation went through', { status: true }], ['an earlier one stopped it', stopped]])(
+      'but not after the page or the wallet was left, when %s', async (_case, answer) => {
+        await confirmed(answer, (wrapper) => wrapper.unmount());
+        await confirmed(answer, () => { accounts.selectedWallet.address = 'bob'; });
+        expect(mocks.shown).not.toHaveBeenCalled();
+      }
+    );
+
+    it('but not while the position it changed cannot be read', async () => {
+      const { click } = await screen();
+      await click('claim');
+      await click('review');
+      mocks.load.mockRejectedValueOnce(new Error('offline'));
+      await click('confirm');
+      await flushPromises();
+      expect(mocks.shown).not.toHaveBeenCalled();
+    });
   });
 
   it('closes an open review when a refresh reports paused actions', async () => {

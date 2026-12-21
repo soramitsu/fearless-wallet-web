@@ -72,7 +72,7 @@ describe('the wallet texts a site can read', () => {
   });
 
   // Told a payment failed, a site can ask for it again with a fresh nonce.
-  it.each(['solana_broadcast_ambiguous', 'ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed'])(
+  it.each(['solana_broadcast_ambiguous', 'ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_previous_send_unverified'])(
     'tells a site that a payment may already have gone out: %s',
     (text) => expect(SITE_ERROR_TEXTS.has(text)).toBe(true)
   );

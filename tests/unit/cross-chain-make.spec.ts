@@ -1,3 +1,4 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { assertCrossChainSendAvailable, crossChainSendOrigin, makeCrossChain } from '@extension-base/api/substrate/crossChain';
 import { BasicTxErrorCode, TransferErrorCode } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
@@ -149,7 +150,7 @@ function harness({
     order.push('sign');
   });
 
-  const callback = vi.fn((_response: BasicTxResponse) => undefined);
+  const callback = vi.fn((_response: BasicTxResponse) => NOTHING_TO_TELL);
   const props = (overrides: Partial<MakeCrossChainProps> = {}): MakeCrossChainProps =>
     ({
       assetId: DOT,
@@ -218,7 +219,7 @@ describe('makeCrossChain', () => {
     const h = harness();
     const kept = () => expect(Object.values(stored() as CrossChainSendRecords)).toEqual([expect.objectContaining({ hash: HASH })]);
 
-    await expect(makeCrossChain(h.props({ callback: () => false }), h.state, ledger)).resolves.toMatchObject({ status: true });
+    await expect(makeCrossChain(h.props({ callback: () => undefined }), h.state, ledger)).resolves.toMatchObject({ status: true });
     kept();
 
     h.chain.nonce = 8;
@@ -227,7 +228,7 @@ describe('makeCrossChain', () => {
 
     for (const open of [false, true]) {
       kept();
-      const callback = vi.fn(() => open);
+      const callback = vi.fn(() => (open ? NOTHING_TO_TELL : undefined));
       await expect(makeCrossChain(h.props({ callback }), h.state, ledger)).rejects.toMatchObject({ transactionHash: HASH });
       expect(callback).toHaveBeenCalledExactlyOnceWith({
         status: false, outcome: 'unknown', transactionHash: HASH,

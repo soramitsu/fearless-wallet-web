@@ -288,11 +288,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type {
   PolkamarktDisplayStatus,
   PolkamarktMutationRequest,
+  PolkamarktMutationResponse,
   PolkamarktOutcome,
   PolkamarktPosition,
   PolkamarktQuote,
@@ -304,6 +305,7 @@ import { fromCodecAmount, maxCodecAmount, positionShares, validTradeAmount } fro
 import { formatDecimalString } from '@/helpers/numbers';
 import { Components } from '@/router/routes';
 import { getPolkamarktQuote, getPolkamarktSnapshot, mutatePolkamarkt } from '@/extension/messaging';
+import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
 import { useI18n } from '@/locales/useI18n';
 import { useAccountsStore } from '@/stores/accounts';
 import { withTimeout } from '@/util/endpointFailover';
@@ -557,6 +559,7 @@ async function runMutation(request: PolkamarktMutationRequest) {
       : result.status
       ? t('polkamarktPage.transactionSubmitted')
       : t('polkamarktPage.fallback.mutation');
+    void confirmShown(result, context);
     if (result.status) await load();
   } catch {
     if (context !== contextId) return;
@@ -565,6 +568,12 @@ async function runMutation(request: PolkamarktMutationRequest) {
   } finally {
     mutating.value = false;
   }
+}
+/** Tells the background once the result is on screen: until then the account's next operation says what became of it. */
+async function confirmShown(answer: PolkamarktMutationResponse, context: number) {
+  await nextTick();
+  await pageVisible();
+  if (context === contextId) await outcomeShown(answer);
 }
 function submitTrade() {
   if (!selectedMarket.value || !quote.value || mutationDisabled.value) return;

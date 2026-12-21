@@ -7,17 +7,23 @@ export interface UntilShown {
 }
 
 /**
- * Whether the outcome of a send was shown to anybody. False: nobody is there. Anything else but `UntilShown`: no page
- * to wait for, as for a TON Connect or SORA operation.
+ * The user misses nothing when this record goes without a page: the send never left, failed or can no longer happen,
+ * another record tells of it, or it was a website's, which has the answer.
  */
-export type Shown = boolean | void | UntilShown;
+export const NOTHING_TO_TELL = 'nothing-to-tell' as const;
+
+/** Who tells the user the outcome of a send. Undefined: nobody does, so its record has to stay. */
+export type Shown = UntilShown | typeof NOTHING_TO_TELL | undefined;
 
 /**
  * Forgets a send once its outcome was shown. A page can show it much later, for example in a tab nobody looks at, so
- * this does not wait for one: until then the send's record stays, and the next send says what became of it.
+ * this does not wait for one: until then the send's record stays, and the next send says what became of it. A caller
+ * that names no page keeps the record.
  */
 export async function forgetOnceShown(shown: Shown, forget: () => Promise<unknown>): Promise<void> {
-  if (typeof shown === 'object') {
+  if (shown === NOTHING_TO_TELL) await forget();
+  // Tests and older callers can still answer something else; only a page that shows it counts.
+  else if (typeof shown === 'object' && shown) {
     void shown.onScreen.then(forget).catch(() => console.warn('Unable to forget a send whose outcome was shown'));
-  } else if (shown !== false) await forget();
+  }
 }

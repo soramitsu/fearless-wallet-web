@@ -176,18 +176,19 @@ describe('Solana JSON-RPC endpoints that refuse the extension', () => {
     await expect(client.sendRawTransaction(signed)).resolves.toBe(SIGNATURE);
     expect(posts.map(({ url }) => url)).toEqual([MAINNET_BETA, PUBLICNODE]);
 
+    // As in the wallet: an endpoint is asked for its cluster first, so one that refuses every call never gets the send.
     const refusedEverywhere = endpoints({
       [MAINNET_BETA]: PRODUCTION_FROM_AN_EXTENSION[MAINNET_BETA],
       [PUBLICNODE]: () => new Response('Request blocked', { status: 403 }),
       [VIBE_STATION]: () => new Response('Request blocked', { status: 403 }),
       [DRPC]: PRODUCTION_FROM_AN_EXTENSION[DRPC],
-    });
+    }, { clusterBound: true });
 
     await expect(refusedEverywhere.client.sendRawTransaction(signed)).rejects.toMatchObject({
       ambiguous: false,
       message: 'solana_broadcast_rejected',
     });
-    expect(refusedEverywhere.posts).toHaveLength(4);
+    expect(refusedEverywhere.posts.map(({ method }) => method)).toEqual(Array(4).fill('getGenesisHash'));
   });
 
   it('reads the token accounts from the node that serves them when PublicNode refuses', async () => {

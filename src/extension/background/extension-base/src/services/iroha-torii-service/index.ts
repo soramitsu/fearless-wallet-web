@@ -1,4 +1,5 @@
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { isRequestRefusal } from '@/util/endpointFailover';
 import { irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
 import { allowsNexusKey, nexusKeys } from '@/util/nexusKey';
 
@@ -451,13 +452,14 @@ function isToriiErrorCode(body: unknown, code: string): boolean {
   return isRecord(body) && body.code === code;
 }
 
-// Only failures where the request may still have reached Torii are ambiguous.
+// Definite only when every copy of the request gets the same answer (see isRequestRefusal): the bytes cannot be decoded,
+// or the request itself is wrong. Torii's other codes depend on the time, on the node's queue or on its state, and the
+// node that answers a second copy can be another one than the node that took the first.
 function isAmbiguousSubmissionError(error: unknown): boolean {
   if (!(error instanceof IrohaToriiError)) return false;
+  if (error.status === undefined) return error.message === 'iroha_request_timeout' || error.message === 'iroha_network_error';
 
-  return error.message === 'iroha_request_timeout' || error.message === 'iroha_network_error' ||
-    error.message === 'iroha_response_read_error' ||
-    (error.status !== undefined && (error.status >= 500 || (error.status >= 200 && error.status < 300)));
+  return error.code !== 'invalid_transaction_payload' && !isRequestRefusal(error.status);
 }
 
 function normalizeTransactionStatus(

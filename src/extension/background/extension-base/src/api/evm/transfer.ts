@@ -15,7 +15,7 @@ import {
   resolveEvmInDoubtSend,
 } from '@extension-base/api/evm/inDoubtSends';
 import { carriedNodeError } from '@extension-base/api/evm/nodeErrorAnswer';
-import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
+import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, WebSocketProvider, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
 import { type BasicTxError, type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
 import { state } from '@extension-base/background/handlers';
 import { type BalanceItem } from '@extension-base/api/evm/types';
@@ -108,14 +108,14 @@ function isNodeRefusal(error: unknown): boolean {
   }
 }
 
-/** Whether the network has the transaction. Asked of its current provider: the one that sent may be destroyed. */
-async function findSentTransaction(networkKey: string, hash: string): Promise<boolean> {
+/** Whether the network has the transaction. The provider is asked for anew each time: the one that sent may be destroyed. */
+async function findSentTransaction(currentApi: () => EvmProvider | undefined, hash: string): Promise<boolean> {
   for (let lookup = 1; ; lookup++) {
     // Lookups start EVM_SEND_LOOKUP_INTERVAL_MS apart, however long each one takes.
     const next = lookup < EVM_SEND_LOOKUPS && new Promise((resolve) => setTimeout(resolve, EVM_SEND_LOOKUP_INTERVAL_MS));
 
     try {
-      const api = state.getEvmApi(networkKey)?.api;
+      const api = currentApi();
       const found: unknown = api
         ? await withTimeout(
             api.send('eth_getTransactionByHash', [hash]),
@@ -159,9 +159,26 @@ async function submitEvmTransaction(api: EvmProvider, serialized: string, hash: 
   return false;
 }
 
+/**
+ * Throws the node's refusal unless the network has the transaction all the same. A refusal over HTTP can answer a second
+ * copy that the browser sent (see isRequestRefusal). Nethermind checks the balance before the nonce, so it calls the
+ * funds insufficient when the first copy was included and spent them.
+ */
+async function requireRefused(api: EvmProvider, currentApi: () => EvmProvider | undefined, hash: string, refusal: unknown): Promise<void> {
+  if (api instanceof WebSocketProvider || !(await findSentTransaction(currentApi, hash))) throw refusal;
+}
+
 /** Sends a signed transaction and says whether the network has it; throws only when the node refused it. */
 async function sendEvmTransaction(api: EvmProvider, networkKey: string, serialized: string, hash: string): Promise<boolean> {
-  return (await submitEvmTransaction(api, serialized, hash)) || findSentTransaction(networkKey, hash);
+  const currentApi = () => state.getEvmApi(networkKey)?.api;
+
+  try {
+    return (await submitEvmTransaction(api, serialized, hash)) || (await findSentTransaction(currentApi, hash));
+  } catch (refusal) {
+    await requireRefused(api, currentApi, hash, refusal);
+
+    return true;
+  }
 }
 
 /**
@@ -171,7 +188,11 @@ async function sendEvmTransaction(api: EvmProvider, networkKey: string, serializ
 export async function sendDappEvmTransaction(api: EvmProvider, signed: string): Promise<string> {
   const hash = Transaction.from(signed).hash!;
 
-  await submitEvmTransaction(api, signed, hash);
+  try {
+    await submitEvmTransaction(api, signed, hash);
+  } catch (refusal) {
+    await requireRefused(api, () => api, hash, refusal);
+  }
 
   return hash;
 }

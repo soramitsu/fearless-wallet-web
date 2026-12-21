@@ -436,6 +436,27 @@ describe('Iroha Torii REST client', () => {
     expect(fetchFn.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
   });
 
+  // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
+  it.each([
+    [429, 'queue_full'], [429, 'per_user_queue_limit'], [400, 'transaction_expired'], [400, 'transaction_rejected'],
+    [403, 'unregistered_authority'], [422, 'queue_nexus_fee_rejected'], [409, 'another_conflict'], [400, undefined], [403, undefined],
+  ])('asks for the status after HTTP %i %s, which can answer a second copy of an accepted transaction', async (status, code) => {
+    const { client, fetchFn } = createClient([
+      jsonResponse({ code, message: 'refused' }, status),
+      jsonResponse(statusBody('Applied')),
+    ]);
+
+    await expect(client.submitTransactionAndWait(SIGNED_TRANSACTION, HASH)).resolves.toMatchObject({ hash: HASH });
+    expect(fetchFn.mock.calls.map(([, init]) => init?.method)).toEqual(['POST', 'GET']);
+  });
+
+  it.each([401, 404, 405, 413, 415])('takes HTTP %i, which judges the request itself, for a refusal', async (status) => {
+    const { client, fetchFn } = createClient([jsonResponse({ message: 'refused' }, status)]);
+
+    await expect(client.submitTransactionAndWait(SIGNED_TRANSACTION, HASH)).rejects.toThrow('refused');
+    expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
   it('reconciles a broken response body and malformed successful receipt against the original hash', async () => {
     const brokenBody = new Response(new ReadableStream({
       start(controller) { controller.error(new TypeError('connection lost while reading')); },

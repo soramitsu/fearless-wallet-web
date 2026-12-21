@@ -2,6 +2,7 @@ import { UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS } from '@/consts/universalWa
 import { bitcoinAddressKey, isBitcoinScanAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
   EndpointFailover,
+  isRequestRefusal,
   isRetryableHttpStatus,
   parseRetryAfterMs,
   withRequestTimeout,
@@ -86,6 +87,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 // these rejections; for the sender they mean the transaction is out there.
 const ALREADY_KNOWN_BROADCAST =
   /txn-already-in-mempool|txn-already-known|already in block chain|outputs already in utxo set/iu;
+// bitcoind's verdict on the transaction, as Esplora passes it on. A 400 without one is the indexer's own failure, which
+// can come after its node took the transaction.
+const NODE_VERDICT = /RPC error/iu;
+// Verdicts that depend on the coins and the mempool of the node that answers. A second copy of the request (see
+// isRequestRefusal) can get one after another node, or this one before a block, took the first.
+const VERDICT_ON_NODE_STATE = /already|missing|spent|mempool|replacement/iu;
 
 class BitcoinIndexerError extends Error {
   constructor(
@@ -261,7 +268,10 @@ class BitcoinEsploraClient {
         }
       }
       if (expected && ALREADY_KNOWN_BROADCAST.test(text)) return expected;
-      if (isRetryableHttpStatus(response.status)) {
+      if (
+        isRetryableHttpStatus(response.status) ||
+        (!isRequestRefusal(response.status) && (!NODE_VERDICT.test(text) || VERDICT_ON_NODE_STATE.test(text)))
+      ) {
         ambiguous = true;
         continue;
       }

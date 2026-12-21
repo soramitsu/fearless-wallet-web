@@ -211,15 +211,32 @@ describe('an Iroha transfer whose outcome the user has not seen', () => {
     expect(saved()).toEqual([]);
   });
 
-  it('leaves no record when Torii refuses it', async () => {
+  const refusal = (status: number, code: string) => () => new Response(JSON.stringify({ code, message: 'refused' }), {
+    headers: { 'content-type': 'application/json' }, status,
+  });
+
+  it('leaves no record when Torii cannot read it', async () => {
     const { confirm, torii } = wallet();
 
-    torii.submit = () => new Response(JSON.stringify({ code: 'queue_nexus_fee_rejected', message: 'fee bound' }), {
-      headers: { 'content-type': 'application/json' }, status: 422,
-    });
-    expect((await confirm(openPage)).outcome).toEqual(stopped('fee bound'));
+    torii.submit = refusal(400, 'invalid_transaction_payload');
+    expect((await confirm(openPage)).outcome).toEqual(stopped('refused'));
     expect(saved()).toEqual([]);
   });
+
+  it.each([[429, 'queue_full'], [422, 'queue_nexus_fee_rejected']])(
+    'keeps its record after HTTP %i, which can answer a second copy of it, until the ledger says what became of it',
+    async (status, code) => {
+      const { confirm, signed, submitted, torii } = wallet();
+
+      torii.submit = refusal(status, code);
+      expect((await confirm(openPage)).outcome).toBeInstanceOf(IrohaTransactionStatusUnknownError);
+      expect(saved()).toEqual([expect.objectContaining({ hash: signed[0] })]);
+
+      torii.answer = APPLIED;
+      expect((await confirm(openPage)).outcome).toEqual(stopped('iroha_previous_send_confirmed'));
+      expect(submitted).toHaveLength(1);
+    }
+  );
 
   it('lets one transfer of the account run at a time', async () => {
     const { confirm, submitted, torii } = wallet();

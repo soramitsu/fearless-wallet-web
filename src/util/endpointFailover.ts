@@ -49,6 +49,19 @@ export function isRetryableHttpStatus(status: number | undefined): boolean {
   return status === undefined || RETRYABLE_HTTP_STATUSES.has(status);
 }
 
+const REQUEST_REFUSALS: ReadonlySet<number> = new Set([401, 404, 405, 413, 415]);
+
+/**
+ * Whether a status judges the request itself (its key, path, method, size or type), so that every copy of it gets the
+ * same answer. A browser sends a POST again, unasked, when a kept-alive connection drops before the answer, and shows
+ * the page only the answer to the second copy. Any other status can be that answer to bytes the server took a moment
+ * before: 429 counts the first copy, and TonAPI answers 400 "duplicate message". So it never proves that a transaction
+ * was not sent.
+ */
+export function isRequestRefusal(status: number | undefined): boolean {
+  return status !== undefined && REQUEST_REFUSALS.has(status);
+}
+
 /** Seconds or an HTTP date, as sent in a 429/503 `Retry-After` header. */
 export function parseRetryAfterMs(value: string | null | undefined, now = Date.now()): number | undefined {
   if (!value) return undefined;

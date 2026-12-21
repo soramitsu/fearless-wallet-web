@@ -377,6 +377,8 @@ describe('an EVM send the node may have taken', () => {
     ['a rate-limit answer', { kind: 'error', pooled: true, error: { code: -32005, message: 'limit exceeded' } }],
     ['an answer that is not its hash', { kind: 'malformed', pooled: true }],
     ['"already known"', { kind: 'error', pooled: true, error: { code: -32000, message: 'already known' } }],
+    // A browser sends the POST again when a kept-alive connection drops. The answer to the second copy is all it shows.
+    ['a refusal of its second copy', { kind: 'error', pooled: true, error: { code: -32000, message: 'InsufficientFunds, Balance is zero' } }],
   ] as const)('is sent when the network has it after %s', async (_name, behaviour) => {
     const node = new FakeNode(new Set(), behaviour);
 
@@ -437,13 +439,14 @@ describe('an EVM send the node may have taken', () => {
     ['transaction underpriced'],
     ['intrinsic gas too low'],
     ['unknown transaction type'],
-  ])('fails, without looking anything up, when the node refuses it: %s', async (message) => {
+  ])('fails when the node refuses it and the network does not have it: %s', async (message) => {
     const node = new FakeNode(new Set(), { kind: 'error', pooled: false, error: { code: -32000, message } });
 
     background(node);
     const { response } = await send();
 
-    expect(node.lookups).toBe(0);
+    expect(node.lookups).toBe(4);
+    expect(journal()).toEqual([]);
     expect(response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }] });
     expect(console.warn).not.toHaveBeenCalled();
     expect(getTransactionOutcome(response)).toBe('failed');

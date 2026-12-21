@@ -353,7 +353,7 @@ describe('SolanaRpcClient broadcast', () => {
 
   it('treats a preflight refusal of the first post as nothing sent and asks no other node', async () => {
     const { client, fetchFn } = nodes({
-      'a.example': (id) => rpcError(id, -32002, 'Transaction simulation failed: Blockhash not found'),
+      'a.example': (id) => rpcError(id, -32002, 'Transaction simulation failed: Error processing Instruction 0'),
       'b.example': (id) => rpcResponse(id, SIGNATURE),
     });
 
@@ -364,6 +364,19 @@ describe('SolanaRpcClient broadcast', () => {
       name: 'SolanaBroadcastError',
     });
     expect(fetchFn).toHaveBeenCalledOnce();
+  });
+
+  // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
+  it.each<[string, Answer]>([
+    ['a node that lacks the blockhash', (id) => rpcError(id, -32002, 'Transaction simulation failed: Blockhash not found', { err: 'BlockhashNotFound' })],
+    ['a node that is behind', (id) => rpcError(id, -32005, 'Node is behind by 150 slots')],
+    ['HTTP 400', () => new Response('bad request', { status: 400 })],
+    ['HTTP 403', () => new Response('blocked', { status: 403 })],
+  ])('does not call a refusal by %s "nothing sent", keeps preflight, and asks the next node', async (_name, answer) => {
+    const { client, posts } = nodes({ 'a.example': answer, 'b.example': answer });
+
+    await expect(client.sendRawTransaction(SIGNED)).rejects.toMatchObject({ ambiguous: true, message: 'solana_broadcast_ambiguous' });
+    expect(posts.map(({ options }) => options.skipPreflight)).toEqual([false, false]);
   });
 
   it('counts "already processed" after a timed-out post as sent, with the transaction signature', async () => {

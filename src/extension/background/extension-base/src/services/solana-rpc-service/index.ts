@@ -5,6 +5,7 @@ import { SOLANA_DISCOVERY_ENDPOINT, SOLANA_PORTFOLIO_RPC } from '@/consts/solana
 import { UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS } from '@/consts/solanaRpc';
 import {
   EndpointFailover,
+  isRequestRefusal,
   isRetryableHttpStatus,
   parseRetryAfterMs,
   withRequestTimeout,
@@ -154,6 +155,8 @@ const PRE_RELAY_RPC_ERROR_CODES: ReadonlySet<number> = new Set([
   -32602,
   -32700,
 ]);
+// JSON-RPC errors that judge the request alone, so that every copy of it gets them.
+const REQUEST_RPC_ERROR_CODES: ReadonlySet<number> = new Set([-32003, -32600, -32601, -32602, -32700]);
 
 class SolanaRpcError extends Error {
   constructor(
@@ -219,8 +222,10 @@ function createClusterBoundSolanaRpcClient(options: SolanaRpcClientOptions & { n
 /**
  * `ambiguous` means an attempt may have reached a node (timeout, network
  * error, throttling, a server error or an unreadable answer) and none
- * confirmed the transaction, so it may still land. Otherwise every node that
- * answered refused it before relaying it, for example in preflight.
+ * confirmed the transaction, so it may still land; or that a refusal can
+ * answer a second copy the browser sent (`isRefusalOfEveryCopy`). Otherwise
+ * every node that answered refused it before relaying it, for example in
+ * preflight.
  */
 class SolanaBroadcastError extends SolanaRpcError {
   constructor(
@@ -672,6 +677,7 @@ class SolanaRpcClient {
 
     const transaction = normalizeTransactionBase64(transactionBase64);
     let ambiguous = false;
+    let mayBeRelayed = false;
     let lastError: unknown;
 
     for (const rpcUrl of this.endpoints.endpoints) {
@@ -680,7 +686,7 @@ class SolanaRpcClient {
         return await this.requestOnce(
           rpcUrl,
           'sendTransaction',
-          [transaction, ambiguous ? { ...options, skipPreflight: true } : options],
+          [transaction, mayBeRelayed ? { ...options, skipPreflight: true } : options],
           normalizeSignature,
           assertCurrent
         );
@@ -695,11 +701,15 @@ class SolanaRpcClient {
         }
         if (isAlreadyProcessed(error) || mayHaveReachedNode(error)) {
           ambiguous = true;
+          mayBeRelayed = true;
           continue;
         }
+        const definite = isRefusalOfEveryCopy(error);
+
         // A node that is behind, or an endpoint that refuses this client,
         // refuses before relaying; another may take it.
-        if (isRetryableRpcError(error)) continue;
+        ambiguous ||= !definite;
+        if (!definite || isRetryableRpcError(error)) continue;
 
         break;
       }
@@ -965,6 +975,20 @@ function mayHaveReachedNode(error: unknown): boolean {
   if (error.message.startsWith('solana_rpc_http_')) return isRetryableHttpStatus(error.status);
 
   return true;
+}
+
+// Whether a refusal given before relaying also proves that no other copy of the post was taken (see isRequestRefusal). A
+// node that is behind, throttles or does not know the blockhash yet can refuse the second copy of a transaction that
+// another node behind the same address took. A simulation that ran and failed is a verdict on the transaction.
+function isRefusalOfEveryCopy(error: unknown): boolean {
+  if (!(error instanceof SolanaRpcError)) return false;
+  if (error instanceof SolanaClusterCheckError) return true;
+  if (error.message !== 'solana_rpc_error') return isRequestRefusal(error.status);
+
+  const { code, data, message } = (error.body ?? {}) as Partial<SolanaJsonRpcErrorPayload>;
+
+  return (code !== undefined && REQUEST_RPC_ERROR_CODES.has(code)) ||
+    (code === -32002 && !(isRecord(data) && data.err === 'BlockhashNotFound') && !/blockhash not found/iu.test(message ?? ''));
 }
 
 // The transaction id is its first signature.

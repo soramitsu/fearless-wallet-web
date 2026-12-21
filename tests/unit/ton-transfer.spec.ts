@@ -533,6 +533,9 @@ describe('TON send whose broadcast may have reached the network', () => {
     ['a 502 from the gateway', new TonProviderError('ton_provider_request_failed', 'HTTP 502', 502)],
     ['a 500 from the node', new TonProviderError('ton_provider_request_failed', 'sendBoc: rejected', 500)],
     ['a 408', new TonProviderError('ton_provider_request_failed', 'HTTP 408', 408)],
+    // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
+    ['a 429', new TonProviderError('ton_provider_request_failed', 'HTTP 429', 429)],
+    ['a 400, as for a duplicate message', new TonProviderError('ton_provider_request_failed', 'HTTP 400', 400)],
     ['an unreadable answer', new TonProviderError('ton_provider_invalid_response', '/api/v2/jsonRPC: not JSON')],
     ['an error from the client library', new Error('socket hang up')],
   ])('reports %s as an unknown outcome with the message hash and records it', async (_name, failure) => {
@@ -714,8 +717,6 @@ describe('TON send whose broadcast may have reached the network', () => {
   it.each([
     ['an unverified provider', new TonProviderError('ton_provider_unverified', 'service-info not checked')],
     ['a read-only provider', new TonProviderError('ton_broadcast_unavailable', 'TI is read-only')],
-    ['a 429', new TonProviderError('ton_provider_request_failed', 'HTTP 429', 429)],
-    ['a 400', new TonProviderError('ton_provider_request_failed', 'HTTP 400', 400)],
     ['a refused API key', new TonProviderError('ton_provider_request_failed', 'HTTP 401', 401)],
   ])('reports a definite refusal by %s as a plain failure and keeps no record', async (_name, refusal) => {
     const ctx = inDoubt();
@@ -767,9 +768,14 @@ describe('TON broadcast failures that prove nothing was sent', () => {
   }
 
   it.each([
-    ['HTTP 429', () => Promise.resolve(new Response('{}', { status: 429 })), true],
-    ['HTTP 400', () => Promise.resolve(new Response('{}', { status: 400 })), true],
-    ['a JSON-RPC refusal with code 429', () => Promise.resolve(new Response(JSON.stringify({ ok: false, code: 429 }), { status: 200 })), true],
+    ['HTTP 401', () => Promise.resolve(new Response('{}', { status: 401 })), true],
+    ['HTTP 413', () => Promise.resolve(new Response('{}', { status: 413 })), true],
+    // Each can answer a second copy that the browser sent after the first was taken.
+    ['HTTP 429', () => Promise.resolve(new Response('{}', { status: 429 })), false],
+    ['HTTP 400', () => Promise.resolve(new Response('{}', { status: 400 })), false],
+    ['HTTP 403', () => Promise.resolve(new Response('{}', { status: 403 })), false],
+    ['HTTP 422', () => Promise.resolve(new Response('{}', { status: 422 })), false],
+    ['a JSON-RPC refusal with code 429', () => Promise.resolve(new Response(JSON.stringify({ ok: false, code: 429 }), { status: 200 })), false],
     ['HTTP 502', () => Promise.resolve(new Response('{}', { status: 502 })), false],
     ['a JSON-RPC answer with code 500', () => Promise.resolve(new Response(JSON.stringify({ ok: false, code: 500 }), { status: 200 })), false],
     ['a JSON-RPC answer without a code', () => Promise.resolve(new Response(JSON.stringify({ ok: false }), { status: 200 })), false],
@@ -792,8 +798,9 @@ describe('TON broadcast failures that prove nothing was sent', () => {
   });
 
   it.each([
-    ['HTTP 429', new Error('rate limit, node detail', { cause: { status: 429 } }), 429, true],
-    ['HTTP 400', new Error('bad boc, node detail', { cause: { status: 400 } }), 400, true],
+    ['HTTP 401', new Error('no key, node detail', { cause: { status: 401 } }), 401, true],
+    ['HTTP 429', new Error('rate limit, node detail', { cause: { status: 429 } }), 429, false],
+    ['HTTP 400 "duplicate message"', new Error('duplicate message, node detail', { cause: { status: 400 } }), 400, false],
     ['HTTP 500', new Error('node detail', { cause: { status: 500 } }), 500, false],
     ['a network failure', new Error('node detail', { cause: new TypeError('fetch failed') }), undefined, false],
     ['an error without a cause', new Error('node detail'), undefined, false],

@@ -4,6 +4,7 @@ import { withJournalLock } from '@extension-base/stores/JournalLock';
 import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import { TonProviderError, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import type { TonWalletState } from '@extension-base/services/ton-provider/types';
+import { isRequestRefusal } from '@/util/endpointFailover';
 
 /**
  * A signed TON wallet message whose broadcast may have reached the network, kept until the wallet's seqno settles it.
@@ -167,15 +168,13 @@ export function tonExternalMessageHash(to: Address, body: Cell): string {
 // HTTP statuses, or TI JSON-RPC answer codes, with which the API refused the request itself: the message was not
 // passed on. A timeout, a dropped connection, a 5xx, an unreadable answer or any other code may come after the message
 // reached a node.
-const REFUSED_STATUSES: ReadonlySet<number> = new Set([400, 401, 403, 404, 405, 413, 415, 422, 429]);
-
 /** Whether a failed `sendMessage` proves the message never left the provider. Anything else may have reached the network. */
 export function isDefiniteTonBroadcastRefusal(error: unknown): boolean {
   if (!(error instanceof TonProviderError)) return false;
   // Thrown by sendMessage before it makes any request.
   if (error.code === 'ton_provider_unverified' || error.code === 'ton_broadcast_unavailable') return true;
 
-  return error.code === 'ton_provider_request_failed' && error.status !== undefined && REFUSED_STATUSES.has(error.status);
+  return error.code === 'ton_provider_request_failed' && isRequestRefusal(error.status);
 }
 
 export type TonSendGateDecision =

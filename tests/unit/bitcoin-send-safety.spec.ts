@@ -817,6 +817,9 @@ describe('Esplora endpoint failover', () => {
 
   it('classifies broadcast outcomes without ever calling a possibly-relayed transaction failed', async () => {
     const txid = 'ab'.repeat(32);
+    // As Esplora passes on what bitcoind says.
+    const nodeError = (code: number, message: string) =>
+      new Response(`sendrawtransaction RPC error: ${JSON.stringify({ code, message })}`, { status: 400 });
     const respond = (responses: Array<Response | Error>) => {
       let index = 0;
 
@@ -844,7 +847,7 @@ describe('Esplora endpoint failover', () => {
     ).resolves.toBe(txid);
     // Both definitively reject: rejected, nothing relayed.
     await expect(
-      clientWith(respond([new Response('min relay fee not met', { status: 400 })])).broadcastTransaction('00aa', txid)
+      clientWith(respond([nodeError(-26, 'min relay fee not met'), nodeError(-26, 'min relay fee not met')])).broadcastTransaction('00aa', txid)
     ).rejects.toMatchObject({ ambiguous: false, message: 'bitcoin_broadcast_rejected' });
     // One timed out, one rejected: the first may have relayed it, so ambiguous.
     await expect(
@@ -853,5 +856,21 @@ describe('Esplora endpoint failover', () => {
         txid
       )
     ).rejects.toMatchObject({ ambiguous: true, message: 'bitcoin_broadcast_ambiguous' });
+    // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
+    // These can answer it after the first was taken.
+    for (const answer of [
+      () => nodeError(-25, 'bad-txns-inputs-missingorspent'),
+      () => nodeError(-26, 'mempool min fee not met'),
+      () => nodeError(-26, 'txn-mempool-conflict'),
+      () => nodeError(-26, 'insufficient fee, rejecting replacement'),
+      () => new Response('Error', { status: 400 }),
+      () => new Response('blocked', { status: 403 }),
+    ]) {
+      await expect(clientWith(respond([answer(), answer()])).broadcastTransaction('00aa', txid)).rejects.toMatchObject({ ambiguous: true });
+    }
+    // The address, the method or the size is wrong for every copy.
+    await expect(
+      clientWith(respond([new Response('', { status: 404 }), new Response('', { status: 413 })])).broadcastTransaction('00aa', txid)
+    ).rejects.toMatchObject({ ambiguous: false, reason: 'http_413' });
   });
 });

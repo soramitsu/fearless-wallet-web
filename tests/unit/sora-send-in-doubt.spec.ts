@@ -43,7 +43,7 @@ type Answer = 'lost' | 'finalized' | 'failed' | 'refused' | 'invalid' | 'pending
 function operation(answer: Answer, hash = FIRST) {
   const tx: Runtime = {
     isSigned: false, nonce: { toNumber: () => 7 }, hash: { toHex: () => `0x${hash}` },
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     signAsync: vi.fn(async () => { tx.isSigned = true; return tx; }),
     // Signs and sends in one call, as polkadot-js does; the wallet signs first and sends after recording.
     signAndSend: vi.fn(async (_pair: Runtime, _options: Runtime, receive: (result: Runtime) => void) => {
@@ -67,7 +67,7 @@ function transfer(answer: 'lost' | 'finalized', hash = NEXT, nonce = 7) {
   return {
     hash: { toHex: () => `0x${hash}` },
     nonce: { toNumber: () => nonce },
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     registry: { findMetaError: () => ({ section: 'balances', name: 'InsufficientBalance' }) },
     send: vi.fn(async (callback: (result: unknown) => void) => {
       if (answer === 'lost') throw new Error('disconnected from wss://node: 1006:: Abnormal Closure');
@@ -99,8 +99,10 @@ describe('a SORA operation whose outcome is unknown holds back the next send fro
     sora.api = client?.api ?? {
       isConnected: true,
       genesisHash: { toHex: () => `0x${SORA}` },
-      rpc: { chain: { getHeader: read(() => ({ number: { toNumber: () => node.head } })) } },
-      query: { system: { account: read(() => ({ nonce: { toNumber: () => node.nonce } })) } },
+      rpc: { chain: { getFinalizedHead: read(() => '0xf1'), getHeader: read(() => ({ number: { toNumber: () => node.head } })) } },
+      query: { system: { account: Object.assign(
+        read(() => ({ nonce: { toNumber: () => node.nonce } })), { at: read(() => ({ nonce: { toNumber: () => node.nonce } })) }
+      ) } },
       tx: {
         staking: { bondExtra: vi.fn() },
         demeterFarmingPlatform: { deposit: vi.fn() },

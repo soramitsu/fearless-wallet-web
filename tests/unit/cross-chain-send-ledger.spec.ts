@@ -1,14 +1,17 @@
+import { TypeRegistry } from '@polkadot/types';
 import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
 import {
   assertNoUnresolvedSend,
   CrossChainSendLedger,
   crossChainSendRecordKey,
   sendOriginKey,
+  signedSendRecord,
   substrateSendRoute,
   type CrossChainSendRecord,
   type CrossChainSendRecords,
   type CrossChainSendResolutionApi,
   type SendOrigin,
+  type SignedSendExtrinsic,
 } from '@/cross-chain/sendLedger';
 
 const ALICE = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
@@ -43,19 +46,33 @@ function memoryStore(initial: unknown = undefined) {
   return { store, stored: () => stored as CrossChainSendRecords | undefined };
 }
 
-const chain = ({ head = 1_000, nonce = 7, fail = false }: { head?: number; nonce?: number; fail?: boolean } = {}) =>
-  ({
+type State = { head: number; nonce: number };
+const FINALIZED = '0xf1';
+/** A chain whose best and finalized blocks are the same, unless `finalized` says otherwise. */
+const chain = ({ head = 1_000, nonce = 7, fail = false, finalized = { head, nonce } }: Partial<State> & { fail?: boolean; finalized?: State } = {}) => {
+  const at = (hash: unknown) => {
+    if (hash !== FINALIZED) throw new Error('UnknownBlock');
+
+    return finalized;
+  };
+
+  return {
     rpc: {
       chain: {
-        getHeader: vi.fn(async () => {
+        getFinalizedHead: vi.fn(async () => FINALIZED),
+        getHeader: vi.fn(async (hash?: unknown) => {
           if (fail) throw new Error('No response received from RPC endpoint in 60s');
 
-          return { number: { toNumber: () => head } };
+          return { number: { toNumber: () => (hash === undefined ? head : at(hash).head) } };
         }),
       },
     },
-    query: { system: { account: vi.fn(async () => ({ nonce: { toNumber: () => nonce } })) } },
-  }) satisfies CrossChainSendResolutionApi;
+    query: { system: { account: Object.assign(
+      vi.fn(async (_address: string) => ({ nonce: { toNumber: () => nonce } })),
+      { at: vi.fn(async (hash: unknown, _address: string) => ({ nonce: { toNumber: () => at(hash).nonce } })) }
+    ) } },
+  } satisfies CrossChainSendResolutionApi;
+};
 
 describe('cross-chain send ledger', () => {
   it('lets one send run per account at a time', () => {
@@ -119,6 +136,36 @@ describe('cross-chain send ledger', () => {
     expect(stored()).toEqual({});
   });
 
+  // A gateway can send the two requests of one connection to two nodes, and the best block can still be replaced.
+  it('keeps an expired send until one finalized state says that its nonce was never used', async () => {
+    const { store, stored } = memoryStore();
+    const ledger = new CrossChainSendLedger(store);
+    await ledger.record(record());
+    const read = (finalized: State) => ledger.inspect(ORIGIN, chain({ head: 1_070, nonce: 7, finalized }));
+
+    // The nonce came from a node that was behind: the send was included.
+    await expect(read({ head: 1_068, nonce: 8 })).resolves.toEqual({ state: 'consumed', record: record() });
+    // It can still be in a block that is not final.
+    await expect(read({ head: 1_063, nonce: 7 })).resolves.toEqual({ state: 'pending', record: record() });
+    // The finalized state cannot be read.
+    const unreadable = chain({ head: 1_070, nonce: 7 });
+    unreadable.query.system.account.at.mockRejectedValueOnce(new Error('UnknownBlock'));
+    await expect(ledger.inspect(ORIGIN, unreadable)).resolves.toEqual({ state: 'pending', record: record() });
+    expect(Object.values(stored() ?? {})).toEqual([record()]);
+
+    await expect(read({ head: 1_064, nonce: 7 })).resolves.toEqual({ state: 'none' });
+    expect(stored()).toEqual({});
+  });
+
+  // Signed at 1,000 for 64 blocks, so valid up to block 1,063. The next request can reach a node that is behind.
+  it.each([1_000, 997, 970, 1_006, 1_030])('records the block at which the send dies when the head read after signing is %i', async (head) => {
+    const era = new TypeRegistry().createType('ExtrinsicEra', { current: 1_000, period: 64 }) as unknown as SignedSendExtrinsic['era'];
+    const signed = { era, nonce: { toNumber: () => 7 }, hash: { toHex: () => `0x${'ab'.repeat(32)}` } };
+
+    await expect(signedSendRecord(substrateSendRoute(ALICE, POLKADOT), signed, chain({ head }), 'substrate_send_record_unavailable'))
+      .resolves.toMatchObject({ expiresAtBlock: 1_064 });
+  });
+
   it.each([
     ['spent its whole balance and was removed', 7, 0],
     ['was removed and has sent again since', 7, 3],
@@ -157,7 +204,7 @@ describe('cross-chain send ledger', () => {
 
     await ledger.inspect(ORIGIN, api);
 
-    expect(order).toEqual(['head', 'nonce']);
+    expect(order.slice(0, 2)).toEqual(['head', 'nonce']);
     expect(api.query.system.account).toHaveBeenCalledWith(ALICE);
   });
 

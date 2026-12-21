@@ -50,7 +50,7 @@ function fakeExtrinsic(rejectWith?: unknown) {
     hash: { toHex: () => `0x${HASH.toUpperCase()}` },
     // Signed with nonce 7 and mortal for 64 blocks.
     nonce: { toNumber: () => 7 },
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     registry: { findMetaError: vi.fn(() => ({ section: 'balances', name: 'InsufficientBalance' })) },
     send: vi.fn(async (callback: (result: unknown) => void) => {
       if (rejectWith !== undefined) throw rejectWith;
@@ -255,8 +255,10 @@ function node({ head = 1_000, nonce = 7 } = {}) {
     return value();
   };
   const api = {
-    rpc: { chain: { getHeader: vi.fn(read(() => ({ number: { toNumber: () => chain.head } }))) } },
-    query: { system: { account: vi.fn(read(() => ({ nonce: { toNumber: () => chain.nonce } }))) } },
+    rpc: { chain: { getFinalizedHead: read(() => '0xf1'), getHeader: vi.fn(read(() => ({ number: { toNumber: () => chain.head } }))) } },
+    query: { system: { account: Object.assign(
+      vi.fn(read(() => ({ nonce: { toNumber: () => chain.nonce } }))), { at: read(() => ({ nonce: { toNumber: () => chain.nonce } })) }
+    ) } },
   };
 
   return { chain, api };
@@ -551,8 +553,10 @@ describe('the Substrate transfer route', () => {
     await expect(sendOneDot(state)).resolves.toEqual({ status: true });
     // Never resolved from Polkadot's nonce.
     expect(await sendsInDoubtLedger.inspect({ address: ALICE, genesis: KUSAMA, network: 'Kusama' }, {
-      rpc: { chain: { getHeader: async () => ({ number: { toNumber: () => 1_000 } }) } },
-      query: { system: { account: async () => ({ nonce: { toNumber: () => 7 } }) } },
+      rpc: { chain: { getFinalizedHead: async () => '0xf1', getHeader: async () => ({ number: { toNumber: () => 1_000 } }) } },
+      query: { system: { account: Object.assign(
+        async () => ({ nonce: { toNumber: () => 7 } }), { at: async () => ({ nonce: { toNumber: () => 7 } }) }
+      ) } },
     })).toMatchObject({ state: 'pending', record: { hash: XCM_HASH } });
   });
 });

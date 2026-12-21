@@ -19,7 +19,9 @@ import {
  *
  * - the account nonce moved past the recorded nonce: the extrinsic was included, or another one took its place, so it
  *   can never be included any more. The user is told once, with the hash, and the record is removed;
- * - the nonce did not move and the chain is past the extrinsic's mortality: it can never be included, nothing was sent;
+ * - the chain has finalized a block past the extrinsic's mortality, and in that block's state the nonce did not move:
+ *   it can never be included, nothing was sent. The head and the nonce of two requests can come from two servers, or
+ *   from a fork, and do not say that;
  * - the chain is past its mortality and the nonce is below the recorded one, or 0: an account that spends its whole
  *   balance is removed and starts again at nonce 0, so the chain cannot say whether it was included. The user is told
  *   once, as for a used nonce;
@@ -48,9 +50,16 @@ export type CrossChainSendRecordStore = {
   save: (records: CrossChainSendRecords) => Promise<void>;
 };
 
+type AccountNonce = Promise<{ nonce: { toNumber: () => number } }>;
+
 export type CrossChainSendResolutionApi = {
-  query: { system: { account: (address: string) => Promise<{ nonce: { toNumber: () => number } }> } };
-  rpc: { chain: { getHeader: () => Promise<{ number: { toNumber: () => number } }> } };
+  query: { system: { account: ((address: string) => AccountNonce) & { at: (blockHash: unknown, address: string) => AccountNonce } } };
+  rpc: {
+    chain: {
+      getFinalizedHead: () => Promise<unknown>;
+      getHeader: (blockHash?: unknown) => Promise<{ number: { toNumber: () => number } }>;
+    };
+  };
 };
 
 export type PreviousCrossChainSend =
@@ -88,7 +97,8 @@ export type SendOrigin = {
 
 /** The part of a signed extrinsic its record is made from. */
 export type SignedSendExtrinsic = {
-  era: { isMortalEra: boolean; asMortalEra: { period: { toNumber: () => number } } };
+  /** `death`: the first block at which it can no longer be included, seen from a block of its life. */
+  era: { isMortalEra: boolean; asMortalEra: { period: { toNumber: () => number }; death: (current: number) => number } };
   nonce: { toNumber: () => number };
   hash: { toHex: () => string };
 };
@@ -174,6 +184,16 @@ function parseRecord(key: string, value: unknown): CrossChainSendRecord | null {
   return { address, routeId, originNet, nonce, hash, expiresAtBlock, recordedAt };
 }
 
+/** The finalized block and the account's nonce in that block's own state, so that both are of one state of the chain. */
+async function finalizedAccount(address: string, api: CrossChainSendResolutionApi): Promise<{ head: number; nonce: number }> {
+  const hash = await api.rpc.chain.getFinalizedHead();
+  const head = (await api.rpc.chain.getHeader(hash)).number.toNumber();
+  const nonce = (await api.query.system.account.at(hash, address)).nonce.toNumber();
+  if (!isBlockNumber(head) || !isBlockNumber(nonce)) throw new Error('cross_chain_finalized_state_unavailable');
+
+  return { head, nonce };
+}
+
 export class CrossChainSendLedger {
   private readonly sending = new Set<string>();
   private queue: Promise<unknown> = Promise.resolve();
@@ -223,13 +243,19 @@ export class CrossChainSendLedger {
 
       let consumed: CrossChainSendRecord | undefined;
       let pending: CrossChainSendRecord | undefined;
+      let final: { head: number; nonce: number } | undefined;
       for (const record of records) {
         const expired = record.expiresAtBlock !== null && head >= record.expiresAtBlock;
         const restarted = nonce < record.nonce || nonce === 0;
 
         if (nonce > record.nonce || (expired && restarted)) consumed ??= record;
         else if (expired) {
-          await this.clear(record.address, record.routeId, record.hash);
+          // This record would go without a word, so one finalized state has to say that the extrinsic never landed.
+          final ??= await finalizedAccount(origin.address, api);
+          if (final.nonce > record.nonce) consumed ??= record;
+          else if (final.nonce === record.nonce && final.head >= record.expiresAtBlock!)
+            await this.clear(record.address, record.routeId, record.hash);
+          else pending ??= record;
         } else pending ??= record;
       }
 
@@ -354,8 +380,9 @@ async function chainHead(api: CrossChainSendResolutionApi, unavailable: string):
 
 /**
  * The record of a signed extrinsic, read after signing: its nonce, its hash and the first block at which it can no
- * longer be included. The signing header is at or before the head read here, so the extrinsic dies no later than one
- * period after it.
+ * longer be included. The era holds only the phase of that block within a period, so the head read here says which
+ * period it is. That head can come from a node behind the one that gave the signing header: read half a period later,
+ * the era gives the right block for any head less than half a period from the signing header.
  */
 export async function signedSendRecord(
   { address, routeId, originNet }: SendRoute,
@@ -367,7 +394,9 @@ export async function signedSendRecord(
   let expiresAtBlock: number | null = null;
 
   if (extrinsic.era.isMortalEra) {
-    expiresAtBlock = (await chainHead(api, unavailable)) + extrinsic.era.asMortalEra.period.toNumber();
+    const era = extrinsic.era.asMortalEra;
+
+    expiresAtBlock = era.death((await chainHead(api, unavailable)) + Math.floor(era.period.toNumber() / 2));
   }
 
   return {

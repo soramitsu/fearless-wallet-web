@@ -52,6 +52,8 @@ export const EVM_PREVIOUS_SEND_PENDING = 'evm_previous_send_pending';
 export const EVM_PREVIOUS_SEND_CONFIRMED = 'evm_previous_send_confirmed';
 /** The earlier send was cancelled: the cancel was included, so the call never will be. Reported once. */
 export const EVM_PREVIOUS_SEND_CANCELLED = 'evm_previous_send_cancelled';
+/** The earlier send's nonce is used, but the network shows none of its receipts: it may have gone through. Reported once. */
+export const EVM_PREVIOUS_SEND_UNVERIFIED = 'evm_previous_send_unverified';
 /** A cancel was asked for an account and chain with no earlier send left to cancel. Nothing was signed. */
 export const EVM_NO_PREVIOUS_SEND = 'evm_no_previous_send';
 
@@ -60,12 +62,13 @@ const previousSendErrors = new WeakSet<object>();
 /**
  * Nothing was signed. `pending`: the earlier send can still be included, or the network could not be asked.
  * `confirmed`: the earlier send was included and succeeded, and this send is another call. `cancelled`: its cancel
- * was included instead. `sameCall` says whether the earlier send is this very transfer, whose outcome is then the
- * earlier one's.
+ * was included instead. `unverified`: its nonce is used, and nothing says by which transaction. `sameCall` says
+ * whether the earlier send is this very transfer, whose outcome is then the earlier one's.
  */
 export class EvmPreviousSendError extends Error {
   constructor(
-    readonly code: typeof EVM_PREVIOUS_SEND_PENDING | typeof EVM_PREVIOUS_SEND_CONFIRMED | typeof EVM_PREVIOUS_SEND_CANCELLED,
+    readonly code: typeof EVM_PREVIOUS_SEND_PENDING | typeof EVM_PREVIOUS_SEND_CONFIRMED | typeof EVM_PREVIOUS_SEND_CANCELLED
+      | typeof EVM_PREVIOUS_SEND_UNVERIFIED,
     readonly transactionHash: string,
     readonly sameCall: boolean
   ) {
@@ -202,22 +205,32 @@ export type EvmInDoubtResolution =
 /** What the network said about a record: it can still be included, or it is settled. */
 type Settlement =
   | { settled: false }
-  /** `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. */
-  | { settled: true; landed?: string; cancelled?: string };
+  /**
+   * `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. `unverified`:
+   * the nonce is used, but no recorded transaction has a receipt. None of them: one was included and failed.
+   */
+  | { settled: true; landed?: string; cancelled?: string; unverified?: string };
+
+/** A server one block behind has a receipt a few seconds later: how often, and how far apart, a missing one is read. */
+export const EVM_RECEIPT_LOOKUPS = 4;
+export const EVM_RECEIPT_LOOKUP_INTERVAL_MS = 2_000;
+
+type Told = Omit<Extract<Settlement, { settled: true }>, 'settled'>;
 
 /**
  * Reads the latest nonce, then each recorded transaction's receipt. A transaction with a receipt was included, and
- * settles the nonce for every transaction signed with it; without one, a latest nonce above the recorded one means
- * another transaction used it, so none of them can be included any more. A settled record is removed, one with an
- * outcome to tell only once a page that `report` told has shown it. Any lookup failure throws `pending` with the earlier hash
- * and keeps the record.
+ * settles the nonce for every transaction signed with it. Without one, a latest nonce above the recorded one does not
+ * say which transaction used it: another one, or the recorded one, when the receipt is asked of a server that has not
+ * seen that block yet, as public endpoints have several, or of a node that no longer keeps it. The receipts are then
+ * read again for a few seconds. A settled record is removed, one with an outcome to tell only once a page that `report` told has shown it. Any lookup failure throws
+ * `pending` with the earlier hash and keeps the record.
  */
 async function settleEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   record: EvmInDoubtSend,
   client: EvmInDoubtClient,
   sameCall: boolean,
-  report?: (settled: { landed?: string; cancelled?: string }) => Shown
+  report?: (settled: Told) => Shown
 ): Promise<Settlement> {
   const cancels = cancelsOf(record);
   let landed: string | undefined;
@@ -229,33 +242,46 @@ async function settleEvmInDoubtSend(
     // The nonce first: a transaction included between the two reads still has its receipt.
     latest = await client.latestNonce();
     if (!Number.isSafeInteger(latest) || latest < 0) throw new Error('evm_nonce_unavailable');
-    for (const hash of record.hashes) {
-      const status = await client.receiptStatus(hash);
+    for (let lookup = 1; ; lookup++) {
+      for (const hash of record.hashes) {
+        const status = await client.receiptStatus(hash);
 
-      if (status !== null) included = true;
-      if (status === 1 && cancels.includes(hash)) cancelled ??= hash;
-      else if (status === 1) landed ??= hash;
+        if (status !== null) included = true;
+        if (status === 1 && cancels.includes(hash)) cancelled ??= hash;
+        else if (status === 1) landed ??= hash;
+      }
+      if (included || latest <= record.nonce || lookup === EVM_RECEIPT_LOOKUPS) break;
+      await new Promise((resolve) => setTimeout(resolve, EVM_RECEIPT_LOOKUP_INTERVAL_MS));
     }
   } catch {
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
   }
 
   if (!included && latest <= record.nonce) return { settled: false };
-  const silent = landed === undefined && cancelled === undefined;
+  const told: Told = included ? { landed, cancelled } : { unverified: record.hashes[0] };
+  const silent = included && landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
-  await forgetOnceShown(silent ? undefined : report?.({ landed, cancelled }), () =>
+  await forgetOnceShown(silent ? undefined : report?.(told), () =>
     store.remove(record.owner, record.chainId, record.hashes).catch(() => undefined));
 
-  return { settled: true, landed, cancelled };
+  return { settled: true, ...told };
+}
+
+/** What a send or a cancel is refused with once the account's earlier send is settled, or undefined when there is nothing to tell. */
+function previousSendSettled({ landed, cancelled, unverified }: Told): EvmPreviousSendError | undefined {
+  if (landed !== undefined) return new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, landed, false);
+  if (cancelled !== undefined) return new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, cancelled, false);
+  return unverified === undefined ? undefined : new EvmPreviousSendError(EVM_PREVIOUS_SEND_UNVERIFIED, unverified, false);
 }
 
 /**
  * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
  * cancel; any other send is refused. A success is reported once: as this send's outcome for the same call, otherwise
- * by refusing this send. An included cancel is reported once, by refusing this send. `report` tells the page: the
- * hash of a success of the same call, or the refusal. Until the page has shown it the record stays, and the next send
- * says it again. Any lookup failure signs nothing and keeps the record.
+ * by refusing this send. An included cancel, and a used nonce that no receipt explains, are reported once, by refusing
+ * this send, even for the same call. `report` tells the page: the hash of a success of the same call, or the refusal.
+ * Until the page has shown it the record stays, and the next send says it again. Any lookup failure signs nothing and
+ * keeps the record.
  */
 export async function resolveEvmInDoubtSend(
   store: EvmInDoubtSendStore,
@@ -270,11 +296,10 @@ export async function resolveEvmInDoubtSend(
   // After a cancel the user no longer wants the call: it is not signed again, even unchanged.
   const sameCall = cancelsOf(record).length === 0 && sameEvmCall(record, call);
   let answer: string | EvmPreviousSendError | undefined;
-  const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, ({ landed, cancelled }) => {
-    if (landed !== undefined) answer = sameCall ? landed : new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, landed, false);
-    else answer = new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, cancelled!, false);
+  const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, (settled) => {
+    answer = sameCall && settled.landed !== undefined ? settled.landed : previousSendSettled(settled);
 
-    return report?.(answer);
+    return answer && report?.(answer);
   });
 
   if (outcome.settled) {
@@ -288,9 +313,9 @@ export async function resolveEvmInDoubtSend(
 /**
  * The account's record on the chain, before a cancel is signed for it: only while its send can still be included.
  * Throws `evm_no_previous_send` without a record, or when the network settled it without a success to report (the
- * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `pending` when a
- * lookup failed. Nothing is signed in any of these cases. The record of an outcome that
- * `report` told stays until the page has shown it.
+ * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `unverified` once, when
+ * the nonce is used and no receipt explains it; `pending` when a lookup failed. Nothing is signed in any of these
+ * cases. The record of an outcome that `report` told stays until the page has shown it.
  */
 export async function openEvmInDoubtSend(
   store: EvmInDoubtSendStore,
@@ -306,7 +331,5 @@ export async function openEvmInDoubtSend(
   const outcome = await settleEvmInDoubtSend(store, record, client, false, report);
 
   if (!outcome.settled) return record;
-  if (outcome.landed !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CONFIRMED, outcome.landed, false);
-  if (outcome.cancelled !== undefined) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_CANCELLED, outcome.cancelled, false);
-  throw new Error(EVM_NO_PREVIOUS_SEND);
+  throw previousSendSettled(outcome) ?? new Error(EVM_NO_PREVIOUS_SEND);
 }

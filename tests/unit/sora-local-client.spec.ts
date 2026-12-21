@@ -45,7 +45,7 @@ function fixture() {
 function sendable(send: (callback: (result: Runtime) => void) => unknown = () => Promise.resolve(vi.fn()), hash = `0x${'ab'.repeat(32)}`) {
   const tx: Runtime = {
     isSigned: false, hash: { toHex: () => hash }, nonce: { toNumber: () => 7 },
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     signAsync: vi.fn(async () => { tx.isSigned = true; return tx; }),
     send: vi.fn(send),
   };

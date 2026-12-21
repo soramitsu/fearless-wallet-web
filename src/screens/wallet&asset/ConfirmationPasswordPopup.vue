@@ -66,6 +66,20 @@
           <p v-if="evmCancel.message" class="transaction-unconfirmed-message" data-testid="evmCancelMessage">
             {{ $t(evmCancel.message) }}
           </p>
+          <!-- The network cannot say what became of the earlier send: the user looks its hash up. -->
+          <template v-if="evmCancel.hash">
+            <code class="transaction-hash" data-testid="evmCancelHash">{{ evmCancel.hash }}</code>
+            <FButton
+              text="common.copyHash"
+              class="copy-hash"
+              iconName="copy"
+              type="secondary"
+              size="small"
+              data-testid="copyEvmCancelHashBtn"
+              @click="copyEvmCancelHash"
+            />
+            <Tooltip text="common.copied" target=".copy-hash" placement="top" trigger="click" />
+          </template>
         </template>
 
         <p v-if="isUnconfirmed && !unknownTransactionHash" class="transaction-unconfirmed-message" data-testid="transactionUnconfirmedMessage">
@@ -281,6 +295,7 @@ import { getAccountAccessErrorLocaleKey } from '@/helpers/transferErrors';
 const ASSET_HISTORY_ROUTE = 'AssetHistory';
 const SENDS = ['transfer', 'crossChain', 'nft'];
 const ACCOUNT_ACCESS_ROUTE = 'AccountAccessRecovery';
+const EVM_UNVERIFIED_KEY = 'assets.evmPreviousSendUnverified';
 
 /** Settles when the page is visible: at once, or when the user comes back to a hidden tab or window. */
 const pageVisible = () =>
@@ -326,7 +341,7 @@ export default defineComponent({
       transactionResponse: null as BasicTxResponse | ResponseNftTransfer | null,
       // The cancel of an earlier EVM send that holds the account: its quoted fee while the user confirms, whether it
       // was sent, and the message about it.
-      evmCancel: { busy: false, fee: '', sent: false, message: '' },
+      evmCancel: { busy: false, fee: '', sent: false, message: '', hash: '' },
       // Small enough to stay inside the popup's scroll box around the success mark.
       IGNITE_SIZE: 112,
       // Two tokens (a swap, a pool, a cross-chain send) make a pill as wide as that figure: a larger one keeps them
@@ -614,6 +629,9 @@ export default defineComponent({
     copyUnknownHash() {
       setClipboard(this.unknownTransactionHash ?? '');
     },
+    copyEvmCancelHash() {
+      setClipboard(this.evmCancel.hash);
+    },
     copySettledHash() {
       setClipboard(this.settledTransactionHash ?? '');
     },
@@ -653,18 +671,23 @@ export default defineComponent({
     async quoteEvmCancel() {
       const target = this.evmCancelTarget;
       if (!target || this.evmCancel.busy) return;
-      this.evmCancel = { busy: true, fee: '', sent: false, message: '' };
+      this.evmCancel = { busy: true, fee: '', sent: false, message: '', hash: '' };
       try {
         const quote = await checkEvmCancel(target);
 
         if (typeof quote?.fee === 'string' && !quote.errors?.length) this.evmCancel.fee = quote.fee;
-        else this.evmCancel.message = getTransactionFailurePresentation({ status: false, errors: quote?.errors ?? [] }).key;
+        else this.showEvmCancelStop({ status: false, outcome: quote?.outcome, transactionHash: quote?.transactionHash, errors: quote?.errors ?? [] });
         void this.confirmShown(quote);
       } catch {
         this.evmCancel.message = 'assets.transactionFailedDetails';
       } finally {
         this.evmCancel.busy = false;
       }
+    },
+    /** Why the cancel stopped, with the earlier send's hash when the network cannot say what became of that send. */
+    showEvmCancelStop(response: BasicTxResponse) {
+      this.evmCancel.message = getTransactionFailurePresentation(response).key;
+      if (this.evmCancel.message === EVM_UNVERIFIED_KEY) this.evmCancel.hash = getUnknownTransactionHash(response) ?? '';
     },
     /** Cancels the earlier send within the fee the user confirmed. */
     async confirmEvmCancel() {
@@ -676,10 +699,10 @@ export default defineComponent({
         const result = await makeEvmCancel({ ...target, approvedMaxFee });
 
         // Sent, or perhaps sent: the next send learns whether the cancel or the earlier transfer went through.
-        if (getTransactionOutcome(result) !== 'failed') {
+        if (getTransactionOutcome(result) !== 'failed' && getTransactionFailurePresentation(result).key !== EVM_UNVERIFIED_KEY) {
           this.evmCancel.sent = true;
           this.evmCancel.message = 'assets.evmCancelSent';
-        } else this.evmCancel.message = getTransactionFailurePresentation(result).key;
+        } else this.showEvmCancelStop(result);
         void this.confirmShown(result);
       } catch {
         this.evmCancel.message = 'assets.transactionFailedDetails';

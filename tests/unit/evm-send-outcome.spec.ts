@@ -506,23 +506,91 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(journal()).toEqual([]);
   });
 
-  it.each([
-    ['failed on chain', { receipt: '0x0', latest: 8 }],
-    ['can no longer be included: another transaction used its nonce', { receipt: undefined, latest: 9 }],
-  ])('sends normally when the earlier send %s', async (_name, { receipt, latest }) => {
+  it('sends normally when the earlier send failed on chain', async () => {
     const first = await unknownFirst();
 
-    if (receipt) chain.receipts.set(first.hash!, receipt);
-    chain.latest = latest;
-    chain.pending = latest;
+    chain.receipts.set(first.hash!, '0x0');
+    chain.latest = 8;
+    chain.pending = 8;
     background(new FakeNode(new Set()));
     const { response } = await attempt();
 
     expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'nonce:pending']);
     expect(chain.broadcasts).toHaveLength(2);
-    expect(chain.broadcasts[1].nonce).toBe(latest);
+    expect(chain.broadcasts[1].nonce).toBe(8);
     expect(response).toEqual({ status: true });
     expect(journal()).toEqual([]);
+  });
+
+  // The nonce comes from one server of an endpoint, and the receipt is asked of another that is a block behind, or that
+  // no longer keeps it. The payment may be on the chain: signed again with the next nonce, it would be paid twice.
+  describe('whose nonce is used, with no receipt', () => {
+    const unverified = (hash: string) => ({
+      status: false, outcome: 'unknown', transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+    });
+    async function usedNonce() {
+      const first = await unknownFirst();
+
+      chain.latest = 8;
+      background(new FakeNode(new Set()));
+
+      return { first, kept: [expect.objectContaining({ hashes: [first.hash], nonce: 7 })] };
+    }
+
+    it.each([['the same transfer', '0.01'], ['another transfer', '0.02']])('stops %s once, and signs only after that was shown', async (_name, amount) => {
+      const { first, kept } = await usedNonce();
+      const sign = vi.spyOn(SigningKey.prototype, 'sign');
+      const started = Date.now();
+      // The page closed before the answer: nobody saw it.
+      const unseen = await attempt(amount, false);
+
+      expect(unseen.response).toStrictEqual(unverified(first.hash!));
+      expect(getTransactionFailurePresentation(unseen.response)).toEqual({ key: 'assets.evmPreviousSendUnverified' });
+      expect(unseen.acquireKey).not.toHaveBeenCalled();
+      expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'receipt', 'receipt', 'receipt']);
+      expect(Date.now() - started).toBeGreaterThanOrEqual(6_000);
+      expect(Date.now() - started).toBeLessThan(10_000);
+      expect(journal()).toEqual(kept);
+
+      const told = await attempt(amount);
+
+      expect(told.response).toStrictEqual(unverified(first.hash!));
+      expect(told.acquireKey).not.toHaveBeenCalled();
+      expect(sign).not.toHaveBeenCalled();
+      expect(chain.broadcasts).toHaveLength(1);
+      expect(journal()).toEqual([]);
+
+      // The user has seen that it may have gone through, and sends again.
+      expect((await attempt(amount)).response).toEqual({ status: true });
+      expect(chain.broadcasts).toHaveLength(2);
+      expect(chain.broadcasts[1].nonce).toBe(8);
+    });
+
+    it.each([
+      ['went through', '0x1', (hash: string) => ({ status: true, transactionHash: hash }), 1],
+      ['failed', '0x0', () => ({ status: true }), 2],
+    ])('says that it %s when the receipt appears within seconds', async (_name, status, answer, broadcasts) => {
+      const { first } = await usedNonce();
+
+      setTimeout(() => chain.receipts.set(first.hash!, status), 3_000);
+      const { response } = await attempt();
+
+      expect(response).toStrictEqual(answer(first.hash!));
+      expect(chain.reads.slice(0, 4)).toEqual(['nonce:latest', 'receipt', 'receipt', 'receipt']);
+      expect(chain.broadcasts).toHaveLength(broadcasts);
+      expect(journal()).toEqual([]);
+    });
+
+    it('keeps the earlier send in doubt when a later read fails', async () => {
+      const { first, kept } = await usedNonce();
+
+      setTimeout(() => (chain.fail = 'receipt'), 3_000);
+      const { response, acquireKey } = await attempt();
+
+      expect(response).toMatchObject({ transactionHash: first.hash, errors: [{ message: 'evm_previous_send_pending' }] });
+      expect(acquireKey).not.toHaveBeenCalled();
+      expect(journal()).toEqual(kept);
+    });
   });
 
   it.each([
@@ -615,10 +683,7 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(journal()).toEqual([]);
   });
 
-  it.each([
-    ['failed on chain', { receipt: '0x0', latest: 8 }],
-    ['was replaced by another transaction', { receipt: undefined, latest: 9 }],
-  ])('refuses another transfer of the account while the earlier send is unresolved, and sends it once that send %s', async (_name, { receipt, latest }) => {
+  it('refuses another transfer of the account while the earlier send is unresolved, and sends it once that send failed on chain', async () => {
     const first = await unknownFirst();
 
     // The amount was edited: the same payment to the user, but another call.
@@ -637,13 +702,13 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(getTransactionFailurePresentation(refused.response)).toEqual({ key: 'assets.evmPreviousSendPending' });
     expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
 
-    if (receipt) chain.receipts.set(first.hash!, receipt);
-    chain.latest = latest;
-    chain.pending = latest;
+    chain.receipts.set(first.hash!, '0x0');
+    chain.latest = 8;
+    chain.pending = 8;
     const { response } = await attempt('0.02');
 
     expect(chain.broadcasts).toHaveLength(2);
-    expect(chain.broadcasts[1].nonce).toBe(latest);
+    expect(chain.broadcasts[1].nonce).toBe(8);
     expect(chain.broadcasts[1].value).toBe(20_000_000_000_000_000n);
     expect(response).toEqual({ status: true });
     expect(journal()).toEqual([]);
@@ -967,7 +1032,7 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
   });
 
   it.each([
-    ['the nonce moved past it', { receipt: undefined, latest: 8 }, 'evm_no_previous_send'],
+    ['its nonce is used, and nothing shows by what', { receipt: undefined, latest: 8 }, 'evm_previous_send_unverified'],
     ['it failed on chain', { receipt: '0x0', latest: 8 }, 'evm_no_previous_send'],
     ['it went through', { receipt: '0x1', latest: 8 }, 'evm_previous_send_confirmed'],
   ])('signs no cancel once the earlier send is settled: %s', async (_name, { receipt, latest }, message) => {
@@ -978,7 +1043,7 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     const { error, acquireKey } = await cancel(new FakeNode(new Set()));
 
     expect(error).toHaveProperty('message', message);
-    if (message === 'evm_previous_send_confirmed') expect(error).toHaveProperty('transactionHash', first.hash);
+    if (message !== 'evm_no_previous_send') expect(error).toHaveProperty('transactionHash', first.hash);
     expect(acquireKey).not.toHaveBeenCalled();
     expect(chain.broadcasts).toHaveLength(1);
     expect(journal()).toEqual([]);

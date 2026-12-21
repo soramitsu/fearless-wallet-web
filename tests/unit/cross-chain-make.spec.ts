@@ -87,12 +87,14 @@ function harness({
     isConnected: true,
     isReady: Promise.resolve(),
     isReadyOrError: Promise.resolve(),
-    rpc: { chain: { getHeader: vi.fn(async () => ({ number: { toNumber: () => chain.head } })) } },
-    query: { system: { account: vi.fn(async () => ({ nonce: { toNumber: () => chain.nonce } })) } },
+    rpc: { chain: { getFinalizedHead: async () => '0xf1', getHeader: vi.fn(async () => ({ number: { toNumber: () => chain.head } })) } },
+    query: { system: { account: Object.assign(
+      vi.fn(async () => ({ nonce: { toNumber: () => chain.nonce } })), { at: async () => ({ nonce: { toNumber: () => chain.nonce } }) }
+    ) } },
   };
   const extrinsic = {
     paymentInfo: vi.fn(async () => ({ partialFee: { toString: () => '100000000' } })),
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     nonce: { toNumber: () => 7 },
     hash: { toHex: () => `0x${HASH}` },
     registry: { findMetaError: () => ({ section: 'balances', name: 'InsufficientBalance' }) },

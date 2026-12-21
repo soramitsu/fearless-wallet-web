@@ -95,6 +95,22 @@ describe('the background request that cancels an earlier EVM send', () => {
     expect(keyringService.accountExportPrivateKey).toHaveBeenCalledExactlyOnceWith({ address: owner });
   });
 
+  it('gives the page the hash of an earlier send whose outcome the network cannot say', async () => {
+    const { handle } = extensionWith();
+    const hash = '0x' + 'ab'.repeat(32);
+    const unverified = {
+      outcome: 'unknown', transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+    };
+    const stop = async () => { throw new EvmPreviousSendError('evm_previous_send_unverified', hash, false); };
+
+    cancel.quoteEvmCancel.mockImplementationOnce(stop as never);
+    cancel.cancelEvmInDoubtSend.mockImplementationOnce(stop as never);
+    const request = { address: owner, networkKey: 'ethereum' };
+
+    expect(await handle('pri(accounts.checkEvmCancel)', request)).toStrictEqual(unverified);
+    expect(await handle('pri(accounts.makeEvmCancel)', { ...request, approvedMaxFee: '1' })).toStrictEqual({ status: false, ...unverified });
+  });
+
   it.each([
     ['a network without an EVM node', { address: owner, networkKey: 'polkadot' }],
     ['an address that is not an EVM address', { address: '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY', networkKey: 'ethereum' }],

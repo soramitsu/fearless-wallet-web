@@ -602,7 +602,12 @@ describe('cancelling an earlier EVM send that holds the account', () => {
   const from = '0x9858EfFD232B4033E47d90003D41EC34EcaEda94';
   const target = { address: from, networkKey: 'Ethereum' };
   const held = { status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }] } as BasicTxResponse;
-  beforeEach(() => vi.clearAllMocks());
+  const copied = vi.fn(async () => undefined);
+  beforeEach(() => {
+    vi.clearAllMocks();
+    vi.stubGlobal('navigator', { clipboard: { writeText: copied } });
+  });
+  afterEach(() => vi.unstubAllGlobals());
 
   async function heldSend() {
     const wrapper = await mountPopup(false, { tx: { from, networkKey: 'Ethereum' } });
@@ -682,6 +687,44 @@ describe('cancelling an earlier EVM send that holds the account', () => {
     expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe(message);
     expect(wrapper.find('[data-testid="evmCancelConfirm"]').exists()).toBe(false);
     expect(makeEvmCancel).not.toHaveBeenCalled();
+  });
+
+  // The network cannot say what became of the earlier send: the user needs its whole hash to look it up.
+  it.each(['quote', 'cancel'] as const)('gives the earlier send’s hash to copy when the %s finds its outcome unverified', async (step) => {
+    const hash = '0x' + 'ab'.repeat(32);
+    const unverified = {
+      outcome: 'unknown' as const, transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+    };
+    checkEvmCancel.mockResolvedValueOnce(step === 'quote' ? unverified : { fee: '0.0000693', errors: [] });
+    if (step === 'cancel') makeEvmCancel.mockResolvedValueOnce({ status: false, ...unverified });
+    const wrapper = await heldSend();
+
+    await wrapper.get('[data-testid="evmCancelPreviousSendBtn"]').trigger('click');
+    await flushPromises();
+    if (step === 'cancel') {
+      await wrapper.get('[data-testid="evmCancelYesBtn"]').trigger('click');
+      await flushPromises();
+    }
+
+    expect(wrapper.get('[data-testid="evmCancelMessage"]').text()).toBe('assets.evmPreviousSendUnverified');
+    expect(wrapper.get('[data-testid="evmCancelHash"]').text()).toBe(hash);
+    await wrapper.get('[data-testid="copyEvmCancelHashBtn"]').trigger('click');
+    expect(copied).toHaveBeenCalledExactlyOnceWith(hash);
+  });
+
+  it('says that an earlier EVM send of the account cannot be verified, with its hash to copy', async () => {
+    const hash = '0x' + 'ab'.repeat(32);
+    const wrapper = await mountPopup(false, { tx: { from, networkKey: 'Ethereum' } });
+
+    transferCallback?.({
+      status: false, outcome: 'unknown', transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+    } as BasicTxResponse);
+    await nextTick();
+
+    expect(wrapper.get('[data-testid="transactionUnknownMessage"]').text()).toBe('assets.evmPreviousSendUnverified');
+    expect(wrapper.get('[data-testid="transactionHash"]').text()).toBe(hash);
+    await wrapper.get('[data-testid="copyUnknownHashBtn"]').trigger('click');
+    expect(copied).toHaveBeenCalledExactlyOnceWith(hash);
   });
 
   it('shows the refusal when the fee rose above the confirmed one', async () => {

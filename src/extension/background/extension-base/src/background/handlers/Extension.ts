@@ -2326,7 +2326,9 @@ export default class Extension extends FWExtensionBase {
     try {
       return { fee: formatUnits(await quoteEvmCancel({ ...this.evmCancelTarget(request), report: () => shown }), 18), errors: [] };
     } catch (error) {
-      return { errors: this.evmCancelFailure(error).errors };
+      const { errors, outcome, transactionHash } = this.evmCancelFailure(error);
+
+      return outcome === 'unknown' ? { errors, outcome, transactionHash } : { errors };
     }
   }
 

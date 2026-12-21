@@ -536,6 +536,9 @@ export interface RequestEvmCancelPreviousSend {
 export interface ResponseCheckEvmCancel {
   fee?: string;
   errors: BasicTxError[];
+  /** The earlier send whose outcome the network cannot say, for the user to look up. */
+  outcome?: 'unknown';
+  transactionHash?: string;
 }
 
 export interface ResponseCheckCrossChain {

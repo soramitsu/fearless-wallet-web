@@ -28,6 +28,9 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   evm_previous_send_confirmed: 'assets.evmPreviousSendConfirmed',
   // The earlier EVM send was cancelled: its cancel was included. Nothing was signed; the next send goes.
   evm_previous_send_cancelled: 'assets.evmPreviousSendCancelled',
+  // The earlier EVM send's nonce is used and no receipt shows by what, so it may have gone through. Nothing was signed;
+  // the next send goes.
+  evm_previous_send_unverified: 'assets.evmPreviousSendUnverified',
   // A cancel was asked with no earlier EVM send left to cancel on the network. Nothing was signed.
   evm_no_previous_send: 'assets.evmNoPreviousSend',
   invalid_bitcoin_recipient: 'assets.incorrectAddress',

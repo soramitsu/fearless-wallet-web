@@ -340,7 +340,7 @@ describe('a Substrate transfer from the dialog', () => {
       const extrinsic = {
         hash: { toHex: () => `0x${hash}` },
         nonce: { toNumber: () => nonce },
-        era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+        era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
         registry: {},
         send: async (update: (result: unknown) => void) => {
           land.push(() => {

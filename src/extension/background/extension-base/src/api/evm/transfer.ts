@@ -4,6 +4,7 @@ import { type ReportTransfer } from '@extension-base/api/previousSend';
 import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
 import {
   EVM_PREVIOUS_SEND_PENDING,
+  EVM_PREVIOUS_SEND_UNVERIFIED,
   EvmPreviousSendError,
   type EvmInDoubtCall,
   type EvmInDoubtClient,
@@ -243,8 +244,9 @@ export interface EvmSendResult {
 }
 
 /**
- * What the Send screen is told when an earlier send of the account on the chain stopped this one before signing. Only
- * for the same transfer is the outcome unknown, with the earlier hash: that send may be this one.
+ * What the Send screen is told when an earlier send of the account on the chain stopped this one before signing. The
+ * outcome is unknown, with the earlier hash, for the same transfer, as that send may be this one, and for an earlier
+ * send that nothing on the network explains any more: the user looks that hash up before sending again.
  */
 export function evmPreviousSendResponse(
   error: EvmPreviousSendError,
@@ -252,7 +254,7 @@ export function evmPreviousSendResponse(
 ): BasicTxResponse & { status: false; errors: BasicTxError[] } {
   const errors: BasicTxError[] = [code === undefined ? { message: error.code } : { code, message: error.code }];
 
-  if (error.code === EVM_PREVIOUS_SEND_PENDING && error.sameCall)
+  if ((error.code === EVM_PREVIOUS_SEND_PENDING && error.sameCall) || error.code === EVM_PREVIOUS_SEND_UNVERIFIED)
     return { status: false, outcome: 'unknown', transactionHash: error.transactionHash, errors };
   return error.code === EVM_PREVIOUS_SEND_PENDING
     ? { status: false, errors }

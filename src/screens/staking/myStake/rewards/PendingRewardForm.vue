@@ -142,6 +142,7 @@ import ValidatorItem from '@/screens/staking/myStake/rewards/ValidatorItem.vue';
 import WarningPopup from '@/screens/staking/myStake/rewards/WarningPopup.vue';
 import { getPayoutsFee, getRewards } from '@/extension/messaging';
 import { canPayStakingFee, type StakingConfirmation } from '@/helpers/staking';
+import { STAKING_CLAIM_ADVICE } from '@/consts/stakingRewards';
 import { useStakingStore } from '@/stores/staking';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -356,9 +357,9 @@ export default defineComponent({ name: 'PendingRewardForm',
         this.fee = fee;
       } catch (error) {
         if (request !== this.requestId) return;
-        // Keep the recovery service's actionable guidance on choosing the controller.
-        this.loadError = this.recoveryOnly && error instanceof Error && error.message
-          ? error.message : this.$t('common.estimateFeeError');
+        // Keep the recovery service's actionable guidance. Any other text can come from a node, and name its URL.
+        this.loadError = Object.values(STAKING_CLAIM_ADVICE).find((advice) => error instanceof Error && error.message === advice)
+          ?? this.$t('common.estimateFeeError');
       }
     },
     closeForm() {

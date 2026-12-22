@@ -97,6 +97,7 @@ import { Components } from '@/router/routes';
 import { IS_POPUP } from '@/consts/globalClient';
 import { useExtensionStore } from '@/stores/extension';
 import { useAccountsStore } from '@/stores/accounts';
+import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
 
 const notificationPopupMessage = {
   subtext: 'walletConnect.unsupportedMethodsPopup',
@@ -191,6 +192,13 @@ const alertContent = computed(() => {
   };
 });
 
+/** Of an error's text only the wallet's own advice is shown: any other can come from a node, the relay or the dApp. */
+const notifyFailure = (error: unknown) => {
+  const message = error instanceof Error && error.message === WALLET_RECOVERY_ONLY_ERROR ? error.message : '';
+
+  notify({ message, title: t('walletConnect.walletConnectErrorAlertTitle').toString(), type: 'warning' });
+};
+
 const onApprove = async () => {
   if (settling.value || !isAbleToConnect.value || !id.value) return;
   if (!isSupportAllMethods.value && !showNotificationPopup.value) {
@@ -206,7 +214,7 @@ const onApprove = async () => {
     notify({ message: t(message).toString(), title: t(title).toString(), type: status ? 'success' : 'warning' });
     if (id.value === proposalId || !id.value) void router.push(Components.Wallet);
   } catch (error) {
-    notify({ message: error instanceof Error ? error.message : String(error), title: t('walletConnect.walletConnectErrorAlertTitle').toString(), type: 'warning' });
+    notifyFailure(error);
   } finally {
     settling.value = false;
   }
@@ -222,7 +230,7 @@ const onReject = async () => {
     if (proposalId) await rejectWalletConnectSession({ id: proposalId });
     if (id.value === proposalId || !id.value) router.back();
   } catch (error) {
-    notify({ message: error instanceof Error ? error.message : String(error), title: t('walletConnect.walletConnectErrorAlertTitle').toString(), type: 'warning' });
+    notifyFailure(error);
   } finally {
     settling.value = false;
   }

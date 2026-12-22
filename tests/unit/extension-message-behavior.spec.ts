@@ -200,8 +200,8 @@ describe('WalletConnect connection approval', () => {
     expect(state.walletConnectService.rejectSession.mock.calls).toEqual(reason ? [[17, reason]] : []);
   });
   it('keeps approval pending when relay approval fails', async () => {
-    const request = proposal(); state.walletConnectService.approveSession.mockRejectedValueOnce(new Error('relay offline'));
-    expect(await call('pri(walletConnect.session.approve)', { id: 'proposal', accounts: ['alice'] })).toEqual({ status: false, message: 'relay offline', title: '' }); expect(request.resolve).not.toHaveBeenCalled();
+    const request = proposal(); state.walletConnectService.approveSession.mockRejectedValueOnce(new Error('request to https://node.example/v3/KEY failed'));
+    expect(await call('pri(walletConnect.session.approve)', { id: 'proposal', accounts: ['alice'] })).toEqual({ status: false, message: '', title: 'walletConnect.walletConnectErrorAlertTitle' }); expect(request.resolve).not.toHaveBeenCalled();
   });
   it.each([false, true])('rejects a user-denied session, expiry=%s', async expired => {
     const request = proposal(expired ? { expiry: 1 } : {}); expect(await call('pri(walletConnect.session.reject)', { id: 'proposal' })).toBe(true); expect(request.reject).toHaveBeenCalledOnce();

@@ -3067,10 +3067,12 @@ export default class Extension extends FWExtensionBase {
       relayProtocol: params.relays[0].protocol,
     };
 
-    const res = await this.state.walletConnectService.approveSession(result).catch((e) => {
-      return { message: e.message, title: '', status: false };
-    });
-    if (res) return res;
+    try {
+      await this.state.walletConnectService.approveSession(result);
+    } catch {
+      // The page shows this. The error's own text can come from the relay or the dApp.
+      return { message: '', title: 'walletConnect.walletConnectErrorAlertTitle', status: false };
+    }
 
     request.resolve();
 

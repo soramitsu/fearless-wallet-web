@@ -33,6 +33,7 @@ import { getDefaultStakingParams } from '@/helpers/staking';
 import { cut, isSameString } from '@/helpers';
 import { withTimeout } from '@/util/endpointFailover';
 import { IS_EXTENSION } from '@/consts/global';
+import { STAKING_CLAIM_ADVICE } from '@/consts/stakingRewards';
 import { assertWalletAllowsRecoveryAction, isRecoveryStakingAction, isStoredWalletRecoveryOnly } from '@/util/walletRecoveryActions';
 import { isCapturedSoraPairStillSelected, isLocallySignableSelectedSoraPair } from '@/defi/soraAccountBinding';
 export * from '@/sora/types';
@@ -111,13 +112,13 @@ export class StakingService {
 
     const { payee, controller } = await apiSora.staking.getMyStakingInfo(address);
     if (payee === 'Staked') {
-      throw new Error('Select the staking controller wallet to claim rewards without restaking.');
+      throw new Error(STAKING_CLAIM_ADVICE.selectController);
     }
     if (payee === 'Stash' || (payee === 'Controller' && controller)) return {};
     if (payee && payee !== 'None' && payee !== 'Controller') {
       try { decodeAddress(payee); return {}; } catch { /* Unknown destinations are not safe to claim. */ }
     }
-    throw new Error('This staking account has no payable reward destination. Refresh staking details and check whether rewards remain claimable.');
+    throw new Error(STAKING_CLAIM_ADVICE.noDestination);
   }
 
   public async getStakingParams(params: StakingParamsRequest): Promise<StakingParamsResponse> {
@@ -403,7 +404,7 @@ export class StakingService {
     const selectedAddress = IS_EXTENSION ? this.state.getAccountAddress() : '';
     const checkAccount = () => {
       if (IS_EXTENSION && this.state.getAccountAddress() !== selectedAddress) {
-        throw new Error('The staking account changed. Select the wallet and review the request again.');
+        throw new Error(STAKING_CLAIM_ADVICE.accountChanged);
       }
     };
     const destination = await this.recoveryPayoutDestination(selectedAddress);
@@ -448,7 +449,7 @@ export class StakingService {
       assertWalletAllowsRecoveryAction(this.state.keyringService.getAllAccounts(), params.from, recoveryAction);
       if (!isCapturedSoraPairStillSelected(pair, apiSora.account?.pair, selectedAddress, formatAddress) ||
         !isLocallySignableSelectedSoraPair(pair, params.from, formatAddress)) {
-        throw new Error('The staking account changed. Select the wallet and review the request again.');
+        throw new Error(STAKING_CLAIM_ADVICE.accountChanged);
       }
     };
     assertSigningAccount();

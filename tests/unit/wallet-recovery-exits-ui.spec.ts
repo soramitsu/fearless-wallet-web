@@ -190,6 +190,17 @@ describe('recovery exits in the UI', () => {
     wrapper.unmount();
   });
 
+  it('does not show the text of any other error: it can name the node', async () => {
+    mocks.payoutFee.mockRejectedValueOnce(new Error('disconnected from wss://node.example/v3/KEY: 1006'));
+    const wrapper = shallowMount(PendingRewardForm, { global, props: {
+      stakingNetwork: { network: 'sora mainnet', isOtherController: true, payeeAddress: 'Controller', controllerName: 'Recovery controller' },
+      stakingCurrency: { groupId: 'xor', symbol: 'XOR' }, rewardedCurrency: { groupId: 'val', symbol: 'VAL' },
+    } });
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe('common.estimateFeeError ux.retry');
+    wrapper.unmount();
+  });
+
   it('shows the existing transferable payee for a stash with a separate controller', async () => {
     const wrapper = shallowMount(PendingRewardForm, { global, props: {
       stakingNetwork: { network: 'sora mainnet', isOtherController: true, payeeAddress: 'Controller', controllerName: 'Recovery controller' },

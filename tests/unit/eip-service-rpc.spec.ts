@@ -94,6 +94,22 @@ describe('EIP service RPC request settlement', () => {
     expect(send).toHaveBeenCalledWith({ id: 'request-1', jsonrpc: '2.0', ...request });
   });
 
+  it('asks the node for the method and the parameters a page names in evm(provider.send), once', async () => {
+    const { service, send, state } = createService();
+    const reply = vi.fn();
+    const cancelSubscription = vi.fn();
+    Object.assign(state, { subscriptionService: { createSubscription: () => reply, cancelSubscription } });
+    send.mockResolvedValue([{ id: 'send', jsonrpc: '2.0', result: '0x42' }]);
+
+    await service.handleEvmSend('send', url, { onDisconnect: { addListener: vi.fn() } } as unknown as chrome.runtime.Port, {
+      id: 1, jsonrpc: '2.0', ...request,
+    });
+    await vi.waitFor(() => expect(cancelSubscription).toHaveBeenCalledOnce());
+
+    expect(send).toHaveBeenCalledExactlyOnceWith({ id: 'send', jsonrpc: '2.0', ...request });
+    expect(reply).toHaveBeenCalledExactlyOnceWith({ error: null, result: '0x42' });
+  });
+
   it('propagates asynchronous transport failures instead of leaving the dApp request pending', async () => {
     const { service, send } = createService();
     const error = new Error('RPC connection closed');

@@ -330,7 +330,7 @@ export class EipService {
 
     // The page waits for one answer, whether the node gives a result, refuses or cannot be reached. `provider.send`
     // never settles for a node that refuses the wallet: ethers asks it for its network again and again first.
-    void this.performWeb3Method(id, url, { method: request.jsonrpc, params: [] })
+    void this.performWeb3Method(id, url, request as RequestArguments)
       .then(
         (result) => cb({ error: null, result }),
         (error: unknown) => cb({ error: siteError(error, this.state, request) })

@@ -428,9 +428,15 @@ export class AuthRequestHandler {
       // A closed page drops its prompt as Reject would. The listener keeps only the id.
       signal?.addEventListener('abort', () => this.authRequests[id]?.reject(new Error('Cancelled')), { once: true });
 
-      this.updateIconAuth();
+      try {
+        this.updateIconAuth();
 
-      if (Object.keys(this.authRequests).length < 2) this.requestService.popupOpen();
+        if (Object.keys(this.authRequests).length < 2) this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing may stay queued: it could still be approved, and it would refuse the site's
+        // next request.
+        this.authRequests[id].reject(error as Error);
+      }
     });
   }
 

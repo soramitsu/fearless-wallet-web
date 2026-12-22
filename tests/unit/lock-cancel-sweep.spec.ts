@@ -152,6 +152,38 @@ describe('the lock sweep', () => {
     errors.mockRestore();
   });
 
+  it.each(['queue', 'popup'])('forgets a site’s connection or metadata request when the %s cannot show it', async (failing) => {
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const { requests } = sweep({ iconFails: false, substrateFails: false });
+    const auth = new AuthRequestHandler(requests, { keyringService: { isResetting: false }, networkService: {} } as never);
+    const metadata = new MetadataRequestHandler(requests);
+    const connect = () => auth.authorizeUrl(url, { origin: url, accountAuthType: 'evm' } as never);
+    const inject = () => metadata.injectMetadata(url, { genesisHash: `0x${'11'.repeat(32)}` } as never);
+    const fail = () => {
+      throw new Error('cannot be shown');
+    };
+    const failOnce = (subject: object) => {
+      if (failing === 'queue') vi.spyOn(subject as { next: () => void }, 'next').mockImplementationOnce(fail);
+      else vi.mocked(requests.popupOpen).mockImplementationOnce(fail);
+    };
+
+    failOnce(auth.authSubject);
+    await expect(connect()).rejects.toThrow('cannot be shown');
+    failOnce(metadata.metaSubject);
+    await expect(inject()).rejects.toThrow('cannot be shown');
+
+    expect([auth.numAuthRequests, metadata.numMetaRequests]).toEqual([0, 0]);
+    expect([auth.authSubject.value, metadata.metaSubject.value]).toEqual([[], []]);
+
+    // The site can ask again.
+    const answer = connect().catch((error: Error) => error.message);
+
+    await vi.waitFor(() => expect(auth.authSubject.value).toHaveLength(1));
+    void auth.resetWallet();
+    await expect(answer).resolves.toBe('Reset wallet');
+    errors.mockRestore();
+  });
+
   it('answers every prompt on a wallet reset even when none of the queues can publish', async () => {
     const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     const { evm, solana, ton, requests, answers } = sweep({ iconFails: false, substrateFails: false });

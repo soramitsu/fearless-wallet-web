@@ -97,8 +97,13 @@ export class MetadataRequestHandler {
         url,
       };
 
-      this.updateIconMeta();
-      this.requestService.popupOpen();
+      try {
+        this.updateIconMeta();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        this.metaRequests[id].reject(error as Error);
+      }
     });
   }
 

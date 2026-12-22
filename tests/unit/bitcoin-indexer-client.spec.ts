@@ -111,6 +111,29 @@ describe('BitcoinEsploraClient', () => {
     await expect(client.getOutspend(coin, 0)).rejects.toThrow('invalid_outspend_response');
   });
 
+  // Esplora answers /tx/:txid/status with {"confirmed":false} for a transaction that does not exist, so a payment that
+  // never reached the network looked as if it waited in the mempool, and its account could never send again.
+  it('tells a transaction that the service does not have from one that waits in the mempool', async () => {
+    const known: Record<string, { confirmed: boolean }> = { [TXID]: { confirmed: false }, ['33'.repeat(32)]: { confirmed: true } };
+    const fetchFn = vi.fn(async (input: string | URL) => {
+      const [, txid, route] = /\/tx\/([0-9a-f]{64})(\/status)?$/u.exec(input.toString())!;
+
+      if (route) return jsonResponse(known[txid] ?? { confirmed: false });
+
+      return known[txid] ? jsonResponse({ status: known[txid], txid }) : new Response('Transaction not found', { status: 404 });
+    });
+    const client = new BitcoinEsploraClient({ fetchFn });
+
+    await expect(client.getTransactionStatus('22'.repeat(32))).resolves.toBeNull();
+    await expect(client.getTransactionStatus(TXID)).resolves.toMatchObject({ confirmed: false });
+    await expect(client.getTransactionStatus('33'.repeat(32))).resolves.toMatchObject({ confirmed: true });
+
+    fetchFn.mockResolvedValue(jsonResponse({ status: { confirmed: true }, txid: '33'.repeat(32) }));
+    await expect(client.getTransactionStatus(TXID)).rejects.toThrow('transaction_mismatch');
+    fetchFn.mockResolvedValue(jsonResponse({ confirmed: false }));
+    await expect(client.getTransactionStatus(TXID)).rejects.toThrow('invalid_status_response');
+  });
+
   it('fetches fee estimates and broadcasts raw transactions', async () => {
     const calls: Array<{ init?: RequestInit; url: string }> = [];
     const fetchFn = vi.fn(async (input: string | URL, init?: RequestInit) => {

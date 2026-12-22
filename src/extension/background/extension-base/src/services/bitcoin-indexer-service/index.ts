@@ -205,11 +205,21 @@ class BitcoinEsploraClient {
     }, {});
   }
 
-  /** `null` when no endpoint knows the transaction (Esplora answers 404). */
+  /**
+   * `null` when the service does not have the transaction (404). Its shorter
+   * route /tx/:txid/status cannot tell: it answers `{"confirmed":false}` for a
+   * transaction that does not exist.
+   */
   async getTransactionStatus(txid: string): Promise<BitcoinEsploraTxStatus | null> {
-    const response = await this.requestJson(`/tx/${normalizeTxid(txid)}/status`, { notFoundAsNull: true });
+    const requested = normalizeTxid(txid);
+    const response = await this.requestJson(`/tx/${requested}`, { notFoundAsNull: true });
 
-    return response === null ? null : normalizeStatus(response);
+    if (response === null) return null;
+
+    const transaction = normalizeTransaction(response);
+    if (transaction.txid !== requested) throw new BitcoinIndexerError('transaction_mismatch');
+
+    return transaction.status;
   }
 
   async getOutspend(txid: string, vout: number): Promise<BitcoinOutspend> {

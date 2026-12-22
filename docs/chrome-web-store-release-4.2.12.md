@@ -15,6 +15,9 @@ off by default. New addresses stay native SegWit.
 When you add a wallet, you can choose its SORA Nexus signing key. Earlier
 Fearless wallets used Ed25519. Choose the original algorithm to restore a wallet.
 
+A Bitcoin payment that never reached the network no longer blocks later Bitcoin
+payments from the same account.
+
 Staking lists pending rewards by era and page. Where a network pays one reward
 at a time, choose a reward to review its fee before claiming.
 

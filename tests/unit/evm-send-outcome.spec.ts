@@ -70,7 +70,7 @@ type Chain = {
 let chain: Chain;
 const journal = () =>
   (memory.items.get('evmInDoubtSends') ?? []) as Array<{
-    hashes: string[]; cancelHashes?: string[]; refusedHashes?: string[]; nonce: number;
+    hashes: string[]; cancelHashes?: string[]; refusedHashes?: string[]; nonce: number; createdAt: number;
   }>;
 const hex = (value: bigint) => '0x' + value.toString(16);
 
@@ -902,29 +902,151 @@ describe('an EVM send that a node refused', () => {
   });
 });
 
-describe('an EVM send whose nonce comes after a missing one', () => {
-  it.each([['the clock moves on', 10 * 60_000], ['the clock was set back', -60_000]])(
-    'holds the next transfer for a while, then says once that it may have gone through (%s)', async (_name, wait) => {
-      background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
-      await attempt();
-      const [first] = chain.broadcasts;
+describe('an EVM send whose nonce comes after an unused one', () => {
+  const HOUR = 60 * 60_000;
+  const DAY = 24 * HOUR;
+  const pending = { errors: [{ message: 'evm_previous_send_pending' }] };
+  const unverified = (hash: string) => ({
+    status: false, outcome: 'unknown', transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+  });
+  const wait = (ms: number) => vi.setSystemTime(Date.now() + ms);
 
-      // The transaction of nonce 6 left every pool: nothing at 7 is included, not even a cancel.
-      chain.latest = chain.pending = 6;
-      background(new FakeNode(new Set()));
-      for (const amount of ['0.01', '0.02'])
-        expect((await attempt(amount)).response).toMatchObject({ errors: [{ message: 'evm_previous_send_pending' }] });
-      vi.setSystemTime(Date.now() + wait);
+  /** A send at nonce 7 whose broadcast nobody answered. Nonce 6 is unused, and `waiting` is the pool's next nonce. */
+  async function behindUnused(waiting = 6) {
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    await attempt();
+    chain.latest = 6;
+    chain.pending = waiting;
+    background(new FakeNode(new Set()));
+
+    return chain.broadcasts[0];
+  }
+
+  // geth keeps such a transaction for 3 hours, Besu for 13. The next payment takes nonce 6, and then both are included.
+  it.each([['the clock moves on', DAY], ['the clock was set back', -60_000]])(
+    'holds the next transfer for a day, then says once that it may have gone through (%s)', async (_name, ms) => {
+      const first = await behindUnused();
+
+      for (const amount of ['0.01', '0.02']) expect((await attempt(amount)).response).toMatchObject(pending);
+      if (ms > 0) {
+        for (const age of [10 * 60_000, 13 * HOUR, DAY - 60_000]) {
+          vi.setSystemTime(journal()[0].createdAt + age);
+          expect((await attempt('0.02')).response).toMatchObject(pending);
+        }
+        vi.setSystemTime(journal()[0].createdAt);
+      }
+      wait(ms);
       const told = await attempt('0.02');
 
-      expect(told.response).toStrictEqual({
-        status: false, outcome: 'unknown', transactionHash: first.hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
-      });
+      expect(told.response).toStrictEqual(unverified(first.hash!));
       expect(told.acquireKey).not.toHaveBeenCalled();
       expect(journal()).toEqual([]);
       expect((await attempt('0.02')).response).toEqual({ status: true });
       expect(chain.broadcasts[1].nonce).toBe(6);
     });
+
+  // Another wallet's transaction with too low a fee can wait at nonce 6 for good, and the cancel waits behind it as well.
+  it.each([
+    ['the same transfer', 7, '0.01'], ['another transfer', 7, '0.02'],
+    ['the same transfer', 8, '0.01'], ['another transfer', 9, '0.02'],
+  ])('ends the hold for %s, whatever the pool holds (next nonce %i)', async (_name, waiting, amount) => {
+    const first = await behindUnused(waiting);
+
+    wait(DAY);
+    // A page that is gone has shown nothing.
+    for (const pageOpen of [false, true]) {
+      const { response, acquireKey } = await attempt(amount, pageOpen);
+      expect(response).toStrictEqual(unverified(first.hash!));
+      expect(acquireKey).not.toHaveBeenCalled();
+    }
+    expect((await attempt(amount)).response).toEqual({ status: true });
+    expect(chain.broadcasts).toHaveLength(2);
+  });
+
+  it('ends the hold for a cancel too', async () => {
+    const first = await behindUnused(8);
+    const acquireKey = vi.fn(() => sender.privateKey);
+    const cancel = async () => {
+      const outcome = cancelEvmInDoubtSend({
+        api: new FakeNode(new Set()), networkKey: 'Ethereum', owner: sender.address.toLowerCase(), chainId: 1n, acquireKey,
+        approvedMaxFee: '1', report: () => NOTHING_TO_TELL,
+      }).then(() => undefined, (error: unknown) => error);
+
+      await vi.advanceTimersByTimeAsync(5_000);
+      return outcome;
+    };
+
+    wait(DAY);
+    expect(await cancel()).toMatchObject({ message: 'evm_previous_send_unverified', transactionHash: first.hash });
+    expect(journal()).toEqual([]);
+    expect(await cancel()).toMatchObject({ message: 'evm_no_previous_send' });
+    expect(acquireKey).not.toHaveBeenCalled();
+  });
+
+  it('needs no answer about the pool once the day is over', async () => {
+    const first = await behindUnused();
+    const node = new FakeNode(new Set());
+    const rpc = node.send.bind(node);
+
+    vi.spyOn(node, 'send').mockImplementation(async (method, params) => {
+      if (method === 'eth_getTransactionCount' && (params as string[])[1] === 'pending') throw new Error('no pool');
+      return rpc(method, params);
+    });
+    background(node);
+    expect((await attempt()).response).toMatchObject(pending);
+    wait(DAY);
+    expect((await attempt()).response).toStrictEqual(unverified(first.hash!));
+  });
+
+  it('counts the day from the last copy of the payment, and not from a cancel', async () => {
+    const first = await behindUnused(8);
+
+    wait(20 * HOUR);
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    // The same transfer is signed again with its nonce, at a higher fee. A node keeps that copy from now on.
+    chain.fee = 2_000_000_000n;
+    await attempt();
+    expect(chain.broadcasts.map(({ nonce }) => nonce)).toEqual([7, 7]);
+    expect(chain.broadcasts[1].hash).not.toBe(first.hash);
+    const signedAgain = journal()[0].createdAt;
+    expect(signedAgain).toBeGreaterThanOrEqual(Date.now() - 120_000);
+
+    // The day after the first copy is over, the one after the second is not.
+    vi.setSystemTime(signedAgain + 5 * HOUR);
+    chain.pending = 6;
+    expect((await attempt('0.02')).response).toMatchObject(pending);
+
+    // A cancel moves nothing, so it holds nothing longer.
+    vi.setSystemTime(signedAgain + 23 * HOUR);
+    const node = new FakeNode(new Set(), { kind: 'http', pooled: false });
+    const cancelling = cancelEvmInDoubtSend({
+      api: node, networkKey: 'Ethereum', owner: sender.address.toLowerCase(), chainId: 1n, acquireKey: () => sender.privateKey,
+      approvedMaxFee: '1', report: () => NOTHING_TO_TELL,
+    });
+
+    await vi.advanceTimersByTimeAsync(60_000);
+    await cancelling;
+    expect(journal()[0].cancelHashes).toHaveLength(1);
+    expect(journal()[0].createdAt).toBe(signedAgain);
+    background(new FakeNode(new Set()));
+    vi.setSystemTime(signedAgain + DAY);
+    expect((await attempt('0.02')).response).toStrictEqual(unverified(first.hash!));
+    expect(journal()).toEqual([]);
+  });
+
+  it('counts it from the same signed bytes that were sent again as well', async () => {
+    const first = await behindUnused(8);
+
+    wait(20 * HOUR);
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    await attempt();
+    expect(chain.broadcasts[1].hash).toBe(first.hash);
+    background(new FakeNode(new Set()));
+    wait(5 * HOUR);
+    expect((await attempt('0.02')).response).toMatchObject(pending);
+    wait(19 * HOUR);
+    expect((await attempt('0.02')).response).toStrictEqual(unverified(first.hash!));
+  });
 });
 
 describe('cancelling an EVM send whose outcome is unknown', () => {

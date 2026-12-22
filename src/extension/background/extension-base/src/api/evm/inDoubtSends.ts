@@ -39,6 +39,7 @@ export type EvmInDoubtSend = {
   cancelHashes?: string[];
   /** The hashes in `hashes` that a node refused. They can pay another call than `call`. Absent when there is none. */
   refusedHashes?: string[];
+  /** When the call was last signed with this nonce, or first in a record of an older version. A cancel does not count. */
   createdAt: number;
 };
 
@@ -64,7 +65,10 @@ export const EVM_PREVIOUS_SEND_PENDING = 'evm_previous_send_pending';
 export const EVM_PREVIOUS_SEND_CONFIRMED = 'evm_previous_send_confirmed';
 /** The earlier send was cancelled: the cancel was included, so the call never will be. Reported once. */
 export const EVM_PREVIOUS_SEND_CANCELLED = 'evm_previous_send_cancelled';
-/** The earlier send's nonce is used, but the network shows none of its receipts: it may have gone through. Reported once. */
+/**
+ * The earlier send may have gone through: its nonce is used, but the network shows none of its receipts, or an earlier
+ * nonce was unused for a day. Reported once.
+ */
 export const EVM_PREVIOUS_SEND_UNVERIFIED = 'evm_previous_send_unverified';
 /** A cancel was asked for an account and chain with no earlier send left to cancel. Nothing was signed. */
 export const EVM_NO_PREVIOUS_SEND = 'evm_no_previous_send';
@@ -74,8 +78,8 @@ const previousSendErrors = new WeakSet<object>();
 /**
  * Nothing was signed. `pending`: the earlier send can still be included, or the network could not be asked.
  * `confirmed`: the earlier send was included and succeeded, and this send is another call. `cancelled`: its cancel
- * was included instead. `unverified`: its nonce is used, and nothing says by which transaction. `sameCall` says
- * whether the earlier send is this very transfer, whose outcome is then the earlier one's.
+ * was included instead. `unverified`: its nonce is used, and nothing says by which transaction, or an earlier nonce was
+ * unused for a day. `sameCall` says whether the earlier send is this very transfer, whose outcome is then the earlier one's.
  */
 export class EvmPreviousSendError extends Error {
   constructor(
@@ -182,7 +186,8 @@ export function createStorageEvmInDoubtSendStore(
       if (existing && existing.nonce === nonce && (sameEvmCall(existing, call) || isRefusedOnly(existing))) {
         const hashes = existing.hashes.includes(hash) ? existing.hashes : [...existing.hashes, hash];
 
-        return [...others, { ...sentAgain(existing, hash), call: { ...call.call }, hashes }];
+        // A node can keep this copy as long as it could have kept the first one: the hold starts anew.
+        return [...others, { ...sentAgain(existing, hash), call: { ...call.call }, hashes, createdAt }];
       }
       return [...others, { ...call, call: { ...call.call }, nonce, hashes: [hash], createdAt }];
     }),
@@ -219,7 +224,7 @@ export const getDefaultEvmInDoubtSendStore = (): EvmInDoubtSendStore =>
 /** What the network says about the earlier send, read in this order: the latest nonce first, then each receipt. */
 export type EvmInDoubtClient = {
   latestNonce: () => Promise<number>;
-  /** The nonce after those of the node's waiting transactions. Read last, and only while the recorded nonce is unused. */
+  /** The nonce after those of the node's waiting transactions. Read last, and only while the send is still held. */
   pendingNonce: () => Promise<number>;
   /** 1 or 0 for an included transaction, null when there is no receipt. Throws when the node cannot tell. */
   receiptStatus: (hash: string) => Promise<0 | 1 | null>;
@@ -242,15 +247,19 @@ type Settlement =
   | { settled: false; next: number }
   /**
    * `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. `unverified`:
-   * the nonce is used, but no recorded transaction has a receipt. None of them: one was included and failed.
+   * no recorded transaction has a receipt, but the nonce is used, or an earlier one was unused for as long as the send
+   * is held. None of them: one was included and failed.
    */
   | { settled: true; landed?: string; cancelled?: string; unverified?: string };
 
 /** A server one block behind has a receipt a few seconds later: how often, and how far apart, a missing one is read. */
 export const EVM_RECEIPT_LOOKUPS = 4;
 export const EVM_RECEIPT_LOOKUP_INTERVAL_MS = 2_000;
-/** How long a send is held whose nonce comes after one that no transaction has. */
-export const EVM_NONCE_GAP_HOLD_MS = 10 * 60_000;
+/**
+ * How long a send is held whose nonce comes after an unused one, from when it was last signed. A node keeps such a
+ * transaction for hours (geth 3, Besu 13), and the next payment takes the missing nonce, so both would be included.
+ */
+export const EVM_NONCE_GAP_HOLD_MS = 24 * 60 * 60_000;
 
 type Told = Omit<Extract<Settlement, { settled: true }>, 'settled'>;
 
@@ -265,10 +274,11 @@ function requireNonce(nonce: number): number {
  * settles the nonce for every transaction signed with it. Without one, a latest nonce above the recorded one does not
  * say which transaction used it: another one, or the recorded one, when the receipt is asked of a server that has not
  * seen that block yet, as public endpoints have several, or of a node that no longer keeps it. The receipts are then
- * read again for a few seconds. A nonce that comes after one that no transaction has cannot be used, by the call or a
- * cancel, until something fills the gap, which may be never: after `EVM_NONCE_GAP_HOLD_MS` it is reported as unverified
- * too, also when the clock was set back meanwhile. A settled record is removed, one with an outcome to tell only once a
- * page that `report` told has shown it. Any lookup failure throws `pending` with the earlier hash and keeps the record.
+ * read again for a few seconds. A nonce that comes after an unused one cannot be used, by the call or a cancel, until
+ * something is included with every nonce before it, which may be never, also while a transaction waits there with too
+ * low a fee: after `EVM_NONCE_GAP_HOLD_MS` it is reported as unverified too, also when the clock was set back meanwhile.
+ * A settled record is removed, one with an outcome to tell only once a page that `report` told has shown it. Any lookup
+ * failure throws `pending` with the earlier hash and keeps the record.
  */
 async function settleEvmInDoubtSend(
   store: EvmInDoubtSendStore,
@@ -281,12 +291,11 @@ async function settleEvmInDoubtSend(
   let landed: string | undefined;
   let cancelled: string | undefined;
   let included = false;
-  let latest: number;
-  let next: number;
+  let next: number | undefined;
 
   try {
     // The nonce first: a transaction included between the two reads still has its receipt.
-    next = latest = requireNonce(await client.latestNonce());
+    const latest = requireNonce(await client.latestNonce());
     for (let lookup = 1; ; lookup++) {
       for (const hash of record.hashes) {
         const status = await client.receiptStatus(hash);
@@ -298,16 +307,16 @@ async function settleEvmInDoubtSend(
       if (included || latest <= record.nonce || lookup === EVM_RECEIPT_LOOKUPS) break;
       await new Promise((resolve) => setTimeout(resolve, EVM_RECEIPT_LOOKUP_INTERVAL_MS));
     }
-    if (!included && latest <= record.nonce) next = Math.max(latest, requireNonce(await client.pendingNonce()));
+    const age = Date.now() - record.createdAt;
+
+    // Behind an unused nonce only time ends the hold: a transaction with too low a fee can wait there for good.
+    if (!included && (latest === record.nonce || (latest < record.nonce && age >= 0 && age < EVM_NONCE_GAP_HOLD_MS)))
+      next = Math.max(latest, requireNonce(await client.pendingNonce()));
   } catch {
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
   }
 
-  if (!included && latest <= record.nonce) {
-    const age = Date.now() - record.createdAt;
-
-    if (next >= record.nonce || (age >= 0 && age < EVM_NONCE_GAP_HOLD_MS)) return { settled: false, next };
-  }
+  if (next !== undefined) return { settled: false, next };
   const told: Told = included ? { landed, cancelled } : { unverified: record.hashes[0] };
   const silent = included && landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
@@ -329,10 +338,10 @@ function previousSendSettled({ landed, cancelled, unverified }: Told): EvmPrevio
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
  * cancel that may be included; any other send is refused. After a send that the node only refused, every call goes on
  * with its nonce, unless the node has a transaction waiting there. A success is reported once: as this send's outcome
- * for the same call, unless a website asked for it, otherwise by refusing this send. An included cancel, and a used nonce that no receipt explains, are reported once, by refusing
- * this send, even for the same call. `report` tells the page: the hash of a success of the same call, or the refusal.
- * Until the page has shown it the record stays, and the next send says it again. Any lookup failure signs nothing and
- * keeps the record.
+ * for the same call, unless a website asked for it, otherwise by refusing this send. An included cancel, a used nonce
+ * that no receipt explains, and an earlier nonce that stays unused are reported once, by refusing this send, even for the
+ * same call. `report` tells the page: the hash of a success of the same call, or the refusal. Until the page has shown it
+ * the record stays, and the next send says it again. Any lookup failure signs nothing and keeps the record.
  */
 export async function resolveEvmInDoubtSend(
   store: EvmInDoubtSendStore,
@@ -372,7 +381,7 @@ export async function resolveEvmInDoubtSend(
  * The account's record on the chain, before a cancel is signed for it: only while its send can still be included.
  * Throws `evm_no_previous_send` without a record, or when the network settled it without a success to report (the
  * record is removed); `confirmed` or `cancelled` once, when the call or a cancel was included; `unverified` once, when
- * the nonce is used and no receipt explains it; `pending` when a lookup failed. Nothing is signed in any of these
+ * the send is `unverified`; `pending` when a lookup failed. Nothing is signed in any of these
  * cases. The record of an outcome that `report` told stays until the page has shown it.
  */
 export async function openEvmInDoubtSend(

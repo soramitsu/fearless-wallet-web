@@ -89,6 +89,14 @@ describe.each(['bitcoin', 'solana'] as const)('%s pending send evidence', chain 
     const other = { ...record(0), network: chain === 'bitcoin' ? 'testnet' : 'devnet' };
     await save(other);
     expect(stored).toEqual([...original, other]);
+    if (chain === 'solana') {
+      // Marked on its own network alone.
+      await solanaStore.refuse(id(1), 'devnet');
+      expect(stored).toEqual([...original, other]);
+      await solanaStore.refuse(id(1), 'mainnet');
+      original[1] = { ...(original[1] as object), refused: true };
+      expect(stored).toEqual([...original, other]);
+    }
     if (chain === 'bitcoin') await bitcoinStore.remove([record(0).txid!], 'mainnet');
     else await solanaStore.remove([id(0)], 'mainnet');
     expect(stored).toEqual([...original.slice(1), other]);

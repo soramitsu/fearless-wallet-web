@@ -154,6 +154,7 @@ describe('a pending Solana send on the wallet\'s standard mainnet nodes', () => 
   let records: SolanaPendingSend[];
   const pendingStore = {
     list: async () => records,
+    refuse: async () => {},
     remove: async (signatures: string[]) => {
       records = records.filter(({ signature }) => !signatures.includes(signature));
     },

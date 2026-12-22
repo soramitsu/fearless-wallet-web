@@ -109,10 +109,14 @@ function isNodeRefusal(error: unknown): boolean {
 }
 
 /** Whether the network has the transaction. The provider is asked for anew each time: the one that sent may be destroyed. */
-async function findSentTransaction(currentApi: () => EvmProvider | undefined, hash: string): Promise<boolean> {
+async function findSentTransaction(
+  currentApi: () => EvmProvider | undefined,
+  hash: string,
+  lookups = EVM_SEND_LOOKUPS
+): Promise<boolean> {
   for (let lookup = 1; ; lookup++) {
     // Lookups start EVM_SEND_LOOKUP_INTERVAL_MS apart, however long each one takes.
-    const next = lookup < EVM_SEND_LOOKUPS && new Promise((resolve) => setTimeout(resolve, EVM_SEND_LOOKUP_INTERVAL_MS));
+    const next = lookup < lookups && new Promise((resolve) => setTimeout(resolve, EVM_SEND_LOOKUP_INTERVAL_MS));
 
     try {
       const api = currentApi();
@@ -160,12 +164,13 @@ async function submitEvmTransaction(api: EvmProvider, serialized: string, hash: 
 }
 
 /**
- * Throws the node's refusal unless the network has the transaction all the same. A refusal over HTTP can answer a second
+ * Throws the node's refusal unless the node has the transaction all the same. A refusal over HTTP can answer a second
  * copy that the browser sent (see isRequestRefusal). Nethermind checks the balance before the nonce, so it calls the
- * funds insufficient when the first copy was included and spent them.
+ * funds insufficient when the first copy was included and spent them. One lookup is only for the better answer: the
+ * record of a refused transaction stays (see `inDoubtSends.ts`).
  */
 async function requireRefused(api: EvmProvider, currentApi: () => EvmProvider | undefined, hash: string, refusal: unknown): Promise<void> {
-  if (api instanceof WebSocketProvider || !(await findSentTransaction(currentApi, hash))) throw refusal;
+  if (api instanceof WebSocketProvider || !(await findSentTransaction(currentApi, hash, 1))) throw refusal;
 }
 
 /** Sends a signed transaction and says whether the network has it; throws only when the node refused it. */
@@ -230,13 +235,16 @@ function signCheckedCall(owner: string, digest: string, acquireKey: () => string
 
 /** What the node says about an earlier send, for `resolveEvmInDoubtSend`. Each read is bounded. */
 function inDoubtClient(api: EvmProvider, owner: string): EvmInDoubtClient {
-  return {
-    latestNonce: async () => {
-      const answer: unknown = await prepareWithin(api.send('eth_getTransactionCount', [owner, 'latest']));
+  const nonceAt = async (block: 'latest' | 'pending') => {
+    const answer: unknown = await prepareWithin(api.send('eth_getTransactionCount', [owner, block]));
 
-      if (typeof answer !== 'string' || !/^0x[0-9a-f]{1,13}$/iu.test(answer)) throw new Error('evm_nonce_unavailable');
-      return Number(answer);
-    },
+    if (typeof answer !== 'string' || !/^0x[0-9a-f]{1,13}$/iu.test(answer)) throw new Error('evm_nonce_unavailable');
+    return Number(answer);
+  };
+
+  return {
+    latestNonce: () => nonceAt('latest'),
+    pendingNonce: () => nonceAt('pending'),
     receiptStatus: async (hash) => {
       const receipt: unknown = await prepareWithin(api.send('eth_getTransactionReceipt', [hash]));
 
@@ -356,12 +364,15 @@ export async function signAndSendEvmTransaction({
     // Recorded before it leaves the wallet, so that a worker stopped meanwhile still remembers it. With unchanged fees
     // the retry of a pinned send is the earlier transaction itself, whose record must stay.
     const forget = (hashes: string[]) => inDoubt.remove(call.owner, call.chainId, hashes).catch(() => undefined);
-    const forgetUnsent = () => earlier.includes(transactionHash) ? Promise.resolve() : forget([transactionHash]);
+    const refuse = () => inDoubt.refuse(call.owner, call.chainId, transactionHash).catch(() => undefined);
+    const isNew = !earlier.includes(transactionHash);
+    const inDoubtBefore = previous.kind === 'pinned' && !previous.refused;
     await inDoubt.add(call, transaction.nonce, transactionHash, Date.now());
     try {
       finalGuard?.();
     } catch (error) {
-      await forgetUnsent();
+      if (isNew) await forget([transactionHash]);
+      else if (!inDoubtBefore) await refuse();
       throw error;
     }
 
@@ -369,9 +380,9 @@ export async function signAndSendEvmTransaction({
     try {
       accepted = await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash);
     } catch (error) {
-      // The node refused this transaction. An earlier one with its nonce may still be included.
-      await forgetUnsent();
-      if (previous.kind === 'pinned') return { accepted: false, transactionHash: previous.hash };
+      // The node refused this transaction. An earlier one with its nonce may still be included, and so may this one.
+      if (isNew || !inDoubtBefore) await refuse();
+      if (inDoubtBefore) return { accepted: false, transactionHash: previous.hash };
       throw error;
     }
     if (!accepted) return { accepted, transactionHash };
@@ -517,7 +528,7 @@ export async function quoteEvmCancel({
  * (see `openEvmInDoubtSend`). The fee cap and the key handling are those of a send: a cancel that would pay more than
  * `approvedMaxFee` is refused before a key is opened (`transfer_fee_changed`). The cancel joins the record before it
  * is broadcast, and the record stays whatever the node answers, because the call may still be included instead: the
- * next send of the account on the chain learns which one was. A cancel the node refused is forgotten.
+ * next send of the account on the chain learns which one was.
  */
 export async function cancelEvmInDoubtSend({
   api,
@@ -552,13 +563,12 @@ export async function cancelEvmInDoubtSend({
     const transactionHash = transaction.hash!;
 
     // Recorded before it leaves the wallet, like a send. An unchanged cancel signed again is the earlier one itself.
-    const forgetUnsent = () => record.hashes.includes(transactionHash) ? Promise.resolve()
-      : inDoubt.remove(owner, account, [transactionHash]).catch(() => undefined);
+    const isNew = !record.hashes.includes(transactionHash);
     await inDoubt.addCancel(owner, account, record.nonce, transactionHash);
     try {
       finalGuard?.();
     } catch (error) {
-      await forgetUnsent();
+      if (isNew) await inDoubt.remove(owner, account, [transactionHash]).catch(() => undefined);
       throw error;
     }
 
@@ -566,7 +576,7 @@ export async function cancelEvmInDoubtSend({
       return { accepted: await sendEvmTransaction(api, networkKey, transaction.serialized, transactionHash), transactionHash };
     } catch (error) {
       // The node refused the cancel. The earlier send stays as it was.
-      await forgetUnsent();
+      if (isNew) await inDoubt.refuse(owner, account, transactionHash).catch(() => undefined);
       throw error;
     }
   });

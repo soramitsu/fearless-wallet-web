@@ -366,6 +366,16 @@ describe('SolanaRpcClient broadcast', () => {
     expect(fetchFn).toHaveBeenCalledOnce();
   });
 
+  it.each<[string, number, boolean]>([
+    ['a failed simulation, which depends on the node that ran it', -32002, false],
+    ['a signature that does not verify', -32003, true],
+    ['parameters no node can read', -32602, true],
+  ])('says whether a refusal proves that no node has the transaction: %s', async (_name, code, neverTaken) => {
+    const { client } = nodes({ 'a.example': (id) => rpcError(id, code, 'refused'), 'b.example': (id) => rpcError(id, code, 'refused') });
+
+    await expect(client.sendRawTransaction(SIGNED)).rejects.toMatchObject({ ambiguous: false, neverTaken });
+  });
+
   // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
   it.each<[string, Answer]>([
     ['a node that lacks the blockhash', (id) => rpcError(id, -32002, 'Transaction simulation failed: Blockhash not found', { err: 'BlockhashNotFound' })],

@@ -23,12 +23,15 @@ export type SolanaPendingSend = {
   createdAt: number;
   lastValidBlockHeight: number;
   network: SolanaRpcNetwork;
+  /** A node refused it, and the user was told that nothing was sent. It is not sent again. */
+  refused?: true;
   signature: string;
   transactionBase64: string;
 };
 
 export type SolanaPendingSendStore = {
   list: () => Promise<SolanaPendingSend[]>;
+  refuse: (signature: string, network: SolanaRpcNetwork) => Promise<void>;
   remove: (signatures: string[], network?: SolanaRpcNetwork) => Promise<void>;
   save: (record: SolanaPendingSend) => Promise<void>;
 };
@@ -89,6 +92,8 @@ export function createStorageSolanaPendingSendStore(
 
   return {
     list: read,
+    refuse: (signature, network) => update((records) => records.map((record) =>
+      record.signature === signature && record.network === network ? { ...record, refused: true } : record)),
     remove: (signatures, network) => update((records) => records.filter((record) =>
       !signatures.includes(record.signature) || (network !== undefined && record.network !== network)
     )),
@@ -123,7 +128,8 @@ export const getDefaultSolanaPendingSendStore = (): SolanaPendingSendStore =>
  * be dropped with its fork and land later, so it stays in flight. Lookup
  * failures keep a record in flight. In-flight transactions are rebroadcast
  * unchanged, which is idempotent and helps them land before they expire; one
- * that a host already proved expired is not, since it can no longer land.
+ * that a host already proved expired is not, since it can no longer land, and
+ * neither is one that a node refused, since the user was told so.
  */
 export async function resolveSolanaPendingSends(
   records: SolanaPendingSend[],
@@ -153,7 +159,7 @@ export async function resolveSolanaPendingSends(
       if (resolution?.state === 'landed') (resolution.status?.err ? resolved : paid).push(record);
       else if (resolution?.state !== 'expired') {
         unresolved.push(record);
-        inFlight.push(record);
+        if (!record.refused) inFlight.push(record);
       } else if (!isCheckableSolanaExpiry(record.createdAt, judgedAt)) unverified.push(record);
       else (isCorroboratedSolanaExpiry(resolution.provingHosts, record.createdAt, judgedAt) ? resolved : unresolved).push(record);
     });

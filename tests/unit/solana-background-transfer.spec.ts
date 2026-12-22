@@ -204,6 +204,7 @@ const memoryPendingStore = () => {
 
   return {
     list: vi.fn(async () => records as never[]),
+    refuse: vi.fn(async () => {}),
     remove: vi.fn(async (signatures: string[]) => {
       records = records.filter(({ signature }) => !signatures.includes(signature));
     }),

@@ -16,6 +16,11 @@ import { forgetOnceShown, NOTHING_TO_TELL, type Shown } from '@extension-base/ut
  * A send that never reached a pool would hold the account forever, so the user can cancel it: a self-send of nothing,
  * signed with the recorded nonce, joins the record (`cancelHashes`), and at most one of the call and the cancel is
  * included. Once a record holds a cancel, the call is not signed again: every send waits for the network to settle it.
+ *
+ * A refusal does not prove that a transaction can't be included: it can answer a second copy that the browser sent
+ * (see isRequestRefusal), and another node can have taken the first. So a refused transaction stays recorded
+ * (`refusedHashes`). The user was told that it failed, so once the record holds nothing else, the next send takes its
+ * nonce without a stop, whatever it pays, and at most one of them is included.
  */
 export type EvmInDoubtSend = {
   /** Checksummed sender address. */
@@ -32,6 +37,8 @@ export type EvmInDoubtSend = {
    * there is none; never every hash of the record.
    */
   cancelHashes?: string[];
+  /** The hashes in `hashes` that a node refused. They can pay another call than `call`. Absent when there is none. */
+  refusedHashes?: string[];
   createdAt: number;
 };
 
@@ -39,10 +46,15 @@ export type EvmInDoubtCall = Pick<EvmInDoubtSend, 'owner' | 'chainId' | 'call'>;
 
 export type EvmInDoubtSendStore = {
   list: () => Promise<EvmInDoubtSend[]>;
-  /** Adds a signed transaction: to the account's record when it has this call and nonce, otherwise as its record. */
+  /**
+   * Adds a signed transaction: to the account's record when it has this nonce and either this call or only refused
+   * transactions, otherwise as its record.
+   */
   add: (call: EvmInDoubtCall, nonce: number, hash: string, createdAt: number) => Promise<void>;
   /** Adds a signed cancel to the account's record with this nonce. Throws, and changes nothing, when there is none. */
   addCancel: (owner: string, chainId: string, nonce: number, hash: string) => Promise<void>;
+  /** Notes that a node refused this transaction of the account's record. */
+  refuse: (owner: string, chainId: string, hash: string) => Promise<void>;
   /** Forgets these transactions of the account, and its record once it holds none of the call's own. */
   remove: (owner: string, chainId: string, hashes: string[]) => Promise<void>;
 };
@@ -118,11 +130,25 @@ const isInDoubtSend = (value: unknown): value is EvmInDoubtSend => {
     (record.cancelHashes === undefined || (isHashList(record.cancelHashes) &&
       record.cancelHashes.every((hash) => (record.hashes as string[]).includes(hash)) &&
       record.cancelHashes.length < record.hashes.length)) &&
+    // An older version keeps the hashes of transactions that it removed.
+    (record.refusedHashes === undefined || isHashList(record.refusedHashes)) &&
     Number.isSafeInteger(record.createdAt) && (record.createdAt as number) >= 0
   );
 };
 
 const cancelsOf = (record: EvmInDoubtSend): string[] => record.cancelHashes ?? [];
+const isRefused = (record: EvmInDoubtSend, hash: string): boolean => record.refusedHashes?.includes(hash) ?? false;
+const isRefusedOnly = (record: EvmInDoubtSend): boolean => record.hashes.every((hash) => isRefused(record, hash));
+
+function withRefused(record: EvmInDoubtSend, refused: string[]): EvmInDoubtSend {
+  const { refusedHashes: _, ...rest } = record;
+
+  return refused.length ? { ...rest, refusedHashes: refused } : rest;
+}
+
+/** The record once the transaction of this hash is sent again, refused before or not. */
+const sentAgain = (record: EvmInDoubtSend, hash: string): EvmInDoubtSend =>
+  withRefused(record, (record.refusedHashes ?? []).filter((refused) => refused !== hash));
 
 const sameAccount = (record: Pick<EvmInDoubtSend, 'owner' | 'chainId'>, owner: string, chainId: string) =>
   record.owner === owner && record.chainId === chainId;
@@ -153,10 +179,10 @@ export function createStorageEvmInDoubtSendStore(
       const others = records.filter((record) => !sameAccount(record, call.owner, call.chainId));
       const existing = records.find((record) => sameAccount(record, call.owner, call.chainId));
 
-      if (existing && existing.nonce === nonce && sameEvmCall(existing, call)) {
-        return existing.hashes.includes(hash)
-          ? records
-          : [...others, { ...existing, hashes: [...existing.hashes, hash] }];
+      if (existing && existing.nonce === nonce && (sameEvmCall(existing, call) || isRefusedOnly(existing))) {
+        const hashes = existing.hashes.includes(hash) ? existing.hashes : [...existing.hashes, hash];
+
+        return [...others, { ...sentAgain(existing, hash), call: { ...call.call }, hashes }];
       }
       return [...others, { ...call, call: { ...call.call }, nonce, hashes: [hash], createdAt }];
     }),
@@ -164,19 +190,22 @@ export function createStorageEvmInDoubtSendStore(
       const existing = records.find((record) => sameAccount(record, owner, chainId));
 
       if (!existing || existing.nonce !== nonce || !HASH.test(hash)) throw new Error(EVM_NO_PREVIOUS_SEND);
-      if (cancelsOf(existing).includes(hash)) return records;
+      if (cancelsOf(existing).includes(hash)) return records.map((record) => record !== existing ? record : sentAgain(existing, hash));
       // A cancel is never the call's own transaction: a hash recorded as one cannot become the other.
       if (existing.hashes.includes(hash)) throw new Error(EVM_NO_PREVIOUS_SEND);
       return records.map((record) => record !== existing ? record
         : { ...existing, hashes: [...existing.hashes, hash], cancelHashes: [...cancelsOf(existing), hash] });
     }),
+    refuse: (owner, chainId, hash) => update((records) => records.map((record) =>
+      !sameAccount(record, owner, chainId) || !record.hashes.includes(hash) || isRefused(record, hash) ? record
+        : withRefused(record, [...(record.refusedHashes ?? []), hash]))),
     remove: (owner, chainId, hashes) => update((records) => records.flatMap((record) => {
       if (!sameAccount(record, owner, chainId)) return [record];
       const left = record.hashes.filter((hash) => !hashes.includes(hash));
       const cancels = cancelsOf(record).filter((hash) => !hashes.includes(hash));
       // A record left with only cancels guards nothing: a cancel moves no funds.
       if (left.length === cancels.length) return [];
-      const { cancelHashes: _, ...rest } = record;
+      const { cancelHashes: _, ...rest } = withRefused(record, left.filter((hash) => isRefused(record, hash)));
       return [cancels.length ? { ...rest, hashes: left, cancelHashes: cancels } : { ...rest, hashes: left }];
     })),
   };
@@ -190,6 +219,8 @@ export const getDefaultEvmInDoubtSendStore = (): EvmInDoubtSendStore =>
 /** What the network says about the earlier send, read in this order: the latest nonce first, then each receipt. */
 export type EvmInDoubtClient = {
   latestNonce: () => Promise<number>;
+  /** The nonce after those of the node's waiting transactions. Read last, and only while the recorded nonce is unused. */
+  pendingNonce: () => Promise<number>;
   /** 1 or 0 for an included transaction, null when there is no receipt. Throws when the node cannot tell. */
   receiptStatus: (hash: string) => Promise<0 | 1 | null>;
 };
@@ -199,12 +230,16 @@ export type EvmInDoubtResolution =
   | { kind: 'none' }
   /** The earlier send was this very call, and one of its transactions was included and succeeded: report it. */
   | { kind: 'landed'; hash: string }
-  /** The earlier send of this call can still be included: sign with its nonce, so that at most one of them is. */
-  | { kind: 'pinned'; nonce: number; hash: string; hashes: string[] };
+  /**
+   * The earlier send can still be included: sign with its nonce, so that at most one of them is. It was this call, or
+   * `refused`: a node refused every transaction of the record, and none waits at its nonce.
+   */
+  | { kind: 'pinned'; nonce: number; hash: string; hashes: string[]; refused: boolean };
 
 /** What the network said about a record: it can still be included, or it is settled. */
 type Settlement =
-  | { settled: false }
+  /** `next` is the first nonce that no transaction of the account has, as far as the node knows. */
+  | { settled: false; next: number }
   /**
    * `landed`: a transaction of the call was included and succeeded. `cancelled`: a cancel was included. `unverified`:
    * the nonce is used, but no recorded transaction has a receipt. None of them: one was included and failed.
@@ -214,16 +249,26 @@ type Settlement =
 /** A server one block behind has a receipt a few seconds later: how often, and how far apart, a missing one is read. */
 export const EVM_RECEIPT_LOOKUPS = 4;
 export const EVM_RECEIPT_LOOKUP_INTERVAL_MS = 2_000;
+/** How long a send is held whose nonce comes after one that no transaction has. */
+export const EVM_NONCE_GAP_HOLD_MS = 10 * 60_000;
 
 type Told = Omit<Extract<Settlement, { settled: true }>, 'settled'>;
+
+function requireNonce(nonce: number): number {
+  if (!Number.isSafeInteger(nonce) || nonce < 0) throw new Error('evm_nonce_unavailable');
+
+  return nonce;
+}
 
 /**
  * Reads the latest nonce, then each recorded transaction's receipt. A transaction with a receipt was included, and
  * settles the nonce for every transaction signed with it. Without one, a latest nonce above the recorded one does not
  * say which transaction used it: another one, or the recorded one, when the receipt is asked of a server that has not
  * seen that block yet, as public endpoints have several, or of a node that no longer keeps it. The receipts are then
- * read again for a few seconds. A settled record is removed, one with an outcome to tell only once a page that `report` told has shown it. Any lookup failure throws
- * `pending` with the earlier hash and keeps the record.
+ * read again for a few seconds. A nonce that comes after one that no transaction has cannot be used, by the call or a
+ * cancel, until something fills the gap, which may be never: after `EVM_NONCE_GAP_HOLD_MS` it is reported as unverified
+ * too, also when the clock was set back meanwhile. A settled record is removed, one with an outcome to tell only once a
+ * page that `report` told has shown it. Any lookup failure throws `pending` with the earlier hash and keeps the record.
  */
 async function settleEvmInDoubtSend(
   store: EvmInDoubtSendStore,
@@ -237,11 +282,11 @@ async function settleEvmInDoubtSend(
   let cancelled: string | undefined;
   let included = false;
   let latest: number;
+  let next: number;
 
   try {
     // The nonce first: a transaction included between the two reads still has its receipt.
-    latest = await client.latestNonce();
-    if (!Number.isSafeInteger(latest) || latest < 0) throw new Error('evm_nonce_unavailable');
+    next = latest = requireNonce(await client.latestNonce());
     for (let lookup = 1; ; lookup++) {
       for (const hash of record.hashes) {
         const status = await client.receiptStatus(hash);
@@ -253,11 +298,16 @@ async function settleEvmInDoubtSend(
       if (included || latest <= record.nonce || lookup === EVM_RECEIPT_LOOKUPS) break;
       await new Promise((resolve) => setTimeout(resolve, EVM_RECEIPT_LOOKUP_INTERVAL_MS));
     }
+    if (!included && latest <= record.nonce) next = Math.max(latest, requireNonce(await client.pendingNonce()));
   } catch {
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
   }
 
-  if (!included && latest <= record.nonce) return { settled: false };
+  if (!included && latest <= record.nonce) {
+    const age = Date.now() - record.createdAt;
+
+    if (next >= record.nonce || (age >= 0 && age < EVM_NONCE_GAP_HOLD_MS)) return { settled: false, next };
+  }
   const told: Told = included ? { landed, cancelled } : { unverified: record.hashes[0] };
   const silent = included && landed === undefined && cancelled === undefined;
   // A record that stays only makes the next send ask the network again.
@@ -277,7 +327,8 @@ function previousSendSettled({ landed, cancelled, unverified }: Told): EvmPrevio
 /**
  * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
- * cancel; any other send is refused. A success is reported once: as this send's outcome for the same call, otherwise
+ * cancel that may be included; any other send is refused. After a send that the node only refused, every call goes on
+ * with its nonce, unless the node has a transaction waiting there. A success is reported once: as this send's outcome for the same call, otherwise
  * by refusing this send. An included cancel, and a used nonce that no receipt explains, are reported once, by refusing
  * this send, even for the same call. `report` tells the page: the hash of a success of the same call, or the refusal.
  * Until the page has shown it the record stays, and the next send says it again. Any lookup failure signs nothing and
@@ -294,20 +345,25 @@ export async function resolveEvmInDoubtSend(
   if (!record) return { kind: 'none' };
 
   // After a cancel the user no longer wants the call: it is not signed again, even unchanged.
-  const sameCall = cancelsOf(record).length === 0 && sameEvmCall(record, call);
+  const sameCall = cancelsOf(record).every((hash) => isRefused(record, hash)) && sameEvmCall(record, call);
   let answer: string | EvmPreviousSendError | undefined;
   const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, (settled) => {
-    answer = sameCall && settled.landed !== undefined ? settled.landed : previousSendSettled(settled);
+    // A refused transaction can have paid another call, and the user was told that it failed.
+    answer = sameCall && settled.landed !== undefined && !isRefused(record, settled.landed)
+      ? settled.landed : previousSendSettled(settled);
 
     return answer === undefined ? NOTHING_TO_TELL : report?.(answer);
   });
 
-  if (outcome.settled) {
+  if (outcome.settled === true) {
     if (answer instanceof EvmPreviousSendError) throw answer;
     return answer === undefined ? { kind: 'none' } : { kind: 'landed', hash: answer };
   }
-  if (!sameCall) throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], false);
-  return { kind: 'pinned', nonce: record.nonce, hash: record.hashes[0], hashes: record.hashes };
+  const refused = isRefusedOnly(record) && outcome.next === record.nonce;
+  // While an earlier nonce is missing, nothing at the recorded one would be included.
+  if (outcome.next < record.nonce || (!sameCall && !refused))
+    throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);
+  return { kind: 'pinned', nonce: record.nonce, hash: record.hashes[0], hashes: record.hashes, refused };
 }
 
 /**

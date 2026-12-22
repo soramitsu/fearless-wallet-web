@@ -69,7 +69,9 @@ type Chain = {
 };
 let chain: Chain;
 const journal = () =>
-  (memory.items.get('evmInDoubtSends') ?? []) as Array<{ hashes: string[]; cancelHashes?: string[]; nonce: number }>;
+  (memory.items.get('evmInDoubtSends') ?? []) as Array<{
+    hashes: string[]; cancelHashes?: string[]; refusedHashes?: string[]; nonce: number;
+  }>;
 const hex = (value: bigint) => '0x' + value.toString(16);
 
 const block = {
@@ -439,14 +441,16 @@ describe('an EVM send the node may have taken', () => {
     ['transaction underpriced'],
     ['intrinsic gas too low'],
     ['unknown transaction type'],
-  ])('fails when the node refuses it and the network does not have it: %s', async (message) => {
+  ])('fails when the node refuses it and does not have it, and keeps its record: %s', async (message) => {
     const node = new FakeNode(new Set(), { kind: 'error', pooled: false, error: { code: -32000, message } });
 
     background(node);
     const { response } = await send();
 
-    expect(node.lookups).toBe(4);
-    expect(journal()).toEqual([]);
+    // One lookup: another node behind the same address can have it all the same, which the next send finds out.
+    expect(node.lookups).toBe(1);
+    const [{ hash }] = chain.broadcasts;
+    expect(journal()).toEqual([expect.objectContaining({ nonce: 7, hashes: [hash], refusedHashes: [hash] })]);
     expect(response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }] });
     expect(console.warn).not.toHaveBeenCalled();
     expect(getTransactionOutcome(response)).toBe('failed');
@@ -488,7 +492,7 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(chain.broadcasts[1].nonce).toBe(first.nonce);
     expect(chain.broadcasts[1].hash === first.hash).toBe(fee === 1_000_000_000n);
     // The latest nonce is read before the receipt, so a transaction included between the two reads is still seen.
-    expect(chain.reads).toEqual(['nonce:latest', 'receipt']);
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'nonce:pending']);
     expect(response).toEqual({ status: true });
     expect(journal()).toEqual([]);
   });
@@ -613,7 +617,11 @@ describe('an EVM send retried after an unknown outcome', () => {
       status: false, outcome: 'unknown', transactionHash: first.hash,
       errors: [{ code: 'transferError', message: 'evm_broadcast_ambiguous' }],
     });
-    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], nonce: 7 })]);
+    // The refused replacement may be included as well. The retry with unchanged fees is the first transaction itself.
+    const replacement = chain.broadcasts[1].hash;
+    expect(journal()).toEqual([expect.objectContaining(replacement === first.hash
+      ? { hashes: [first.hash], nonce: 7 } : { hashes: [first.hash, replacement], refusedHashes: [replacement], nonce: 7 })]);
+    expect(replacement === first.hash).toBe(journal()[0].refusedHashes === undefined);
   });
 
   it.each(['nonce', 'receipt'] as const)('signs nothing and keeps the record when the %s lookup fails', async (fail) => {
@@ -697,7 +705,7 @@ describe('an EVM send retried after an unknown outcome', () => {
 
     expect(refused.acquireKey).not.toHaveBeenCalled();
     expect(sign).not.toHaveBeenCalled();
-    expect(chain.reads).toEqual(['nonce:latest', 'receipt']);
+    expect(chain.reads).toEqual(['nonce:latest', 'receipt', 'nonce:pending']);
     expect(chain.broadcasts).toHaveLength(1);
     expect(refused.response).toStrictEqual({
       status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }],
@@ -781,6 +789,142 @@ describe('an EVM send retried after an unknown outcome', () => {
     expect(chain.broadcasts[1].nonce).toBe(8);
     expect(response).toEqual({ status: true });
   });
+});
+
+// The node that answered refused it, but another one behind the same address can have taken it: the browser sends a POST
+// again when a kept-alive connection drops, and shows only the second answer. So at most one of a refused transaction
+// and the next one may be included, or the user hears of the refused one first.
+describe('an EVM send that a node refused', () => {
+  const refusals = [
+    'insufficient funds for gas * price + value: balance 0, tx cost 210000000000000',
+    'replacement transaction underpriced', 'transaction underpriced', 'intrinsic gas too low', 'txpool is full',
+  ];
+  const confirmed = (hash: string) => ({
+    status: false, transactionHash: hash, errors: [{ code: 'transferError', message: 'evm_previous_send_confirmed' }],
+  });
+
+  async function refusedFirst(message = refusals[0]) {
+    background(new FakeNode(new Set(), { kind: 'error', pooled: false, error: { code: -32000, message } }));
+    const { response } = await attempt();
+
+    expect(response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }] });
+    chain.reads = [];
+
+    return chain.broadcasts[0];
+  }
+
+  it.each(refusals.flatMap((message) => [[message, '0.01'], [message, '0.02']]))(
+    'leaves its nonce to the next transfer without a stop (%s; then %s ETH)', async (message, amount) => {
+      const first = await refusedFirst(message);
+
+      chain.fee = 2_000_000_000n;
+      background(new FakeNode(new Set()));
+      expect((await attempt(amount)).response).toEqual({ status: true });
+      expect(chain.broadcasts).toHaveLength(2);
+      expect(chain.broadcasts[1].nonce).toBe(first.nonce);
+      expect(chain.broadcasts[1].hash).not.toBe(first.hash);
+      expect(journal()).toEqual([]);
+    });
+
+  it.each(['0.01', '0.02'])('is told once when it went through all the same, before %s ETH is sent', async (amount) => {
+    const first = await refusedFirst();
+
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    background(new FakeNode(new Set()));
+    const unseen = await attempt(amount, false);
+    const told = await attempt(amount);
+
+    for (const { acquireKey, response } of [unseen, told]) {
+      expect(response).toStrictEqual(confirmed(first.hash!));
+      expect(acquireKey).not.toHaveBeenCalled();
+    }
+    expect(journal()).toEqual([]);
+    expect((await attempt(amount)).response).toEqual({ status: true });
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(chain.broadcasts[1].nonce).toBe(8);
+  });
+
+  it('holds another transfer while a transaction waits at its nonce, which can be this one', async () => {
+    const first = await refusedFirst();
+
+    chain.pending = 8;
+    background(new FakeNode(new Set()));
+    const { response, acquireKey } = await attempt('0.02');
+
+    expect(response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'evm_previous_send_pending' }] });
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
+  });
+
+  it('is told when it is included instead of the transfer that took its nonce', async () => {
+    const first = await refusedFirst();
+
+    background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+    await attempt('0.02');
+    const second = chain.broadcasts[1];
+    expect(journal()).toEqual([expect.objectContaining({
+      call: { to: getAddress(recipient), value: '20000000000000000', data: '0x' }, nonce: 7,
+      hashes: [first.hash, second.hash], refusedHashes: [first.hash],
+    })]);
+
+    // A third transfer waits, because the second may still be included.
+    background(new FakeNode(new Set()));
+    expect((await attempt('0.03')).response).toMatchObject({ errors: [{ message: 'evm_previous_send_pending' }] });
+    chain.receipts.set(first.hash!, '0x1');
+    chain.latest = 8;
+    chain.pending = 8;
+    // Even the second one, asked for again, was not the one that went through.
+    expect((await attempt('0.02')).response).toStrictEqual(confirmed(first.hash!));
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(journal()).toEqual([]);
+  });
+
+  it('is refused again without a trace of the earlier one, and still holds the nonce', async () => {
+    const first = await refusedFirst();
+    const second = await attempt('0.02');
+
+    expect(second.response).toStrictEqual({ status: false, errors: [{ code: 'transferError', message: 'transfer_failed' }] });
+    const hashes = [first.hash, chain.broadcasts[1].hash];
+    expect(journal()).toEqual([expect.objectContaining({ nonce: 7, hashes, refusedHashes: hashes })]);
+  });
+
+  it('keeps a record that an older version changed', async () => {
+    const first = await refusedFirst();
+    const [record] = journal();
+
+    // It removes a hash from `hashes` alone, and does not know what `refusedHashes` is.
+    memory.items.set('evmInDoubtSends', [{ ...record, refusedHashes: [first.hash, '0x' + 'ab'.repeat(32)] }]);
+    background(new FakeNode(new Set()));
+    expect((await attempt('0.02')).response).toEqual({ status: true });
+    expect(chain.broadcasts[1].nonce).toBe(7);
+  });
+});
+
+describe('an EVM send whose nonce comes after a missing one', () => {
+  it.each([['the clock moves on', 10 * 60_000], ['the clock was set back', -60_000]])(
+    'holds the next transfer for a while, then says once that it may have gone through (%s)', async (_name, wait) => {
+      background(new FakeNode(new Set(), { kind: 'http', pooled: false }));
+      await attempt();
+      const [first] = chain.broadcasts;
+
+      // The transaction of nonce 6 left every pool: nothing at 7 is included, not even a cancel.
+      chain.latest = chain.pending = 6;
+      background(new FakeNode(new Set()));
+      for (const amount of ['0.01', '0.02'])
+        expect((await attempt(amount)).response).toMatchObject({ errors: [{ message: 'evm_previous_send_pending' }] });
+      vi.setSystemTime(Date.now() + wait);
+      const told = await attempt('0.02');
+
+      expect(told.response).toStrictEqual({
+        status: false, outcome: 'unknown', transactionHash: first.hash, errors: [{ code: 'transferError', message: 'evm_previous_send_unverified' }],
+      });
+      expect(told.acquireKey).not.toHaveBeenCalled();
+      expect(journal()).toEqual([]);
+      expect((await attempt('0.02')).response).toEqual({ status: true });
+      expect(chain.broadcasts[1].nonce).toBe(6);
+    });
 });
 
 describe('cancelling an EVM send whose outcome is unknown', () => {
@@ -1211,7 +1355,7 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
     expect(journal()).toEqual([]);
   });
 
-  it('forgets a cancel the node refuses, and keeps the earlier send as it was', async () => {
+  it('remembers a cancel the node refuses, which can be included all the same, and still sends the earlier transfer again', async () => {
     const first = await stuckFirst();
     const { error } = await cancel(new FakeNode(new Set(), {
       kind: 'error', pooled: false, error: { code: -32000, message: 'replacement transaction underpriced' },
@@ -1219,9 +1363,32 @@ describe('cancelling an EVM send whose outcome is unknown', () => {
 
     expect(error).toBeDefined();
     expect(chain.broadcasts).toHaveLength(2);
-    expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash] })]);
-    expect(journal()[0]).not.toHaveProperty('cancelHashes');
+    const refused = chain.broadcasts[1].hash!;
+    const kept = [expect.objectContaining({ hashes: [first.hash, refused], cancelHashes: [refused], refusedHashes: [refused] })];
+    expect(journal()).toEqual(kept);
     expect(console.warn).not.toHaveBeenCalled();
+
+    // Another transfer still waits; the same one is sent again with the earlier nonce.
+    background(new FakeNode(new Set()));
+    expect((await attempt('0.02')).response).toMatchObject({ errors: [{ message: 'evm_previous_send_pending' }] });
+    expect(journal()).toEqual(kept);
+    chain.receipts.set(refused, '0x1');
+    chain.latest = 8;
+    expect((await attempt('0.02')).response).toMatchObject({ transactionHash: refused, errors: [{ message: 'evm_previous_send_cancelled' }] });
+    expect(chain.broadcasts).toHaveLength(2);
+    expect(journal()).toEqual([]);
+  });
+
+  it('sends the earlier transfer again, with its nonce, after a cancel that the node refused', async () => {
+    const first = await stuckFirst();
+
+    await cancel(new FakeNode(new Set(), {
+      kind: 'error', pooled: false, error: { code: -32000, message: 'replacement transaction underpriced' },
+    }));
+    background(new FakeNode(new Set()));
+    expect((await attempt()).response).toEqual({ status: true });
+    expect(chain.broadcasts[2].nonce).toBe(first.nonce);
+    expect(journal()).toEqual([]);
   });
 
   it('cancels a send recorded before a background restart, and settles it after another', async () => {

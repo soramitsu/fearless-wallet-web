@@ -447,7 +447,7 @@ describe('the other networks a site can ask for', () => {
   const requests = () => mocks.state.requestService as Record<string, unknown>;
 
   it('answers a Solana send with the wallet’s code, not the node’s URL', async () => {
-    fail = status(403);
+    fail = status(401);
 
     const client = new SolanaRpcClient({ rpcUrl: `http://${host}/${KEY}` });
     const confirmSignAndSendTransaction = vi.fn(() => client.sendRawTransaction('AQ=='));

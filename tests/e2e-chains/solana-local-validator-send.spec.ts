@@ -104,6 +104,9 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
   let pendingRecords: SolanaPendingSend[] = [];
   const pendingStore = {
     list: async () => pendingRecords,
+    refuse: async (signature: string) => {
+      pendingRecords = pendingRecords.map((record) => (record.signature === signature ? { ...record, refused: true } : record));
+    },
     remove: async (signatures: string[]) => {
       pendingRecords = pendingRecords.filter(({ signature }) => !signatures.includes(signature));
     },

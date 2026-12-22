@@ -256,13 +256,10 @@ export async function makeBitcoinTransfer(
     try {
       broadcastTxid = await indexer.broadcastTransaction(prepared.txHex, prepared.txid, assertCurrent);
     } catch (error) {
-      if (error instanceof BitcoinBroadcastError && !error.ambiguous) {
-        // Every endpoint answered with a definite rejection: nothing was relayed.
-        if (!unresolved.some(({ txid }) => txid === prepared.txid)) {
-          await pendingStore.remove([prepared.txid], network);
-        }
+      // The record stays: a node behind another endpoint, or one that got the first copy of a request that the browser
+      // repeated (see isRequestRefusal), can have taken it. The next send spends the same coins.
+      if (error instanceof BitcoinBroadcastError && !error.ambiguous)
         throw new Error('bitcoin_broadcast_rejected', { cause: error });
-      }
 
       throw new BitcoinTransactionStatusUnknownError(prepared.txid, 'bitcoin_broadcast_ambiguous');
     }

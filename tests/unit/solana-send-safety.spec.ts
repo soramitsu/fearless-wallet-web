@@ -176,6 +176,9 @@ const memoryPendingStore = (initial: SolanaPendingSend[] = []) => {
 
   return {
     list: vi.fn(async () => records),
+    refuse: vi.fn(async (signature: string) => {
+      records = records.map((record) => (record.signature === signature ? { ...record, refused: true as const } : record));
+    }),
     remove: vi.fn(async (signatures: string[]) => {
       records = records.filter(({ signature }) => !signatures.includes(signature));
     }),
@@ -484,6 +487,7 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
       const store = memoryPendingStore();
 
       store.remove.mockRejectedValue(new Error('storage unavailable'));
+      store.refuse.mockRejectedValue(new Error('storage unavailable'));
 
       return store;
     };
@@ -930,19 +934,76 @@ describe('Solana confirmation and ambiguous broadcast handling', () => {
     expect(store.records).toEqual([]);
   });
 
-  it('forgets a transaction the node refused in preflight', async () => {
+  it('forgets a transaction whose request alone was refused', async () => {
     const store = memoryPendingStore();
     const client = createClient({
       sendError: new SolanaBroadcastError(
         'solana_broadcast_rejected',
         false,
-        new SolanaRpcError('solana_rpc_error', 200, { code: -32002, message: 'Transaction simulation failed' })
+        new SolanaRpcError('solana_rpc_error', 200, { code: -32003, message: 'Transaction signature verification failure' }),
+        true
       ),
     });
 
     await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_simulation_failed');
     expect(store.records).toEqual([]);
     expect(client.getSignatureStatuses).not.toHaveBeenCalled();
+  });
+
+  // The browser sends a POST again when a kept-alive connection drops. A node that was behind then judges the second
+  // copy, after another one behind the same address took the first.
+  describe('when a node refused it in preflight', () => {
+    async function refusedFirst() {
+      const store = memoryPendingStore();
+      const client = createClient({
+        sendError: new SolanaBroadcastError(
+          'solana_broadcast_rejected',
+          false,
+          new SolanaRpcError('solana_rpc_error', 200, { code: -32002, message: 'Transaction simulation failed: insufficient lamports' })
+        ),
+      });
+
+      await expect(makeSolanaTransfer(solParams(), client, sendOptions(store))).rejects.toThrow('solana_simulation_failed');
+      expect(store.records).toEqual([expect.objectContaining({ refused: true })]);
+      expect(client.getSignatureStatuses).not.toHaveBeenCalled();
+
+      return store;
+    }
+
+    it('holds the next transfer while it may still land, without sending it again', async () => {
+      const store = await refusedFirst();
+      const client = createClient({ blockHeights: [400], statuses: [null] });
+
+      await expect(makeSolanaTransfer(solParams({ amount: '0.6' }), client, sendOptions(store))).rejects.toThrow('solana_previous_send_pending');
+      expect(client.sendRawTransaction).not.toHaveBeenCalled();
+      expect(store.records).toHaveLength(1);
+    });
+
+    it('says once that it went through, then sends the next transfer', async () => {
+      const store = await refusedFirst();
+      const [{ signature }] = store.records;
+      const callback = vi.fn(() => NOTHING_TO_TELL);
+
+      await expect(makeSolanaTransfer(solParams({ callback }), createClient(), sendOptions(store))).rejects.toThrow('solana_previous_send_confirmed');
+      expect(callback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: false, transactionHash: signature }));
+      expect(store.records).toEqual([]);
+
+      const client = createClient();
+      await makeSolanaTransfer(solParams({ callback }), client, sendOptions(store));
+      expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+    });
+
+    it('is forgotten without a word once its blockhash expired', async () => {
+      const store = await refusedFirst();
+      const [{ signature }] = store.records;
+      const client = createClient({ blockHeights: [457], statuses: [null, { confirmationStatus: 'confirmed', confirmations: 1, err: null, slot: 130 }] });
+      const params = solParams();
+
+      await makeSolanaTransfer(params, client, sendOptions(store));
+      expect(client.sendRawTransaction).toHaveBeenCalledOnce();
+      expect(params.callback).toHaveBeenCalledExactlyOnceWith({ status: true });
+      expect(store.records.map((record) => record.signature)).not.toContain(signature);
+    });
   });
 
   it('keeps the record and reports an unknown outcome when a gateway failed after it may have relayed', async () => {

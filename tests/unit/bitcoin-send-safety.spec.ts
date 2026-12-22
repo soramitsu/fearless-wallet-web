@@ -392,17 +392,47 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records[0]).toMatchObject({ accountAddress: 'stored-account', amountSat: 50_000, network: 'mainnet' });
   });
 
-  it('forgets a transaction every endpoint definitively rejected', async () => {
+  // A node's own settings decide some verdicts, and a browser sends a POST again when a kept-alive connection drops: the
+  // first copy can have been taken by another node.
+  it('makes the next send spend the coins of a transaction that every endpoint rejected', async () => {
     const store = memoryPendingStore();
+    const broadcasts: string[] = [];
     const client = transferClient({
+      broadcast: async (txHex) => {
+        broadcasts.push(txHex);
+        if (broadcasts.length === 1) throw new BitcoinBroadcastError('bitcoin_broadcast_rejected', false, 'min relay fee not met');
+
+        return bitcoin.Transaction.fromHex(txHex).getId();
+      },
+    });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    expect(store.records).toHaveLength(1);
+    await makeBitcoinTransfer(params(createState(), { amount: '0.0001' }), client, discovery, store);
+
+    const [first, second] = broadcasts.map((hex) => bitcoin.Transaction.fromHex(hex));
+
+    expect(inputsOf(second)).toEqual(expect.arrayContaining(inputsOf(first)));
+    expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('says once that a rejected transaction went through all the same, before the next send', async () => {
+    const store = memoryPendingStore();
+    const rejecting = transferClient({
       broadcast: async () => {
         throw new BitcoinBroadcastError('bitcoin_broadcast_rejected', false, 'min relay fee not met');
       },
     });
 
-    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    await expect(makeBitcoinTransfer(params(), rejecting, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    const [{ txid }] = store.records;
+    const broadcast = vi.fn(async (txHex: string) => bitcoin.Transaction.fromHex(txHex).getId());
+    const client = transferClient({ broadcast, statuses: { [txid]: { confirmed: true } } });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(broadcast).not.toHaveBeenCalled();
     expect(store.records).toEqual([]);
-  });
+  }, 15_000);
 
   it('makes a retry spend the same coins so the two transactions conflict', async () => {
     const store = memoryPendingStore();

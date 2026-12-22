@@ -370,7 +370,7 @@ async function makeSolanaTransfer(
     });
 
     // A durable record survives reset even when this attempt did not submit it.
-    // Only a proven chain outcome (or a definite first-attempt rejection) removes it.
+    // Only a proven chain outcome (or a refusal that judged the request alone) removes it.
     assertCurrent();
     try {
       const broadcastSignature = await transferClient.sendRawTransaction(transactionBase64, {
@@ -386,9 +386,9 @@ async function makeSolanaTransfer(
       }
     } catch (error) {
       if (error instanceof SolanaBroadcastError && !error.ambiguous) {
-        // Every node that answered refused the transaction before relaying it
-        // (preflight), and no earlier post may have reached one: nothing was sent.
-        await forgetRecord();
+        // Every node that answered refused the transaction before relaying it. When one judged it by its own state,
+        // another may have taken it: the record then stays until the blockhash expires.
+        await (error.neverTaken ? forgetRecord() : pendingStore.refuse(signature, network).catch(() => undefined));
         throw new Error('solana_simulation_failed', { cause: error });
       }
       if (error instanceof SolanaTransactionStatusUnknownError) throw error;

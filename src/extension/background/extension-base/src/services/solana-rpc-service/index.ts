@@ -231,7 +231,9 @@ class SolanaBroadcastError extends SolanaRpcError {
   constructor(
     message: 'solana_broadcast_ambiguous' | 'solana_broadcast_rejected',
     readonly ambiguous: boolean,
-    readonly lastError?: unknown
+    readonly lastError?: unknown,
+    /** Every answer judged the request alone, not the transaction against a node's state: no node has it. */
+    readonly neverTaken = false
   ) {
     super(
       message,
@@ -678,6 +680,7 @@ class SolanaRpcClient {
     const transaction = normalizeTransactionBase64(transactionBase64);
     let ambiguous = false;
     let mayBeRelayed = false;
+    let neverTaken = true;
     let lastError: unknown;
 
     for (const rpcUrl of this.endpoints.endpoints) {
@@ -706,6 +709,8 @@ class SolanaRpcClient {
         }
         const definite = isRefusalOfEveryCopy(error);
 
+        neverTaken &&= definite && !isStateVerdict(error);
+
         // A node that is behind, or an endpoint that refuses this client,
         // refuses before relaying; another may take it.
         ambiguous ||= !definite;
@@ -718,7 +723,8 @@ class SolanaRpcClient {
     throw new SolanaBroadcastError(
       ambiguous ? 'solana_broadcast_ambiguous' : 'solana_broadcast_rejected',
       ambiguous,
-      lastError
+      lastError,
+      !ambiguous && neverTaken
     );
   }
 
@@ -979,7 +985,8 @@ function mayHaveReachedNode(error: unknown): boolean {
 
 // Whether a refusal given before relaying also proves that no other copy of the post was taken (see isRequestRefusal). A
 // node that is behind, throttles or does not know the blockhash yet can refuse the second copy of a transaction that
-// another node behind the same address took. A simulation that ran and failed is a verdict on the transaction.
+// another node behind the same address took. A simulation that ran and failed is shown as a refusal too, although
+// `isStateVerdict` says that it proves nothing about another copy.
 function isRefusalOfEveryCopy(error: unknown): boolean {
   if (!(error instanceof SolanaRpcError)) return false;
   if (error instanceof SolanaClusterCheckError) return true;
@@ -990,6 +997,12 @@ function isRefusalOfEveryCopy(error: unknown): boolean {
   return (code !== undefined && REQUEST_RPC_ERROR_CODES.has(code)) ||
     (code === -32002 && !(isRecord(data) && data.err === 'BlockhashNotFound') && !/blockhash not found/iu.test(message ?? ''));
 }
+
+// The simulation before relaying failed on the state of the node that answered. Another node, a slot ahead of it, can
+// have taken the first copy.
+const isStateVerdict = (error: unknown): boolean =>
+  error instanceof SolanaRpcError && error.message === 'solana_rpc_error' &&
+  (error.body as Partial<SolanaJsonRpcErrorPayload> | undefined)?.code === -32002;
 
 // The transaction id is its first signature.
 function firstSignatureOf(transactionBase64: string): string | undefined {

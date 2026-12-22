@@ -782,7 +782,7 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
 
   it('keeps no record when the provider refused the request outright', async () => {
     const ctx = inDoubt();
-    const refusal = new TonProviderError('ton_provider_request_failed', 'HTTP 429', 429);
+    const refusal = new TonProviderError('ton_provider_request_failed', 'HTTP 401', 401);
     ctx.provider.sendMessage.mockRejectedValueOnce(refusal);
     await expect(ctx.send()).rejects.toBe(refusal);
     expect(await ctx.recorded()).toBeUndefined();

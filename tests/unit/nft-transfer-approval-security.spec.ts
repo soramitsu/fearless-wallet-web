@@ -311,7 +311,7 @@ describe('NFT transfer authority', () => {
     expect(await service.sendNft(tx)).toMatchObject({ status: false, errors: [{ message: 'transfer_failed' }] });
     expect(console.warn).not.toHaveBeenCalled();
     expect(sign).toHaveBeenCalledOnce();
-    expect(api.send).toHaveBeenCalledOnce();
+    expect(rawSends(api)).toHaveLength(1);
   });
 
   it('keeps a locally computed hash after an ambiguous broadcast and never resubmits', async () => {

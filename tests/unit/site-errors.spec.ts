@@ -142,12 +142,6 @@ beforeEach(async () => {
   api = new EvmApiHandler({ Ethereum: network });
   api.initEvmApi(network);
 
-  // ethers 6 has no `data` event: listening for it rejects, which is not what these tests are about.
-  const on = provider().on.bind(provider()) as (event: string, listener: () => void) => Promise<unknown>;
-
-  vi.spyOn(provider(), 'on').mockImplementation((async (event: string, listener: () => void) =>
-    event === 'data' ? provider() : on(event, listener)) as never);
-  vi.spyOn(provider(), 'removeListener').mockResolvedValue(provider());
   toPage = [];
   port = {
     name: PORT_CONTENT,
@@ -292,6 +286,20 @@ describe('a node that does not answer the site’s request', () => {
     expectNoEndpoint(toPage.join());
   });
 
+  it('starts and stops the page’s events without a rejection that nobody handles', async () => {
+    const started = vi.spyOn(provider(), 'on');
+    const stopped = vi.spyOn(provider(), 'removeListener');
+
+    await sendMessage('evm(events.subscribe)', null as never, () => undefined);
+    cleanups.splice(0).forEach((cleanup) => cleanup());
+
+    expect(started).toHaveBeenCalledOnce();
+    expect(stopped).toHaveBeenCalledOnce();
+    // ethers rejects a listener of an event that it does not know.
+    await expect(Promise.all([started, stopped].map(({ mock }) => mock.results[0].value))).resolves.toHaveLength(2);
+    expect(await provider().listenerCount('error')).toBe(0);
+  });
+
   it.each(FAILURES)('answers a WalletConnect peer without the node’s URL: %s', async (_label, failure) => {
     fail = failure;
 
@@ -421,7 +429,8 @@ describe('a Substrate node behind the page’s provider', () => {
     expect(await outcome(send())).toEqual({ error: { ...INTERNAL, data: undefined } });
     expect(dropped).toHaveBeenCalledOnce();
     expectNoEndpoint(toPage.join());
-  });
+    // The first one loads the background's whole state.
+  }, 60_000);
 
   it.each(calls)('%s keeps the node’s own error with its code and data', async (_message, send) => {
     answer = () => ({ error: { code: 1010, message: 'Invalid Transaction', data: 'Inability to pay some fees' } });

@@ -1,4 +1,4 @@
-import { toBeHex, type JsonRpcPayload } from 'ethers';
+import { toBeHex } from 'ethers';
 import { type RequestEvmProviderSend, type EvmEventType } from '@extension-base/page/types';
 import { CRON_GET_API_MAP_STATUS } from '@extension-base/const/intervals';
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
@@ -285,21 +285,9 @@ export class EipService {
 
     const provider = await this.getEvmProvider(url);
 
-    const eventMap: Record<string, (...args: unknown[]) => void> = {};
+    const onProviderError = (error: unknown) => emitEvent('error', siteError(error, this.state));
 
-    eventMap.data = (payload: unknown) => {
-      const { method, params } = payload as JsonRpcPayload;
-
-      emitEvent('message', { type: method, data: params });
-    };
-
-    eventMap.error = (error: unknown) => {
-      emitEvent('error', siteError(error, this.state));
-    };
-
-    Object.entries(eventMap).forEach(([event, callback]) => {
-      provider?.on(event, callback);
-    });
+    void provider?.on('error', onProviderError);
 
     // Add event emitter
     if (!this.evmEventEmitterMap[url]) {
@@ -311,9 +299,7 @@ export class EipService {
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
       if (this.evmEventEmitterMap[url][key] === emitEvent) delete this.evmEventEmitterMap[url][key];
 
-      Object.entries(eventMap).forEach(([event, callback]) => {
-        provider?.removeListener(event, callback);
-      });
+      void provider?.removeListener('error', onProviderError);
 
       accountListSubscription.unsubscribe();
       authUrlSubscription.unsubscribe();

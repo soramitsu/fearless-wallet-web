@@ -22,6 +22,10 @@ import { isRequestRefusal } from '@/util/endpointFailover';
  *   message has expired, unless the node lags or the clock is wrong, and the node does not say how old its answer is.
  *   So this too is reported once, with the recorded hash, and the send stops. A website can choose a `valid_until`
  *   years ahead, so the wait ends after a few minutes in any case, and when the clock was set back;
+ * - the seqno is below the recorded one and that wait is over: the node lags, or another wallet app with the same phrase
+ *   sent everything and deleted the account, whose seqno then starts at 0. This is reported once in the same way. The
+ *   next message is signed with that very seqno, so a node that lags costs a message that the contract refuses, and never
+ *   a second payment;
  * - otherwise the message may still be processed, and the send is refused.
  *
  * A report removes the record once a page has shown it, and then the next send goes. A failed lookup, or a record that
@@ -196,7 +200,6 @@ export function decideTonSendGate(record: TonPendingSend | undefined, seqno: num
   if (!record) return 'sign';
   if (seqno === undefined) return 'pending';
   if (seqno > record.seqno) return 'processed';
-  if (seqno < record.seqno) return 'pending';
 
   const recordedAt = Math.floor(record.recordedAt / 1000);
   const holdUntil = Math.min(record.validUntil, recordedAt + TON_SEND_HOLD_SECONDS) + TON_SEND_CLOCK_MARGIN_SECONDS;

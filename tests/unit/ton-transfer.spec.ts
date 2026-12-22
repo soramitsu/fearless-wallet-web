@@ -685,14 +685,30 @@ describe('TON send whose broadcast may have reached the network', () => {
     expect((await ctx.recorded())?.hash).toBe(hash);
   });
 
-  it('refuses a retry when the provider reports a seqno below the recorded one', async () => {
-    const ctx = inDoubt();
-    await firstInDoubt(ctx);
-    ctx.getWalletState.mockResolvedValue({ seqno: 0, deployed: true });
-    ctx.at(T + 600);
-    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
-    expect(ctx.createTransfer).toHaveBeenCalledOnce();
-  });
+  // Another wallet app with the same phrase sent everything and deleted the account: its seqno starts at 0 again, and may
+  // never reach the recorded one. Or the provider lags, and its seqno is not the wallet's.
+  it.each([['a deleted account', 0, false], ['a provider that lags', 0, true]])(
+    'holds the next send behind a lower seqno only as long as any other, then says so once (%s)', async (_name, seqno, deployed) => {
+      const ctx = inDoubt();
+      const { hash } = await firstInDoubt(ctx);
+      ctx.getWalletState.mockResolvedValue({ seqno, deployed });
+      for (const seconds of [T + 1, T + 119]) {
+        ctx.at(seconds);
+        await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+        expect((await ctx.recorded())?.hash).toBe(hash);
+      }
+      ctx.at(T + 120);
+      const reported = await ctx.send().then(() => undefined, (e: unknown) => e);
+      expect(reported).toBeInstanceOf(TonTransactionStatusUnknownError);
+      expect(reported).toMatchObject({ message: 'ton_previous_send_unverified', transactionHash: hash });
+      expect(ctx.createTransfer).toHaveBeenCalledOnce();
+      expect(await ctx.recorded()).toBeUndefined();
+
+      // Signed with that very reading: a wallet whose seqno is another one refuses the message.
+      await ctx.send();
+      expect(ctx.createTransfer.mock.calls[1][0]).toMatchObject({ seqno });
+      expect(ctx.broadcast).toHaveBeenCalledTimes(2);
+    });
 
   it('keeps the record for a new store object over the same storage, as after a worker restart', async () => {
     const backend = memoryStorageBackend();

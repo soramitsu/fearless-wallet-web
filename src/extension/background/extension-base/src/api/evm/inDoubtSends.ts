@@ -257,7 +257,8 @@ export const EVM_RECEIPT_LOOKUPS = 4;
 export const EVM_RECEIPT_LOOKUP_INTERVAL_MS = 2_000;
 /**
  * How long a send is held whose nonce comes after an unused one, from when it was last signed. A node keeps such a
- * transaction for hours (geth 3, Besu 13), and the next payment takes the missing nonce, so both would be included.
+ * transaction for hours (geth 3, Besu 13), and the next payment takes the missing nonce, so both would be included. The
+ * clock can be set back meanwhile, so the hold is the distance from that time in both directions.
  */
 export const EVM_NONCE_GAP_HOLD_MS = 24 * 60 * 60_000;
 
@@ -276,8 +277,9 @@ function requireNonce(nonce: number): number {
  * seen that block yet, as public endpoints have several, or of a node that no longer keeps it. The receipts are then
  * read again for a few seconds. A nonce that comes after an unused one cannot be used, by the call or a cancel, until
  * something is included with every nonce before it, which may be never, also while a transaction waits there with too
- * low a fee: after `EVM_NONCE_GAP_HOLD_MS` it is reported as unverified too, also when the clock was set back meanwhile.
- * A settled record is removed, one with an outcome to tell only once a page that `report` told has shown it. Any lookup
+ * low a fee: after `EVM_NONCE_GAP_HOLD_MS` it is reported as unverified too, and at once when the clock was set back by
+ * as much. A smaller correction of the clock leaves the hold as it was, which then ends within twice that time. A
+ * settled record is removed, one with an outcome to tell only once a page that `report` told has shown it. Any lookup
  * failure throws `pending` with the earlier hash and keeps the record.
  */
 async function settleEvmInDoubtSend(
@@ -307,10 +309,10 @@ async function settleEvmInDoubtSend(
       if (included || latest <= record.nonce || lookup === EVM_RECEIPT_LOOKUPS) break;
       await new Promise((resolve) => setTimeout(resolve, EVM_RECEIPT_LOOKUP_INTERVAL_MS));
     }
-    const age = Date.now() - record.createdAt;
+    const distance = Math.abs(Date.now() - record.createdAt);
 
     // Behind an unused nonce only time ends the hold: a transaction with too low a fee can wait there for good.
-    if (!included && (latest === record.nonce || (latest < record.nonce && age >= 0 && age < EVM_NONCE_GAP_HOLD_MS)))
+    if (!included && (latest === record.nonce || (latest < record.nonce && distance < EVM_NONCE_GAP_HOLD_MS)))
       next = Math.max(latest, requireNonce(await client.pendingNonce()));
   } catch {
     throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, record.hashes[0], sameCall);

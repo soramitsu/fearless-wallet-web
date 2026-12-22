@@ -923,25 +923,30 @@ describe('an EVM send whose nonce comes after an unused one', () => {
   }
 
   // geth keeps such a transaction for 3 hours, Besu for 13. The next payment takes nonce 6, and then both are included.
-  it.each([['the clock moves on', DAY], ['the clock was set back', -60_000]])(
-    'holds the next transfer for a day, then says once that it may have gone through (%s)', async (_name, ms) => {
+  // A clock that was corrected meanwhile says nothing about what a node still has.
+  it.each([['the clock moves on', DAY], ['the clock was set back by a day', -DAY]])(
+    'holds the next transfer for a day, then says once that it may have gone through (%s)', async (_name, over) => {
       const first = await behindUnused();
+      const { createdAt } = journal()[0];
 
-      for (const amount of ['0.01', '0.02']) expect((await attempt(amount)).response).toMatchObject(pending);
-      if (ms > 0) {
-        for (const age of [10 * 60_000, 13 * HOUR, DAY - 60_000]) {
-          vi.setSystemTime(journal()[0].createdAt + age);
-          expect((await attempt('0.02')).response).toMatchObject(pending);
+      for (const age of [0, 10 * 60_000, 13 * HOUR, DAY - 60_000, -1_000, -HOUR, 60_000 - DAY]) {
+        vi.setSystemTime(createdAt + age);
+        for (const amount of ['0.01', '0.02']) {
+          const held = await attempt(amount);
+          expect(held.response).toMatchObject(pending);
+          expect(held.acquireKey).not.toHaveBeenCalled();
         }
-        vi.setSystemTime(journal()[0].createdAt);
       }
-      wait(ms);
+      expect(journal()).toEqual([expect.objectContaining({ hashes: [first.hash], createdAt })]);
+      // The lookups take a moment of the clock.
+      vi.setSystemTime(createdAt + over - (over < 0 ? 60_000 : 0));
       const told = await attempt('0.02');
 
       expect(told.response).toStrictEqual(unverified(first.hash!));
       expect(told.acquireKey).not.toHaveBeenCalled();
       expect(journal()).toEqual([]);
       expect((await attempt('0.02')).response).toEqual({ status: true });
+      expect(chain.broadcasts).toHaveLength(2);
       expect(chain.broadcasts[1].nonce).toBe(6);
     });
 

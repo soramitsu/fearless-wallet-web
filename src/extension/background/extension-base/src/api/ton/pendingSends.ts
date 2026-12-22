@@ -21,7 +21,7 @@ import { isRequestRefusal } from '@/util/endpointFailover';
  * - the seqno equals the recorded one and the clock read before the lookup is past `valid_until` by the margin: the
  *   message has expired, unless the node lags or the clock is wrong, and the node does not say how old its answer is.
  *   So this too is reported once, with the recorded hash, and the send stops. No message is signed for longer than
- *   `TON_SEND_HOLD_SECONDS`, but up to 4.2.12 a website could ask for a day, and such a record can still be there. So the
+ *   `TON_SEND_HOLD_SECONDS`, but up to 4.2.11 a website could ask for a day, and such a record can still be there. So the
  *   wait ends after a few minutes in any case, and when the clock was set back;
  * - the seqno is below the recorded one and that wait is over: the node lags, or another wallet app with the same phrase
  *   sent everything and deleted the account, whose seqno then starts at 0. This is reported once in the same way. The

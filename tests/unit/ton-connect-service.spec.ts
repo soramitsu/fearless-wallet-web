@@ -363,7 +363,7 @@ describe('TON Connect service: requests', () => {
     return context.handler.signTonSubject;
   }
 
-  it('signs and sends a reviewed transaction with send mode 3, expiring at valid_until', async () => {
+  it('signs and sends a reviewed transaction with send mode 3, expiring at its valid_until', async () => {
     const context = await connected();
     const destination = RECIPIENT.toString({ bounceable: false, urlSafe: true });
     const comment = beginCell().storeUint(0, 32).storeStringTail('gm').endCell().toBoc().toString('base64');
@@ -416,6 +416,36 @@ describe('TON Connect service: requests', () => {
     expect(internal.info.dest.equals(RECIPIENT)).toBe(true);
     expect(internal.info.value.coins).toBe(1_500_000_000n);
     expect(internal.info.bounce).toBe(false);
+  });
+
+  // The dApp has the signed message, and a deleted account counts its messages from 0 again: one that is still valid pays twice.
+  it.each([
+    ['a far future', NOW + 20 * 365 * 86_400, NOW + 300],
+    ['a day', NOW + 86_400, NOW + 300],
+    ['a second too long', NOW + 301, NOW + 300],
+    ['milliseconds', (NOW + 86_400) * 1_000, NOW + 300],
+    ['nothing', undefined, NOW + 300],
+    ['five minutes', NOW + 300, NOW + 300],
+    ['a shorter time', NOW + 299, NOW + 299],
+    ['one second', NOW + 1, NOW + 1],
+  ])('signs a message that is valid for five minutes at most: the dApp asks for %s', async (_name, asked, signed) => {
+    for (const seqno of [0, 7]) {
+      const context = await connected();
+      context.provider.getWalletState.mockResolvedValue({ seqno, deployed: seqno > 0 });
+      const response = context.service.send(ORIGIN, {
+        id: '1',
+        method: 'sendTransaction',
+        params: [JSON.stringify({ valid_until: asked, messages: [{ address: RECIPIENT.toString(), amount: '1' }] })],
+      });
+
+      await approveQueued(context);
+      expect(await response).toHaveProperty('result');
+      const body = loadMessage(context.sent[0].beginParse()).body.beginParse();
+
+      body.skip(512 + 32); // signature, wallet id
+      expect(body.loadUint(32)).toBe(signed);
+      expect(body.loadUint(32)).toBe(seqno);
+    }
   });
 
   it('sends no state init from a deployed wallet', async () => {
@@ -727,6 +757,17 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
     expect(await ctx.recorded()).toEqual({
       address: wallet.address.toRawString(), network: 'mainnet', seqno: 7, validUntil: NOW + 60, hash, recordedAt: NOW * 1000,
     });
+  });
+
+  it('counts the five minutes from the signing, not from the request, and records the signed expiry', async () => {
+    const ctx = inDoubt();
+    ctx.at(NOW + 3_000);
+    ctx.provider.sendMessage.mockRejectedValueOnce(new TonProviderError('ton_provider_request_failed', 'The operation was aborted'));
+    await expect(ctx.send(NOW + 86_400)).rejects.toMatchObject({ message: 'ton_broadcast_ambiguous' });
+    const body = loadMessage((ctx.provider.sendMessage.mock.calls[0][0] as Cell).beginParse()).body.beginParse();
+
+    expect(body.skip(512 + 32).loadUint(32)).toBe(NOW + 3_300);
+    expect(await ctx.recorded()).toMatchObject({ validUntil: NOW + 3_300, recordedAt: (NOW + 3_000) * 1_000 });
   });
 
   it('refuses the dApp\'s retry and opens no key while the seqno has not moved and the message has not expired', async () => {

@@ -6,6 +6,7 @@ import {
   admitTonSend,
   broadcastTonSend,
   getDefaultTonPendingSendStore,
+  TON_SEND_HOLD_SECONDS,
   tonExternalMessageHash,
   type TonPendingSendStore,
   type TonTransactionStatusUnknownError,
@@ -178,9 +179,11 @@ async function tonBroadcaster(state: State, approved: TonConnectNetwork): Promis
 
 /**
  * Signs the reviewed messages with send mode 3 (pay fees separately, ignore errors), as TON Connect specifies, and
- * sends them. The wallet message expires at the request's `valid_until`, so a message held back by the network can
- * never land later than the dApp allowed. `beforeSend` runs right before the message leaves: from then on a cancel
- * cannot stop it. Returns the base64 BoC of the external message, which TON Connect hands back to the dApp.
+ * sends them. The wallet message expires at the request's `valid_until`, but at most `TON_SEND_HOLD_SECONDS` after it was
+ * signed. The dApp gets the signed message and anyone can read it on chain. When another wallet app with the same phrase
+ * sends everything and deletes the account, its seqno starts at 0 again, so a message that is still valid then pays a
+ * second time. `beforeSend` runs right before the message leaves: from then on a cancel cannot stop it. Returns the
+ * base64 BoC of the external message, which TON Connect hands back to the dApp.
  *
  * The wallet's Send screen and this path share one record per wallet and network: a message whose broadcast may have
  * reached the network stops every new send from the wallet until its seqno settles it (see `admitTonSend`).
@@ -220,9 +223,10 @@ export async function sendTonConnectTransaction(
 
     let validUntil = 0;
     const body = await withTonSecretKey(signer, (secretKey) => {
-      const timeout = transaction.validUntil ?? now() + 5 * 60;
+      const signedAt = now();
+      const timeout = Math.min(transaction.validUntil ?? Infinity, signedAt + TON_SEND_HOLD_SECONDS);
 
-      if (timeout <= now()) throw new Error('The request has expired');
+      if (timeout <= signedAt) throw new Error('The request has expired');
       validUntil = timeout;
 
       return walletContract.createTransfer({

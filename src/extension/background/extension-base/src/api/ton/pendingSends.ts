@@ -20,8 +20,9 @@ import { isRequestRefusal } from '@/util/endpointFailover';
  *   reported once, with the recorded hash, and the send stops;
  * - the seqno equals the recorded one and the clock read before the lookup is past `valid_until` by the margin: the
  *   message has expired, unless the node lags or the clock is wrong, and the node does not say how old its answer is.
- *   So this too is reported once, with the recorded hash, and the send stops. A website can choose a `valid_until`
- *   years ahead, so the wait ends after a few minutes in any case, and when the clock was set back;
+ *   So this too is reported once, with the recorded hash, and the send stops. No message is signed for longer than
+ *   `TON_SEND_HOLD_SECONDS`, but up to 4.2.12 a website could ask for a day, and such a record can still be there. So the
+ *   wait ends after a few minutes in any case, and when the clock was set back;
  * - the seqno is below the recorded one and that wait is over: the node lags, or another wallet app with the same phrase
  *   sent everything and deleted the account, whose seqno then starts at 0. This is reported once in the same way. The
  *   next message is signed with that very seqno, so a node that lags costs a message that the contract refuses, and never
@@ -58,7 +59,10 @@ export type TonPendingSendStore = {
 
 /** Clock skew between the wallet and the chain, and the lag of the provider's seqno, are taken to stay below this. */
 export const TON_SEND_CLOCK_MARGIN_SECONDS = 60;
-/** How long a message in doubt holds back the next send at most, before the margin: as long as the wallet's own live. */
+/**
+ * How long a message is valid at most from its signing, whatever a website asks for. So also how long a message in doubt
+ * holds back the next send at most, before the margin.
+ */
 export const TON_SEND_HOLD_SECONDS = 300;
 
 /**

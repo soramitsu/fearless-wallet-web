@@ -45,7 +45,7 @@ const MAX_SIGN_DATA_BYTES = 64 * 1024;
 const MAX_SCHEMA_LENGTH = 8 * 1024;
 /** Coins are VarUInteger 16: at most 120 bits. */
 const MAX_COINS = (1n << 120n) - 1n;
-/** A wallet message that stays valid longer than this is refused; dApps ask for minutes. */
+/** A later `valid_until` is read as this one. The wallet's message expires within minutes of its signing in any case. */
 const MAX_VALID_FOR_SECONDS = 24 * 60 * 60;
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]*={0,2}$/;

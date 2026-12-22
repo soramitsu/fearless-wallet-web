@@ -6,6 +6,7 @@ import { siteAnswered } from '@extension-base/services/request-service/siteAppro
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { siteError, SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
+import { SITE_NODE_METHODS } from './nodeMethods';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type State from '@extension-base/background/handlers/State';
 import type { EvmAppState, EvmProvider } from '@extension-base/background/types/types';
@@ -57,6 +58,7 @@ export class EipService {
     { method, params }: RequestArguments,
     callback?: (result: unknown) => void
   ) {
+    if (!SITE_NODE_METHODS.has(method)) throw new Error('Unsupported EVM method');
     const provider = await this.getEvmProvider(url);
 
     if (!provider) throw new Error('EVM provider is unavailable');

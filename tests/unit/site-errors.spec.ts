@@ -77,7 +77,7 @@ const ACCOUNT = {
 const REVERT_DATA = '0x08c379a00000000000000000000000000000000000000000000000000000000000000020';
 const INTERNAL = { code: -32603, message: 'Internal JSON-RPC error' };
 
-type Call = { id: number; method: string };
+type Call = { id: number; method: string; params?: unknown[] };
 type Failure = (response: ServerResponse) => unknown;
 
 const status = (code: number, headers: Record<string, string> = {}): Failure => (response) =>
@@ -370,16 +370,25 @@ describe('an error the node answered with', () => {
     expect({ code: error.code, message: error.message }).toEqual(INTERNAL);
   });
 
-  // Many nodes repeat the method they were asked for. A different answer for the right guess would let a site find the
-  // user's node by trying names.
+  // Many nodes repeat the parameter they refuse. A different answer for the right guess would let a site find the user's
+  // node by trying names.
   it('answers the same whether or not the site guessed the node’s host', async () => {
-    answer = ({ method }) => ({ error: { code: -32601, message: `the method ${method} does not exist` } });
+    answer = ({ params }) => ({ error: { code: -32602, message: `invalid argument 0: ${params?.[0]}` } });
 
     for (const guess of [host, 'other-node.example:8545']) {
-      const { error } = await call(`eth_${guess}`);
+      const { error } = await call('eth_getBalance', [guess, 'latest']);
 
-      expect({ code: error.code, message: error.message }).toEqual({ code: -32601, message: `the method eth_${guess} does not exist` });
+      expect({ code: error.code, message: error.message }).toEqual({ code: -32602, message: `invalid argument 0: ${guess}` });
     }
+  });
+
+  it('is never the answer to a method that manages the node: the page reads 4200', async () => {
+    answer = () => ({ result: { enode: 'enode://fixture' } });
+
+    const { result, error } = await call('admin_nodeInfo');
+
+    expect(result).toBeUndefined();
+    expect({ code: error.code, message: error.message }).toEqual({ code: 4200, message: 'Unsupported EVM method' });
   });
 
   it('gives a WalletConnect peer the node’s refusal of its transaction, not the ethers error around it', async () => {

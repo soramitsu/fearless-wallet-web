@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { EipService } from '@extension-base/services/eip-service';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { makeError } from 'ethers';
 import { captureConsole } from '../helpers/consoleOutput';
 import type State from '@extension-base/background/handlers/State';
@@ -92,6 +93,43 @@ describe('EIP service RPC request settlement', () => {
 
     await expect(service.handleEvmRequest('request-1', url, request)).resolves.toBe('0x42');
     expect(send).toHaveBeenCalledWith({ id: 'request-1', jsonrpc: '2.0', ...request });
+  });
+
+  // The site's node can be the user's own, which answers these for whoever asks.
+  it.each([
+    'admin_addPeer', 'admin_nodeInfo', 'personal_listAccounts', 'personal_newAccount', 'personal_unlockAccount', 'personal_sendTransaction',
+    'miner_start', 'debug_setHead', 'debug_traceTransaction', 'txpool_content', 'clique_propose', 'engine_newPayloadV3', 'trace_filter',
+    'evm_mine', 'hardhat_impersonateAccount', 'anvil_setBalance', 'parity_setMinGasPrice', 'net_peerCount',
+    'eth_signTransaction', 'eth_coinbase', 'eth_mining', 'eth_submitWork', 'eth_getWork', 'eth_subscribe', 'eth_unsubscribe',
+    'wallet_sendCalls', 'wallet_getCapabilities', 'wallet_watchAsset', 'ETH_CALL', 'eth_call ', '', 'constructor', '__proto__',
+    ['eth_call'], undefined, null, 1,
+  ])('refuses %j with 4200, and the node hears nothing of it', async (method) => {
+    const { service, send, state } = createService();
+    const reply = vi.fn();
+    const activateDappNetwork = vi.fn();
+    Object.assign(state, { activateDappNetwork, subscriptionService: { createSubscription: () => reply, cancelSubscription: vi.fn() } });
+    const refused = { code: 4200, message: 'Unsupported EVM method' };
+
+    const error = await service.handleEvmRequest('call', url, { method: method as string, params: [] }).catch((reason: unknown) => reason);
+    expect(siteError(error)).toEqual(refused);
+    await service.handleEvmSend('send', url, { onDisconnect: { addListener: vi.fn() } } as unknown as chrome.runtime.Port, {
+      id: 1, jsonrpc: '2.0', method: method as string, params: [],
+    });
+    await vi.waitFor(() => expect(reply).toHaveBeenCalledExactlyOnceWith({ error: refused }));
+    expect(send).not.toHaveBeenCalled();
+    expect(activateDappNetwork).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    'eth_blockNumber', 'eth_call', 'eth_estimateGas', 'eth_feeHistory', 'eth_gasPrice', 'eth_maxPriorityFeePerGas', 'eth_getBlockByNumber',
+    'eth_getCode', 'eth_getLogs', 'eth_getStorageAt', 'eth_getTransactionByHash', 'eth_getTransactionCount', 'eth_getTransactionReceipt',
+    'eth_newFilter', 'eth_getFilterChanges', 'eth_uninstallFilter', 'eth_sendRawTransaction', 'eth_syncing', 'net_listening', 'web3_sha3',
+  ])('asks the node for %s', async (method) => {
+    const { service, send } = createService();
+    send.mockResolvedValue([{ id: 'call', jsonrpc: '2.0', result: '0x1' }]);
+
+    await expect(service.handleEvmRequest('call', url, { method, params: ['0x'] })).resolves.toBe('0x1');
+    expect(send).toHaveBeenCalledExactlyOnceWith({ id: 'call', jsonrpc: '2.0', method, params: ['0x'] });
   });
 
   it('asks the node for the method and the parameters a page names in evm(provider.send), once', async () => {

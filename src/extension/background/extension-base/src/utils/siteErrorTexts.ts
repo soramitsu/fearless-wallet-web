@@ -13,6 +13,7 @@ const UNAUTHORIZED = [
 
 const UNSUPPORTED = [
   'Unsupported EVM message method',
+  'Unsupported EVM method',
   'Unsupported EVM signing method',
   'Unsupported WalletConnect Polkadot method',
   'Unsupported WalletConnect signing intent',

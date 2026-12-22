@@ -2,6 +2,7 @@ import { toBeHex, type JsonRpcPayload } from 'ethers';
 import { type RequestEvmProviderSend, type EvmEventType } from '@extension-base/page/types';
 import { CRON_GET_API_MAP_STATUS } from '@extension-base/const/intervals';
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
+import { siteAnswered } from '@extension-base/services/request-service/siteApprovals';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { siteError, SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
@@ -367,8 +368,10 @@ export class EipService {
       signal
     );
 
-    if (signResult) return signResult.payload;
-    else throw new Error('Failed to sign message');
+    if (!signResult) throw new Error('Failed to sign message');
+    if (!signal?.aborted) siteAnswered(signResult);
+
+    return signResult.payload;
   }
 
   async evmSendTransaction(id: string, url: string, payload: RequestArguments, signal?: AbortSignal): Promise<string> {

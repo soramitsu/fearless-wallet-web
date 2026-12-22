@@ -4,7 +4,12 @@ import { checkIfDenied } from '@polkadot/phishing';
 import { tonStore } from '@extension-base/stores/TonStore';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import {
+  siteAnswered,
+  siteApprovalsInProgress,
+  siteTransactionsBeingSent,
+  untilSiteAnswered,
+} from '@extension-base/services/request-service/siteApprovals';
 import { PROVIDER_ERROR } from '@extension-base/utils/jsonRpc';
 import { siteError } from '@extension-base/utils/siteErrors';
 import { TonProviderError } from '@extension-base/services/ton-provider';
@@ -370,6 +375,7 @@ export class TonConnectService {
     );
 
     if (response.method !== 'sendTransaction') throw new Error('Unexpected TON signing response');
+    if (!signal?.aborted) siteAnswered(response);
 
     return response.boc;
   }
@@ -561,12 +567,14 @@ export class TonConnectService {
       if (!transaction) throw new Error('Missing transaction');
       if (transaction.validUntil !== undefined && transaction.validUntil <= this.now()) throw new Error('The request has expired');
 
-      const boc = await sendTonConnectTransaction(this.state, session.address, transaction, () => {
+      const answer = { method: 'sendTransaction' as const, boc: '' };
+
+      answer.boc = await sendTonConnectTransaction(this.state, session.address, transaction, () => {
         assertCurrent();
         siteTransactionsBeingSent.add(request);
-      }, reportPrevious, this.now, session.network);
+      }, reportPrevious, () => untilSiteAnswered(answer), this.now, session.network);
 
-      return { method: 'sendTransaction', boc };
+      return answer;
     }
 
     const signDataRequest = request.signDataRequest as ParsedSignData;

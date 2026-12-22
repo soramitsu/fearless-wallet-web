@@ -4,6 +4,7 @@ import EvmRequestHandler from '@extension-base/services/request-service/handlers
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 import { captureMobileTransactionIntent } from '@extension-base/services/wallet-connect-service/mobileTransaction';
 import Extension from '@extension-base/background/handlers/Extension';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
 import type { EvmRequestPayload } from '@extension-base/services/request-service/types';
@@ -14,6 +15,7 @@ import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -69,6 +71,7 @@ const review = (tx: Record<string, unknown>) =>
   } as EvmRequestPayload);
 
 beforeEach(() => {
+  storedItems.clear();
   provider = evmProvider();
   handler = new EvmRequestHandler({ popupOpen: vi.fn(), updateIcon: vi.fn() } as unknown as RequestService);
   state = {

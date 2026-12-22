@@ -21,6 +21,7 @@ import { SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import { EipService } from '../../services/eip-service';
 import { createClusterBoundSolanaRpcClient } from '../../services/solana-rpc-service';
+import { siteAnswered } from '../../services/request-service/siteApprovals';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type State from '@extension-base/background/handlers/State';
 import type {
@@ -330,7 +331,7 @@ export default class Tabs {
     const rpcClient = createClusterBoundSolanaRpcClient({ network: 'mainnet' });
     const preflightCommitment = request.options?.preflightCommitment ?? 'confirmed';
 
-    return this.state.requestService.solanaRequestHandler.confirmSignAndSendTransaction(
+    const response = await this.state.requestService.solanaRequestHandler.confirmSignAndSendTransaction(
       url,
       request,
       await this.getAuthorizedSolanaAccount(url),
@@ -344,6 +345,10 @@ export default class Tabs {
       (messageBase64) => rpcClient.getFeeForMessage(messageBase64, preflightCommitment),
       signal
     );
+
+    if (!signal?.aborted) siteAnswered(response);
+
+    return response;
   }
 
   async solanaSignAllTransactions(url: string, request: SolanaSignAllTransactionsRequest, signal?: AbortSignal) {

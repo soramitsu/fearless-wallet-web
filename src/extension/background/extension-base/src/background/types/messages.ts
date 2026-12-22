@@ -485,7 +485,7 @@ export interface RequestSignatures {
     WalletConnectTransactionRequest[],
     WalletConnectTransactionRequest[]
   ];
-  'pri(walletConnect.request.approve)': [RequestApproveWalletConnect, boolean];
+  'pri(walletConnect.request.approve)': [RequestApproveWalletConnect, boolean | BasicTxResponse];
   'pri(walletConnect.request.reject)': [{ approvalId: string }, boolean];
 
   // Wallet Connect dApp

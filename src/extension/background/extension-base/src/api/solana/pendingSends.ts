@@ -2,6 +2,7 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { base58Decode, base58Encode } from '@polkadot/util-crypto';
 import { storage } from '@extension-base/stores/Storage';
 import { withJournalLock } from '@extension-base/stores/JournalLock';
+import { PreviousSendError, stopForPreviousSend, type ReportTransfer } from '@extension-base/api/previousSend';
 import { isConfirmedSolanaStatus } from '@extension-base/services/solana-rpc-service';
 import type { SolanaRpcClient, SolanaRpcNetwork } from '@extension-base/services/solana-rpc-service';
 import { parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
@@ -18,10 +19,13 @@ import { parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
  */
 export type SolanaPendingSend = {
   accountAddress: string;
-  // On-chain sender identity is shared by aliases of the same imported key.
+  // On-chain sender identity is shared by aliases of the same imported key. In a website's transaction the wallet can
+  // be another signer than the one that pays the fee.
   senderAddress?: string;
   createdAt: number;
   lastValidBlockHeight: number;
+  /** A website's transaction with a durable nonce: it can land after `lastValidBlockHeight` too. */
+  durable?: true;
   network: SolanaRpcNetwork;
   /** A node refused it, and the user was told that nothing was sent. It is not sent again. */
   refused?: true;
@@ -123,7 +127,7 @@ export const getDefaultSolanaPendingSendStore = (): SolanaPendingSendStore =>
  * flight while a second host can still check it: one host's "no trace" can
  * come from a backend that lacks the history, and releasing the record then
  * would let the next send pay again. Only a record too old (or undated) for
- * that check is unverified: it can be released so sends are never blocked for
+ * that check, or whose transaction does not expire, is unverified: it can be released so sends are never blocked for
  * good, but the transaction may have landed. A signature seen only at `processed` may still
  * be dropped with its fork and land later, so it stays in flight. Lookup
  * failures keep a record in flight. In-flight transactions are rebroadcast
@@ -160,7 +164,7 @@ export async function resolveSolanaPendingSends(
       else if (resolution?.state !== 'expired') {
         unresolved.push(record);
         if (!record.refused) inFlight.push(record);
-      } else if (!isCheckableSolanaExpiry(record.createdAt, judgedAt)) unverified.push(record);
+      } else if (record.durable || !isCheckableSolanaExpiry(record.createdAt, judgedAt)) unverified.push(record);
       else (isCorroboratedSolanaExpiry(resolution.provingHosts, record.createdAt, judgedAt) ? resolved : unresolved).push(record);
     });
 
@@ -183,16 +187,59 @@ export async function resolveSolanaPendingSends(
   }
 }
 
-// Legacy records did not store a canonical sender. The signed message carries
-// its fee payer; verify the envelope instead of trusting its old UI account ID.
-export function legacySolanaPendingSender(record: SolanaPendingSend): string | undefined {
+/**
+ * The account a record belongs to: its `senderAddress`, or the fee payer for a legacy record, which did not store one.
+ * The signed message names its signers, so the envelope is verified instead of trusting the record. Undefined when it
+ * does not match.
+ */
+export function solanaPendingSender(record: SolanaPendingSend): string | undefined {
   try {
     const bytes = Uint8Array.from(atob(record.transactionBase64), char => char.charCodeAt(0));
     const parsed = parseSolanaSerializedTransaction(bytes);
-    const signature = bytes.slice(parsed.signaturesOffset, parsed.signaturesOffset + 64);
-    const sender = parsed.accountKeys[0];
-    if (base58Encode(signature) !== record.signature || !ed25519.verify(signature, parsed.messageBytes, base58Decode(sender)))
+    const signatureOf = (index: number) =>
+      bytes.slice(parsed.signaturesOffset + index * 64, parsed.signaturesOffset + (index + 1) * 64);
+    const sender = record.senderAddress ?? parsed.accountKeys[0];
+    const signer = parsed.accountKeys.indexOf(sender);
+    if (base58Encode(signatureOf(0)) !== record.signature || signer < 0 || signer >= parsed.requiredSignatures ||
+      !ed25519.verify(signatureOf(signer), parsed.messageBytes, base58Decode(sender)))
       return undefined;
     return sender;
   } catch { return undefined; }
+}
+
+/**
+ * Stops a new send of the account while an earlier one may still land, and once to say that an earlier one did, or may
+ * have. `report` tells the page of that; the record goes only once the page has shown it.
+ */
+export async function requireSettledSolanaSends({ store, network, sender, client, assertCurrent, report, now }: {
+  store: SolanaPendingSendStore;
+  network: SolanaRpcNetwork;
+  sender: string;
+  client: SolanaPendingSendClient;
+  assertCurrent: () => void;
+  report: ReportTransfer | undefined;
+  now: () => number;
+}): Promise<void> {
+  const records = (await store.list()).filter(record => record.network === network);
+  const senders = new Map(records.map(record => [record, solanaPendingSender(record)]));
+  const forget = (sends: SolanaPendingSend[]) => store.remove(sends.map(({ signature }) => signature), network);
+  const requireSettled = async (sends: SolanaPendingSend[], rebroadcast: boolean) => {
+    const { paid, resolved, unresolved, unverified } = await resolveSolanaPendingSends(sends, client, assertCurrent, rebroadcast, now);
+
+    if (resolved.length) await forget(resolved);
+    // A Solana transaction cannot conflict with an earlier one, so a new send waits
+    // until the previous one has landed or expired.
+    if (unresolved.length) throw new PreviousSendError('solana_previous_send_pending', unresolved[0].signature);
+    // An earlier send too old (or undated) for its expiry to be corroborated may have landed. Its record is released
+    // so sends are never blocked for good, but this send stops: the user checks the history before sending again.
+    if (unverified.length) await stopForPreviousSend('solana_previous_send_unverified', report, () => forget(unverified));
+    // Its result never reached the user, who may be about to pay the same again: say so once, then the next send goes.
+    if (paid.length)
+      await stopForPreviousSend('solana_previous_send_confirmed', report, () => forget([paid[0]]), paid[0].signature);
+  };
+
+  // Unknown legacy ownership may be resolved by reads, never by rebroadcast
+  // from a different selected account. An unresolved record blocks new sends.
+  await requireSettled(records.filter(record => senders.get(record) === undefined), false);
+  await requireSettled(records.filter(record => senders.get(record) === sender), true);
 }

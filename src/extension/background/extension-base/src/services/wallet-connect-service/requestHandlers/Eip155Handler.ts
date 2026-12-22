@@ -1,5 +1,6 @@
 import { formatJsonRpcError, formatJsonRpcResult } from '@extension-base/utils/jsonRpc';
 import { siteError } from '@extension-base/utils/siteErrors';
+import { siteAnswered } from '@extension-base/services/request-service/siteApprovals';
 import { captureWalletConnectSigningContext } from '../signingContext';
 import { EIP155_SIGNING_METHODS } from '../types';
 import type { WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
@@ -28,16 +29,23 @@ export class Eip155RequestHandler {
         throw new Error('WalletConnect context changed before review');
       return this.state.requestService.evmRequestHandler
         .onWCSign(snapshot, context)
-        .then(({ payload }) => {
-          // A sent transaction's hash goes back to the session that asked, whatever changed after the broadcast:
-          // told the request failed, the dApp could send the amount again with a fresh nonce. A signature has not
-          // been used yet, so it is released only while the reviewed context still holds.
-          if (snapshot.params.request.method !== EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
-            const current = captureWalletConnectSigningContext(this.state, snapshot);
-            if (JSON.stringify(current) !== JSON.stringify(context))
-              throw new Error('WalletConnect context changed before response');
-          }
-          return this.walletConnectService.responseRequest({ topic, response: formatJsonRpcResult(id, payload) });
+        .then((result) => {
+          const answer = () =>
+            this.walletConnectService.responseRequest({ topic, response: formatJsonRpcResult(id, result.payload) });
+
+          // A sent transaction's hash goes back to the session that asked, whatever changed after the broadcast, and
+          // even when the relay did not take it at once: told the request failed, the dApp could send the amount again.
+          // A signature has not been used yet, so it is released only while the reviewed context still holds.
+          if (snapshot.params.request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION)
+            return answer().catch(answer).then(
+              () => siteAnswered(result),
+              () => console.error('Could not answer a WalletConnect request')
+            );
+          const current = captureWalletConnectSigningContext(this.state, snapshot);
+          if (JSON.stringify(current) !== JSON.stringify(context))
+            throw new Error('WalletConnect context changed before response');
+
+          return answer();
         })
         .catch((error) => this.handleError(snapshot, error));
     };

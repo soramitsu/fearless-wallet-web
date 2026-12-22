@@ -328,8 +328,8 @@ function previousSendSettled({ landed, cancelled, unverified }: Told): EvmPrevio
  * Resolves the account's earlier send on the chain before a new one is signed (`settleEvmInDoubtSend`). While the
  * earlier send can still be included, only the same call goes on, with its nonce, and only while the record holds no
  * cancel that may be included; any other send is refused. After a send that the node only refused, every call goes on
- * with its nonce, unless the node has a transaction waiting there. A success is reported once: as this send's outcome for the same call, otherwise
- * by refusing this send. An included cancel, and a used nonce that no receipt explains, are reported once, by refusing
+ * with its nonce, unless the node has a transaction waiting there. A success is reported once: as this send's outcome
+ * for the same call, unless a website asked for it, otherwise by refusing this send. An included cancel, and a used nonce that no receipt explains, are reported once, by refusing
  * this send, even for the same call. `report` tells the page: the hash of a success of the same call, or the refusal.
  * Until the page has shown it the record stays, and the next send says it again. Any lookup failure signs nothing and
  * keeps the record.
@@ -338,7 +338,9 @@ export async function resolveEvmInDoubtSend(
   store: EvmInDoubtSendStore,
   call: EvmInDoubtCall,
   client: EvmInDoubtClient,
-  report?: (answer: string | EvmPreviousSendError) => Shown
+  report?: (answer: string | EvmPreviousSendError) => Shown,
+  /** Whether this send may be the earlier one asked for again. A website's request is always one of its own. */
+  isRetry = true
 ): Promise<EvmInDoubtResolution> {
   const record = (await store.list()).find((entry) => sameAccount(entry, call.owner, call.chainId));
 
@@ -349,7 +351,7 @@ export async function resolveEvmInDoubtSend(
   let answer: string | EvmPreviousSendError | undefined;
   const outcome = await settleEvmInDoubtSend(store, record, client, sameCall, (settled) => {
     // A refused transaction can have paid another call, and the user was told that it failed.
-    answer = sameCall && settled.landed !== undefined && !isRefused(record, settled.landed)
+    answer = isRetry && sameCall && settled.landed !== undefined && !isRefused(record, settled.landed)
       ? settled.landed : previousSendSettled(settled);
 
     return answer === undefined ? NOTHING_TO_TELL : report?.(answer);

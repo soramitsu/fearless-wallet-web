@@ -7,6 +7,7 @@ import EvmRequestHandler from '@extension-base/services/request-service/handlers
 import { Eip155RequestHandler } from '@extension-base/services/wallet-connect-service/requestHandlers/Eip155Handler';
 import Extension from '@extension-base/background/handlers/Extension';
 import { sessionStorage } from '../helpers/session-storage';
+import { storedItems } from './helpers/memoryStorage';
 import type { WcSession, WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
@@ -15,6 +16,7 @@ import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', async () => ({
   chrome: (await import('../helpers/session-storage')).sessionStorage.chrome,
@@ -44,6 +46,7 @@ const event = (method = 'personal_sign', params: unknown[] = ['0x1234', address]
     verifyContext: { verified: { origin: 'https://public.example', validation: 'VALID', verifyUrl: '' } },
   }) as WcSessionRequestEvent;
 beforeEach(async () => {
+  storedItems.clear();
   await new WalletConnectRetiredSessions().readTopics();
   sessionStorage.data = {};
   vi.mocked(checkIfDenied).mockResolvedValue(false);

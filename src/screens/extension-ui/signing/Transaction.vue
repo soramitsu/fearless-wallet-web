@@ -274,7 +274,7 @@ import {
 
 const props = defineProps<{
   walletConnect?: boolean;
-  approveWalletConnect?: (address: string, approvalId: string) => Promise<boolean>;
+  approveWalletConnect?: (address: string, approvalId: string) => Promise<boolean | BasicTxResponse>;
   rejectWalletConnect?: (approvalId: string) => Promise<boolean>;
 }>();
 const extensionStore = useExtensionStore();

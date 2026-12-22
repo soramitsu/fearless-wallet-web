@@ -32,7 +32,13 @@ vi.mock('@extension-base/api/substrate/typeRegistry', () => ({}));
 vi.mock('@extension-base/api/ton/transfer', () => ({}));
 vi.mock('@extension-base/services/wallet-connect-service/utils', () => ({}));
 vi.mock('@extension-base/services/wallet-connect-service/consts', () => ({}));
+// How an approval is held and recorded is tested in site-send-journal.spec.ts.
+vi.mock('@extension-base/api/solana/siteSend', () => ({
+  withSiteSolanaSend: (_options: unknown, approve: (send: unknown) => unknown) =>
+    approve((_transaction: string, beforeSend: () => void, send: () => unknown) => { beforeSend(); return send(); }),
+}));
 vi.mock('@extension-base/services/request-service/handlers/solanaSigning', () => ({
+  findSolanaSigningAccount: () => undefined,
   resolveSolanaSignAndSendTransaction,
   resolveSolanaSigning,
 }));

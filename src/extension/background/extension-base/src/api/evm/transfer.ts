@@ -8,6 +8,7 @@ import {
   EvmPreviousSendError,
   type EvmInDoubtCall,
   type EvmInDoubtClient,
+  type EvmInDoubtResolution,
   type EvmInDoubtSend,
   type EvmInDoubtSendStore,
   getDefaultEvmInDoubtSendStore,
@@ -15,7 +16,7 @@ import {
   resolveEvmInDoubtSend,
 } from '@extension-base/api/evm/inDoubtSends';
 import { carriedNodeError } from '@extension-base/api/evm/nodeErrorAnswer';
-import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, WebSocketProvider, ZeroAddress, getAddress, isError, parseEther, parseUnits } from 'ethers';
+import { type TransactionRequest, Interface, Transaction, VoidSigner, Wallet, WebSocketProvider, ZeroAddress, getAddress, getNumber, hexlify, isError, parseEther, parseUnits } from 'ethers';
 import { type BasicTxError, type BasicTxResponse, type EvmProvider, TransferErrorCode } from '@extension-base/background/types/types';
 import { state } from '@extension-base/background/handlers';
 import { type BalanceItem } from '@extension-base/api/evm/types';
@@ -187,10 +188,10 @@ async function sendEvmTransaction(api: EvmProvider, networkKey: string, serializ
 }
 
 /**
- * Sends a transaction a site asked for and returns its hash. Only the node's refusal throws: after any other failure
- * the network may have the transaction, and a site told it failed may send it again with a fresh nonce.
+ * Sends a transaction signed and recorded elsewhere and returns its hash. Only the node's refusal throws: after any other
+ * failure the network may have the transaction.
  */
-export async function sendDappEvmTransaction(api: EvmProvider, signed: string): Promise<string> {
+export async function sendSignedEvmTransaction(api: EvmProvider, signed: string): Promise<string> {
   const hash = Transaction.from(signed).hash!;
 
   try {
@@ -290,6 +291,51 @@ export function evmPreviousSendResponse(
     : { status: false, transactionHash: error.transactionHash, errors };
 }
 
+type Resolved = Extract<EvmInDoubtResolution, { kind: 'none' | 'pinned' }>;
+
+/**
+ * Sends a signed transaction of `call`, after what `resolveEvmInDoubtSend` found. It is recorded before it leaves the
+ * wallet, so that a worker stopped meanwhile still remembers it; with unchanged fees the retry of a pinned send is the
+ * earlier transaction itself, whose record must stay. Throws only when `beforeSend` does or the node refused it and no
+ * earlier transaction with its nonce is in doubt. `forget` drops the record of every transaction with its nonce.
+ */
+async function recordAndSend(
+  { api, networkKey, call, inDoubt }: { api: EvmProvider; networkKey: string; call: EvmInDoubtCall; inDoubt: EvmInDoubtSendStore },
+  previous: Resolved,
+  transaction: Transaction,
+  beforeSend: () => void
+): Promise<{ accepted: boolean; transactionHash: string; forget: () => Promise<void> }> {
+  const transactionHash = transaction.hash!;
+  const earlier = previous.kind === 'pinned' ? previous.hashes : [];
+  const isNew = !earlier.includes(transactionHash);
+  const inDoubtBefore = previous.kind === 'pinned' && !previous.refused;
+  const forget = (hashes: string[]) => inDoubt.remove(call.owner, call.chainId, hashes).catch(() => undefined);
+  const refuse = () => inDoubt.refuse(call.owner, call.chainId, transactionHash).catch(() => undefined);
+  const forgetAll = () => forget([transactionHash, ...earlier]);
+
+  await inDoubt.add(call, transaction.nonce, transactionHash, Date.now());
+  try {
+    beforeSend();
+  } catch (error) {
+    if (isNew) await forget([transactionHash]);
+    else if (!inDoubtBefore) await refuse();
+    throw error;
+  }
+
+  try {
+    return { accepted: await sendEvmTransaction(api, networkKey, transaction.serialized, transactionHash), transactionHash, forget: forgetAll };
+  } catch (error) {
+    // The node refused this transaction. An earlier one with its nonce may still be included, and so may this one.
+    if (isNew || !inDoubtBefore) await refuse();
+    if (previous.kind === 'pinned' && !previous.refused) return { accepted: false, transactionHash: previous.hash, forget: forgetAll };
+    throw error;
+  }
+}
+
+/** One send of the account on the chain at a time in this worker; the record orders sends across restarts. */
+const withEvmAccount = <T>({ owner, chainId }: Pick<EvmInDoubtCall, 'owner' | 'chainId'>, send: () => Promise<T>): Promise<T> =>
+  withLocalTransferLock(JSON.stringify(['evm', owner, chainId]), EVM_PREVIOUS_SEND_PENDING, send);
+
 /**
  * Signs and sends the reviewed call. A send whose outcome stays unknown is remembered (`inDoubtSends.ts`). Until it is
  * resolved, the account sends nothing else on the chain, and the same call is signed again only with its nonce, so the
@@ -335,15 +381,12 @@ export async function signAndSendEvmTransaction({
     call: { to: expected.to, value: expected.value.toString(), data: expected.data },
   };
 
-  // One send of the account on the chain at a time in this worker; the record orders sends across restarts.
-  const account = JSON.stringify(['evm', call.owner, call.chainId]);
-  return withLocalTransferLock(account, EVM_PREVIOUS_SEND_PENDING, async (): Promise<EvmSendResult> => {
+  return withEvmAccount(call, async (): Promise<EvmSendResult> => {
     const previous = await resolveEvmInDoubtSend(inDoubt, call, inDoubtClient(web3Api, expected.owner), (answer) =>
       report?.(typeof answer === 'string' ? { status: true, transactionHash: answer }
         : evmPreviousSendResponse(answer, TransferErrorCode.TRANSFER_ERROR)));
     if (previous.kind === 'landed') return { accepted: true, transactionHash: previous.hash, landed: true };
     if (previous.kind === 'pinned') expected.nonce = previous.nonce;
-    const earlier = previous.kind === 'pinned' ? previous.hashes : [];
     // Population only requires the public address. Even a late provider
     // response after a timeout has no handle to unlock or export a key.
     const signer = new VoidSigner(expected.owner, web3Api);
@@ -359,39 +402,89 @@ export async function signAndSendEvmTransaction({
     finalGuard?.();
     transaction.signature = signCheckedCall(expected.owner, digest, acquireKey, finalGuard);
     finalGuard?.();
-    const transactionHash = transaction.hash!;
 
-    // Recorded before it leaves the wallet, so that a worker stopped meanwhile still remembers it. With unchanged fees
-    // the retry of a pinned send is the earlier transaction itself, whose record must stay.
-    const forget = (hashes: string[]) => inDoubt.remove(call.owner, call.chainId, hashes).catch(() => undefined);
-    const refuse = () => inDoubt.refuse(call.owner, call.chainId, transactionHash).catch(() => undefined);
-    const isNew = !earlier.includes(transactionHash);
-    const inDoubtBefore = previous.kind === 'pinned' && !previous.refused;
-    await inDoubt.add(call, transaction.nonce, transactionHash, Date.now());
-    try {
-      finalGuard?.();
-    } catch (error) {
-      if (isNew) await forget([transactionHash]);
-      else if (!inDoubtBefore) await refuse();
-      throw error;
-    }
-
-    let accepted: boolean;
-    try {
-      accepted = await sendEvmTransaction(web3Api, networkKey, transaction.serialized, transactionHash);
-    } catch (error) {
-      // The node refused this transaction. An earlier one with its nonce may still be included, and so may this one.
-      if (isNew || !inDoubtBefore) await refuse();
-      if (inDoubtBefore) return { accepted: false, transactionHash: previous.hash };
-      throw error;
-    }
+    const { accepted, transactionHash, forget } =
+      await recordAndSend({ api: web3Api, networkKey, call, inDoubt }, previous, transaction, () => finalGuard?.());
     if (!accepted) return { accepted, transactionHash };
 
     // Either transaction of a pinned nonce has the same effect, and only one can be included.
     const confirmation = confirm ? await confirm(transactionHash).catch((): EvmSendConfirmation => 'unknown') : undefined;
     const shown = report?.({ status: true });
-    if (confirmation !== 'unknown') await forgetOnceShown(shown, () => forget([transactionHash, ...earlier]));
+    if (confirmation !== 'unknown') await forgetOnceShown(shown, forget);
     return confirmation ? { accepted, transactionHash, confirmation } : { accepted, transactionHash };
+  });
+}
+
+/**
+ * Signs and sends a transaction that a website asked for, and returns the hash the website follows. The account keeps
+ * one record on the chain for these and for the wallet's own sends: an earlier one that may still be included, or that
+ * went through without the user knowing, stops this one before it is signed, with an `EvmPreviousSendError`. `report`
+ * names who tells the user: of an earlier send, the approval window; of this one, the website, once it has the answer.
+ * `beforeSend` runs right before the transaction leaves: what is thrown after it is the node's refusal.
+ */
+export async function signAndSendSiteEvmTransaction({
+  api,
+  networkKey,
+  owner,
+  tx,
+  acquireKey,
+  assertCurrent,
+  beforeSend,
+  report,
+  inDoubt = getDefaultEvmInDoubtSendStore(),
+}: {
+  api: EvmProvider;
+  networkKey: string;
+  owner: string;
+  /** The website's transaction (`evmTransaction`), with the chain ID of the reviewed network. */
+  tx: TransactionRequest & { chainId: bigint };
+  acquireKey: () => string;
+  assertCurrent: () => void;
+  beforeSend: () => void;
+  report: (previous?: EvmPreviousSendError) => Shown;
+  inDoubt?: EvmInDoubtSendStore;
+}): Promise<string> {
+  const call: EvmInDoubtCall = {
+    owner: getAddress(owner),
+    chainId: tx.chainId.toString(),
+    call: {
+      // A contract creation has no recipient; no call goes to the zero address by accident.
+      to: tx.to == null ? ZeroAddress : getAddress(tx.to as string),
+      value: BigInt(tx.value ?? 0n).toString(),
+      data: hexlify(tx.data ?? '0x'),
+    },
+  };
+  const requested = tx.nonce == null ? undefined : getNumber(tx.nonce);
+
+  return withEvmAccount(call, async () => {
+    const client = inDoubtClient(api, call.owner);
+    const previous = await resolveEvmInDoubtSend(inDoubt, call, client, (answer) => report(answer as EvmPreviousSendError), false);
+    assertCurrent();
+    if (previous.kind === 'landed') throw new Error('transfer_failed');
+    // With the website's own nonce, both could be included.
+    if (previous.kind === 'pinned' && requested !== undefined && requested !== previous.nonce)
+      throw new EvmPreviousSendError(EVM_PREVIOUS_SEND_PENDING, previous.hash, false);
+    // The network would never include it, and its record would later say that it may have gone through.
+    if (requested !== undefined && requested < await client.latestNonce()) throw new Error('nonce too low');
+
+    // Complete every nonce, gas and fee read without a private key: a revoked grant or a replaced provider cannot be
+    // carried through population.
+    const populated = await prepareWithin(new VoidSigner(call.owner, api).populateTransaction(
+      previous.kind === 'pinned' ? { ...tx, nonce: previous.nonce } : tx));
+    assertCurrent();
+    const signer = new Wallet(acquireKey());
+    if (signer.address !== call.owner) throw new Error('Exported key does not match the reviewed account');
+    const transaction = Transaction.from(await signer.signTransaction(populated));
+    if (previous.kind === 'pinned' && transaction.nonce !== previous.nonce) throw new Error('transfer_failed');
+    assertCurrent();
+
+    const { accepted, transactionHash, forget } = await recordAndSend({ api, networkKey, call, inDoubt }, previous, transaction, beforeSend);
+    // The website follows one hash. When another transaction has the same nonce, that one may be included instead, so
+    // the record stays: the next send says which.
+    if (accepted && (previous.kind === 'none' || previous.hashes.every((hash) => hash === transactionHash)))
+      await forgetOnceShown(report(), forget);
+
+    return transactionHash;
   });
 }
 

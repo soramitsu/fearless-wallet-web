@@ -219,7 +219,6 @@ const REFUSED = [
   'WalletConnect signing request has expired',
   'WalletConnect signing session changed; request approval again',
   'WalletConnect signing topic is unavailable',
-  'WalletConnect submission was refused',
 ];
 
 /** Each text with the code a site gets for it. */

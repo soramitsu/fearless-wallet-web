@@ -4,7 +4,7 @@ import { validatePolkadotSigningContext } from '@extension-base/services/wallet-
 import { chrome } from '@extension-base/utils/crossenv';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import { type UntilShown } from '@extension-base/utils/onceShown';
-import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
+import { stoppedByPreviousSend, type ReportTransfer } from '@extension-base/api/previousSend';
 import { checkIfDenied } from '@polkadot/phishing';
 import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
@@ -12,14 +12,14 @@ import {
   assertSubstrateSigningPair,
   validateSubstrateSigningAccount,
 } from '@extension-base/services/request-service/handlers/substrateSigningAccount';
-import { ethers, formatUnits, VoidSigner, Wallet } from 'ethers';
+import { ethers, formatUnits, Wallet } from 'ethers';
 import {
   cancelEvmInDoubtSend,
   evmPreviousSendResponse,
   makeEVMTransfer,
   quoteEvmCancel,
   quoteEVMTransfer,
-  sendDappEvmTransaction,
+  signAndSendSiteEvmTransaction,
 } from '@extension-base/api/evm/transfer';
 import { EVM_NO_PREVIOUS_SEND, EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
 import { currentEvmAsset, reviewedEvmAsset } from '@extension-base/api/evm/assetReview';
@@ -43,6 +43,7 @@ import {
   quoteSolanaTransfer,
   SolanaTransactionStatusUnknownError,
 } from '@extension-base/api/solana/transfer';
+import { withSiteSolanaSend } from '@extension-base/api/solana/siteSend';
 import { estimateFee, makeTransfer } from '@extension-base/api/substrate/transfer';
 import { assertSubstrateSendAvailable } from '@extension-base/api/substrate/shared/sendsInDoubt';
 import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
@@ -85,10 +86,16 @@ import {
   walletConnectNamespaceMethods,
 } from '@extension-base/services/wallet-connect-service/consts';
 import {
+  findSolanaSigningAccount,
   resolveSolanaSignAndSendTransaction,
   resolveSolanaSigning,
 } from '@extension-base/services/request-service/handlers/solanaSigning';
-import { siteApprovalsInProgress, sitePagesGone, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import {
+  siteApprovalsInProgress,
+  sitePagesGone,
+  siteTransactionsBeingSent,
+  untilSiteAnswered,
+} from '@extension-base/services/request-service/siteApprovals';
 import { createClusterBoundSolanaRpcClient } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
@@ -127,7 +134,7 @@ import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceipt
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
-import { reportsPreviousTonSend, TonPreviousSendPendingError, TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
+import { TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
@@ -227,7 +234,10 @@ import type {
   RequestGetHistory,
   RequestTotalBalances,
   RequestPortfolioHoldings,
+  EvmProvider,
+  ResponseSigning,
 } from '@extension-base/background/types/types';
+import type { SolanaSignAndSendTransactionResponse } from '@extension-base/page/types';
 import type {
   PoolsParamsRequest,
   MakePoolsRequest,
@@ -886,7 +896,58 @@ export default class Extension extends FWExtensionBase {
     this.state.updateServiceInfo();
   }
 
-  async signEvmApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * Signs and sends the transaction of an approval, injected or WalletConnect, in one journal with the wallet's own
+   * sends. When an earlier send of the account may still go through, or did and nobody was told, nothing is signed and
+   * this answers with that: the approval window says it, and the request waits there for the user to approve it again
+   * or to reject it. False when the node refused the transaction.
+   */
+  private async sendSiteEvmTransaction({ provider, network, owner, txData, assertCurrent, markSubmitting, answerId, request, untilShown }: {
+    provider: EvmProvider;
+    network: { name: string; chainId: string };
+    owner: string;
+    txData: ethers.TransactionRequest;
+    assertCurrent: () => void;
+    markSubmitting: () => void;
+    answerId: string;
+    request: { resolve(result: ResponseSigning): void; reject(error: Error): void };
+    untilShown?: () => UntilShown;
+  }): Promise<boolean | BasicTxResponse> {
+    const answer: ResponseSigning = { id: answerId, payload: '0x' };
+    let submitted = false;
+
+    try {
+      answer.payload = (await signAndSendSiteEvmTransaction({
+        api: provider,
+        networkKey: network.name,
+        owner,
+        tx: { ...txData, chainId: BigInt(network.chainId) },
+        acquireKey: () => this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey,
+        assertCurrent,
+        beforeSend: () => {
+          assertCurrent();
+          markSubmitting();
+          submitted = true;
+        },
+        report: (previous) => (previous ? untilShown?.() : untilSiteAnswered(answer)),
+      })) as HexString;
+    } catch (error) {
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop) return stop;
+      if (!submitted) throw error;
+      // The site gets the hash of a transaction the network may have: told it failed, it could ask for the amount again.
+      // Only the node's refusal ends here.
+      request.reject(error instanceof Error ? error : new Error('EVM submission was refused'));
+
+      return false;
+    }
+    request.resolve(answer);
+
+    return true;
+  }
+
+  async signEvmApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const queued = this.state.requestService.getSignRequest(id, 'evm');
     assert(queued, 'Unable to find request');
     this.assertNormalWalletUse(queued.account.address);
@@ -957,52 +1018,44 @@ export default class Extension extends FWExtensionBase {
       const typed = request.method.startsWith('eth_signTypedData') ? evmTypedData(request.method, params) : undefined;
       const txData =
         request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION ? evmTransaction(params[0]) : undefined;
-      let populated: ethers.TransactionRequest | undefined;
-      if (request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
+      if (txData) {
         if (!provider || (await provider.getNetwork()).chainId !== BigInt(request.network.chainId)) {
           throw new Error('EVM provider does not match the reviewed network');
         }
         assertProviderCurrent();
-        // Complete every nonce/gas/fee await without a private key. A revoked
-        // grant or replaced provider cannot be carried through population.
-        populated = await new VoidSigner(address, provider).populateTransaction({
-          ...txData,
-          chainId: BigInt(request.network.chainId),
+
+        return await this.sendSiteEvmTransaction({
+          provider,
+          network: request.network,
+          owner: address,
+          txData,
+          assertCurrent: assertProviderCurrent,
+          markSubmitting: () => handler.markEvmSubmitting(request),
+          answerId: request.id,
+          request,
+          untilShown,
         });
-        assertProviderCurrent();
       }
       const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address });
       const signer = new Wallet(privateKey);
       if (signer.address.toLowerCase() !== address.toLowerCase())
         throw new Error('Exported key does not match the reviewed account');
-      if (request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
-        const signed = await signer.signTransaction(populated!);
-        assertProviderCurrent();
-        handler.markEvmSubmitting(request);
-        try {
-          // Only the node's refusal fails the request. The site gets the hash of a transaction the network may
-          // have: told it failed, it could send the amount again with a fresh nonce.
-          const hash = await sendDappEvmTransaction(provider!, signed);
-          request.resolve({ id: request.id, payload: hash as HexString });
-        } catch (error) {
-          // The node refused the transaction, so nothing was sent. Settle this intent.
-          request.reject(error instanceof Error ? error : new Error('EVM submission was refused'));
-          return false;
-        }
-      } else {
-        const signature = await (typed
-          ? signer.signTypedData(typed.domain, typed.types, typed.message)
-          : signer.signMessage(evmMessageBytes(request.method, params)));
-        assertCurrent();
-        request.resolve({ id: request.id, payload: signature as HexString });
-      }
+      const signature = await (typed
+        ? signer.signTypedData(typed.domain, typed.types, typed.message)
+        : signer.signMessage(evmMessageBytes(request.method, params)));
+      assertCurrent();
+      request.resolve({ id: request.id, payload: signature as HexString });
       return true;
     } finally {
       handler.releaseEvmSignRequest(request);
     }
   }
 
-  async signSolanaApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * A Solana request the popup showed. A sign-and-send shares one journal with the wallet's own sends: see
+   * `sendSiteEvmTransaction` for what it answers when an earlier send stops it.
+   */
+  async signSolanaApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const request = this.state.requestService.getSignRequest(id, 'solana') as SolanaRequestsSubjectPayload | undefined;
 
     assert(request, 'Unable to find request');
@@ -1030,33 +1083,54 @@ export default class Extension extends FWExtensionBase {
       this.assertNonEvmSigningAuthorization(request);
       const accounts = this.state.keyringService.getAllAccounts();
 
-      const response =
-        request.method === 'signAndSendTransaction'
-          ? await resolveSolanaSignAndSendTransaction({
-              accounts,
-              broadcastTransaction: (transactionBase64, options) => {
-                this.assertNonEvmSigningAuthorization(request);
-                // Locking or resetting the wallet cancels a request before it is sent, and only then.
-                if (this.state.requestService.getSignRequest(id, 'solana') !== request) {
-                  throw new Error('Solana signing request was cancelled');
-                }
+      if (request.method === 'signAndSendTransaction') {
+        const client = createClusterBoundSolanaRpcClient({ network: 'mainnet' });
+        const answer = {} as SolanaSignAndSendTransactionResponse;
+        const assertCurrent = () => {
+          this.assertNonEvmSigningAuthorization(request);
+          // Locking or resetting the wallet cancels a request before it is sent, and only then.
+          if (this.state.requestService.getSignRequest(id, 'solana') !== request)
+            throw new Error('Solana signing request was cancelled');
+        };
+
+        Object.assign(answer, await withSiteSolanaSend(
+          {
+            client,
+            network: 'mainnet',
+            accountAddress: findSolanaSigningAccount(accounts, request.account.address)?.address ?? request.account.address,
+            senderAddress: request.account.address,
+            assertCurrent,
+            report: (previous) => (previous ? untilShown?.() : untilSiteAnswered(answer)),
+          },
+          (sendRecorded) => resolveSolanaSignAndSendTransaction({
+            accounts,
+            broadcastTransaction: (transactionBase64, options) => sendRecorded(
+              transactionBase64,
+              () => {
+                assertCurrent();
                 siteTransactionsBeingSent.add(request);
-                return createClusterBoundSolanaRpcClient({ network: 'mainnet' }).sendRawTransaction(transactionBase64, options);
               },
-              exportMnemonic,
-              request,
-            })
-          : resolveSolanaSigning({
-              accounts,
-              exportMnemonic,
-              request,
-            });
+              () => client.sendRawTransaction(transactionBase64, options)
+            ),
+            exportMnemonic,
+            request,
+          })
+        ));
+        // Sent: the site gets the signature whatever changed since. Told it failed, it could ask for the amount again.
+        request.resolve(answer);
+
+        return true;
+      }
+      const response = resolveSolanaSigning({ accounts, exportMnemonic, request });
 
       this.assertNonEvmSigningAuthorization(request);
       request.resolve(response);
 
       return true;
     } catch (error) {
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop && this.state.requestService.getSignRequest(id, 'solana') === request && !sitePagesGone.has(request)) return stop;
       if (this.state.requestService.getSignRequest(id, 'solana') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign Solana request'));
       // The popup says signing is paused; the request already ended as a Reject.
@@ -1093,12 +1167,9 @@ export default class Extension extends FWExtensionBase {
 
       return true;
     } catch (error) {
-      if (this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request)) {
-        if (reportsPreviousTonSend(error) || error instanceof TonPreviousSendPendingError) return previousSendResponse(error);
-        // No hash: another transfer of the wallet is being sent, or the records cannot be read.
-        if (error instanceof Error && error.message === 'ton_previous_send_pending')
-          return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: error.message }] };
-      }
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop && this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request)) return stop;
       if (this.state.requestService.getSignRequest(id, 'ton') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign TON request'));
       if (error instanceof DappSigningPausedError) throw error;
@@ -1146,9 +1217,9 @@ export default class Extension extends FWExtensionBase {
 
     assert(queued, 'Unable to find request');
 
-    if (isSolanaSignRequest(queued)) return this.signSolanaApprove({ id });
+    if (isSolanaSignRequest(queued)) return this.signSolanaApprove({ id }, untilShown);
     if (isTonSignRequest(queued)) return this.signTonApprove({ id }, untilShown);
-    if (isEvmSignRequest(queued)) return this.signEvmApprove({ id }); // sign evm requests
+    if (isEvmSignRequest(queued)) return this.signEvmApprove({ id }, untilShown); // sign evm requests
 
     this.assertNormalWalletUse(queued.account.address);
     if (this.pendingSiteApprovals.has(queued)) throw new Error('Signing approval already pending');
@@ -3081,7 +3152,10 @@ export default class Extension extends FWExtensionBase {
     return this.state.requestService.signWcSubject.value;
   }
 
-  async wcRequestApprove({ address, approvalId }: RequestApproveWalletConnect) {
+  async wcRequestApprove(
+    { address, approvalId }: RequestApproveWalletConnect,
+    untilShown?: () => UntilShown
+  ): Promise<boolean | BasicTxResponse> {
     this.assertNormalWalletUse(address);
     const resolvedSigner = this.state.keyringService.getEthereumAddress(this.state.keyringService.getSubstrateAddress(address));
     this.assertNormalWalletUse(resolvedSigner);
@@ -3121,40 +3195,29 @@ export default class Extension extends FWExtensionBase {
         if (this.state.getEvmApi(context.network.name)?.api !== provider)
           throw new Error('WalletConnect provider changed before approval');
       };
-      let populated: ethers.TransactionRequest | undefined;
       if (txData) {
         if (!provider || (await provider.getNetwork()).chainId !== BigInt(context.network.chainId))
           throw new Error('WalletConnect provider does not match the reviewed network');
         assertProviderCurrent();
-        // Population awaits nonce, gas and fee RPCs. Keep those awaits before
-        // private-key access, then revalidate the grant and provider again.
-        populated = await new VoidSigner(ethereumAddress, provider).populateTransaction({
-          ...txData,
-          chainId: BigInt(context.network.chainId),
+        const sent = await this.sendSiteEvmTransaction({
+          provider,
+          network: context.network,
+          owner: ethereumAddress,
+          txData,
+          assertCurrent: assertProviderCurrent,
+          markSubmitting: () => handler.markWCSubmitting(request),
+          answerId: request.request.topic,
+          request,
+          untilShown,
         });
-        assertProviderCurrent();
-      }
-      const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: ethereumAddress });
 
-      const signer = new Wallet(privateKey);
-      if (signer.address.toLowerCase() !== ethereumAddress.toLowerCase())
-        throw new Error('Exported key does not match the WalletConnect account');
-
-      if (method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
-        const signed = await signer.signTransaction(populated!);
-        assertProviderCurrent();
-        handler.markWCSubmitting(request);
-        try {
-          // Only the node's refusal fails the request. The dApp gets the hash of a transaction the network may
-          // have: told it failed, it could send the amount again with a fresh nonce.
-          const hash = await sendDappEvmTransaction(provider!, signed);
-          request.resolve({ id: request.request.topic, payload: hash as HexString });
-        } catch (error) {
-          // The node refused the transaction, so nothing was sent. Consume this intent.
-          request.reject(error instanceof Error ? error : new Error('WalletConnect submission was refused'));
-          return false;
-        }
+        if (sent !== true) return sent;
       } else {
+        const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: ethereumAddress });
+
+        const signer = new Wallet(privateKey);
+        if (signer.address.toLowerCase() !== ethereumAddress.toLowerCase())
+          throw new Error('Exported key does not match the WalletConnect account');
         const signature = await (typed
           ? signer.signTypedData(typed.domain, typed.types, typed.message)
           : signer.signMessage(messageBytes!));
@@ -3768,7 +3831,7 @@ export default class Extension extends FWExtensionBase {
         return this.disconnectWalletConnectSession(request as RequestDisconnectWalletConnectSession);
 
       case 'pri(walletConnect.request.approve)':
-        return this.wcRequestApprove(request as RequestApproveWalletConnect);
+        return this.wcRequestApprove(request as RequestApproveWalletConnect, () => this.untilShown(id, port));
 
       case 'pri(walletConnect.request.reject)':
         return this.wcRequestReject(request as RequestRejectWalletConnect);

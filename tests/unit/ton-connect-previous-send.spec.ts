@@ -1,6 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
-import { TonPreviousSendPendingError, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import { PreviousSendError } from '@extension-base/api/previousSend';
+import { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import Extension from '@extension-base/background/handlers/Extension';
 import { sitePagesGone } from '@extension-base/services/request-service/siteApprovals';
 import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
@@ -162,7 +163,7 @@ describe('a website’s TON request that an earlier transfer of the wallet stops
   });
 
   it.each([
-    ['with its hash', new TonPreviousSendPendingError(HASH), HASH],
+    ['with its hash', new PreviousSendError('ton_previous_send_pending', HASH), HASH],
     ['without one when the wallet does not know it', new Error('ton_previous_send_pending'), undefined],
   ])('says that a transfer is still being checked, %s, and keeps the request', async (_case, error, hash) => {
     const { approve, approveSigning, forget, reject, resolve, wrapper } = await approvalWindow();

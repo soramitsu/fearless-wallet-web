@@ -6,7 +6,7 @@ import { storage } from '@extension-base/stores/Storage';
 import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import BaseWebStore from '@extension-base/stores/BaseWeb';
 import { EXTENSION_PREFIX } from '@extension-base/defaults';
-import { sendDappEvmTransaction } from '@extension-base/api/evm/transfer';
+import { sendSignedEvmTransaction } from '@extension-base/api/evm/transfer';
 import { HashiError, type HashiEnvironment, type HashiEthereumProvider, type HashiWallet } from './index';
 import type { HashiTransferRecords } from '@/hashi/types';
 import type State from '@extension-base/background/handlers/State';
@@ -148,7 +148,7 @@ export function createHashiEnvironment(state: State): HashiEnvironment {
 
       if (!api) throw new HashiError('hashi_ethereum_unavailable');
       // Throws only when the node refused the transaction; any other failure may come after it took it.
-      await sendDappEvmTransaction(api, serialized);
+      await sendSignedEvmTransaction(api, serialized);
 
       return 'unknown';
     },

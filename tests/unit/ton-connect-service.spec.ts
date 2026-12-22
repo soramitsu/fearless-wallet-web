@@ -605,7 +605,7 @@ describe('TON Connect key cleanup', () => {
     const tx = { validUntil: NOW + 60, messages: [
       { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
     ] };
-    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOTHING_TO_TELL, () => NOW);
+    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOTHING_TO_TELL, () => NOTHING_TO_TELL, () => NOW);
     return { ...ctx, raw, ring, send, beforeSend };
   }
 
@@ -697,10 +697,10 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
     const ctx = setup({ deployed: true });
     const store = createStorageTonPendingSendStore(backend as never);
     let clock = NOW;
-    const send = (validUntil = NOW + 60, reportPrevious: () => Shown = () => NOTHING_TO_TELL) =>
+    const send = (validUntil = NOW + 60, reportPrevious: () => Shown = () => NOTHING_TO_TELL, reportSent: () => Shown = () => NOTHING_TO_TELL) =>
       sendTonConnectTransaction(ctx.state as never, ADDRESS, { validUntil, messages: [
         { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
-      ] }, () => undefined, reportPrevious, () => clock, '-239', store);
+      ] }, () => undefined, reportPrevious, reportSent, () => clock, '-239', store);
     const sentHash = (call: number) => {
       const sent = loadMessage((ctx.provider.sendMessage.mock.calls[call][0] as Cell).beginParse());
       if (sent.info.type !== 'external-in') throw new Error('Expected an external message');

@@ -11,6 +11,29 @@ export const previousSendResponse = (
   code = TransferErrorCode.TRANSFER_ERROR
 ): BasicTxResponse => ({ status: false, outcome: 'unknown', transactionHash, errors: [{ code, message }] });
 
+/** A send stopped, with nothing signed, by an earlier one of the account: `message` is the code, the hash that one's. */
+export class PreviousSendError extends Error {
+  constructor(code: string, readonly transactionHash?: string) {
+    super(code);
+    this.name = 'PreviousSendError';
+  }
+}
+
+const PREVIOUS_SEND = /^(?:evm|solana|ton)_previous_send_(?:cancelled|confirmed|pending|processed|unverified)$/u;
+
+/**
+ * What the approval window is told when an earlier send stopped a website's before it was signed, or undefined for any
+ * other error. The website's request stays, so that the user can approve it again.
+ */
+export function stoppedByPreviousSend(error: unknown): BasicTxResponse | undefined {
+  if (!(error instanceof Error) || !PREVIOUS_SEND.test(error.message)) return undefined;
+  const { message, transactionHash } = error as PreviousSendError;
+
+  // No hash: another send of the account is under way, or its records cannot be read.
+  return typeof transactionHash === 'string' ? previousSendResponse({ message, transactionHash })
+    : { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message }] };
+}
+
 /**
  * Stops a send because an earlier one of the account went through without the user knowing. The record of the earlier
  * send goes only once a page has shown this report: a page closed meanwhile costs one more stop, never a second
@@ -33,5 +56,5 @@ export async function stopForPreviousSend(
 
   await forgetOnceShown(shown, forget);
 
-  throw new Error(code);
+  throw new PreviousSendError(code, transactionHash);
 }

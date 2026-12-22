@@ -2,7 +2,7 @@ import { BehaviorSubject } from 'rxjs';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { assertSolanaMessageIsNotTransaction } from '@extension-base/services/request-service/handlers/solanaSigning';
 import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import { siteApprovalsInProgress, sitePagesGone, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
   SolanaRequestPayload,
@@ -208,6 +208,7 @@ export default class SolanaRequestHandler {
       const cancel = () => {
         if (queued.method !== 'signAndSendTransaction' || !siteApprovalsInProgress.has(queued))
           queued.reject(new Error('Cancelled'));
+        else sitePagesGone.add(queued);
       };
       const complete = () => {
         if (settled || this.solanaRequests[id] !== queued) return false;

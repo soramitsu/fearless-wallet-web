@@ -10,7 +10,7 @@ import {
   type TonPendingSendStore,
   type TonTransactionStatusUnknownError,
 } from '@extension-base/api/ton/pendingSends';
-import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
+import { type Shown } from '@extension-base/utils/onceShown';
 import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
@@ -185,7 +185,7 @@ async function tonBroadcaster(state: State, approved: TonConnectNetwork): Promis
  * The wallet's Send screen and this path share one record per wallet and network: a message whose broadcast may have
  * reached the network stops every new send from the wallet until its seqno settles it (see `admitTonSend`).
  * `reportPrevious` tells the approval window of an earlier message that was processed or may have been, before this
- * stops for it.
+ * stops for it; `reportSent` names who tells the user of this one.
  */
 export async function sendTonConnectTransaction(
   state: State,
@@ -193,6 +193,7 @@ export async function sendTonConnectTransaction(
   transaction: TonConnectTransaction,
   beforeSend: () => void,
   reportPrevious: (error: TonTransactionStatusUnknownError) => Shown,
+  reportSent: () => Shown,
   now: () => number = () => Math.floor(Date.now() / 1000),
   approved: TonConnectNetwork = '-239',
   pendingStore: TonPendingSendStore = getDefaultTonPendingSendStore()
@@ -262,8 +263,7 @@ export async function sendTonConnectTransaction(
         beforeSend();
       },
       send: () => broadcaster.sendMessage(externalMessage),
-      // The website that asked for it gets the message, and tells the user.
-      report: () => NOTHING_TO_TELL,
+      report: reportSent,
     });
 
     return externalMessage.toBoc().toString('base64');

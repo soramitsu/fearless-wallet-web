@@ -1,4 +1,5 @@
 import { beginCell, storeMessage, type Address, type Cell } from '@ton/core';
+import { PreviousSendError } from '@extension-base/api/previousSend';
 import { storage } from '@extension-base/stores/Storage';
 import { withJournalLock } from '@extension-base/stores/JournalLock';
 import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
@@ -67,14 +68,6 @@ export class TonTransactionStatusUnknownError extends Error {
   ) {
     super(code);
     this.name = 'TonTransactionStatusUnknownError';
-  }
-}
-
-/** A send stopped, with nothing signed, while the earlier message of this hash may still be processed. */
-export class TonPreviousSendPendingError extends Error {
-  constructor(readonly transactionHash: string) {
-    super('ton_previous_send_pending');
-    this.name = 'TonPreviousSendPendingError';
   }
 }
 
@@ -274,7 +267,7 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
     case 'unverified':
       return stop('ton_previous_send_unverified');
     default:
-      throw new TonPreviousSendPendingError(record!.hash);
+      throw new PreviousSendError('ton_previous_send_pending', record!.hash);
   }
 }
 

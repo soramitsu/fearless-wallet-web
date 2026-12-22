@@ -24,6 +24,7 @@ import {
   selectBitcoinFeeRateSatPerVbyte,
   summarizeBitcoinSpendable,
 } from '@/util/bitcoinSend';
+import { deriveBitcoinReceiveAddress } from '@/util/bitcoinKeyring';
 import { buildBitcoinP2wpkhTransaction, estimateBitcoinTransactionVSize } from '@/util/bitcoinTransaction';
 
 const mnemonic = vectors.vectors[0].mnemonic;
@@ -139,10 +140,23 @@ const pendingRecord = (overrides: Partial<BitcoinPendingSend> = {}): BitcoinPend
   network: 'mainnet',
   outpoints: [{ txid: '22'.repeat(32), vout: 1 }],
   recipient,
+  senderAddress: mainnetAddress,
   txHex: '00',
   txid: 'aa'.repeat(32),
   ...overrides,
 });
+
+/** A record of before 2026-10-13: it names no sender, and the account that it was filed under is gone. */
+const orphanedRecord = (mnemonicOrSeed: string, derivationPath: string): BitcoinPendingSend => {
+  const { txHex, txid } = buildBitcoinP2wpkhTransaction({
+    mnemonicOrSeed,
+    inputs: [{ address: deriveBitcoinReceiveAddress({ mnemonicOrSeed, path: derivationPath }), derivationPath, txid: '22'.repeat(32), value: 100_000, vout: 1 }],
+    outputs: [{ address: recipient, value: 99_000 }],
+    feeSat: 1_000,
+  });
+
+  return pendingRecord({ accountAddress: 'removed-account', senderAddress: undefined, txHex, txid });
+};
 
 const inputsOf = (tx: bitcoin.Transaction) =>
   tx.ins.map(({ hash, index }) => `${Buffer.from(hash).reverse().toString('hex')}:${index}`);
@@ -303,6 +317,36 @@ describe('Bitcoin send kill switch', () => {
 describe('Bitcoin ambiguous broadcast guard', () => {
   // These retry/paired-quote cases perform two complete scans and real HD-key work. Retain that coverage with a bounded
   // per-case crypto budget; the default 5 s remains in force for single-operation and timing/locking tests.
+  it('is not held by the unfinished transaction of a removed account', async () => {
+    const record = orphanedRecord(vectors.vectors[1].mnemonic, "m/84'/0'/0'/0/0");
+    const store = memoryPendingStore([record]);
+    const client = transferClient();
+
+    await expect(quoteBitcoinTransfer(params(), client, discovery, store)).resolves.toMatchObject({ previousSend: undefined });
+    await makeBitcoinTransfer(params(), client, discovery, store);
+
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(client.getTransactionStatus).not.toHaveBeenCalledWith(record.txid);
+    // It still holds its own account, if that is added again.
+    expect(store.records).toEqual([record]);
+  }, 30_000);
+
+  it.each([
+    ['first receive', "m/84'/0'/0'/0/0"],
+    ['later receive', "m/84'/0'/0'/0/7"],
+    ['change', "m/84'/0'/0'/1/12"],
+    ['wrapped', "m/49'/0'/0'/0/3"],
+    ['last searched', "m/49'/0'/0'/1/999"],
+  ])('is held by an unfinished transaction that its %s key signed, whoever filed it', async (_, path) => {
+    const store = memoryPendingStore([orphanedRecord(mnemonic, path)]);
+    // Its coin is not listed any more, so no new transaction can conflict with it.
+    const client = transferClient({ utxos: [utxo(100_000, '11'.repeat(32))] });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_pending');
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+    expect(store.records).toHaveLength(1);
+  }, 30_000);
+
   it.each(['current', 'legacy', 'orphaned legacy'])('keeps the Bitcoin conflict barrier across account aliases for %s records', async recordKind => {
     const firstState = createState();
     const store = memoryPendingStore();
@@ -317,16 +361,9 @@ describe('Bitcoin ambiguous broadcast guard', () => {
       (recordKind === 'legacy' ? [oldAccount, alias] : [alias]) as never
     );
     const second = transferClient();
-    if (recordKind === 'orphaned legacy') {
-      await expect(makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store))
-        .rejects.toThrow('bitcoin_previous_send_pending');
-      expect(second.broadcastTransaction).not.toHaveBeenCalled();
-      expect(store.records).toHaveLength(1);
-    } else {
-      await makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store);
-      const replacement = bitcoin.Transaction.fromHex(second.broadcastTransaction.mock.calls[0][0]);
-      expect(inputsOf(replacement)).toEqual(expect.arrayContaining(earlier.outpoints.map(({ txid, vout }) => `${txid}:${vout}`)));
-    }
+    await makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store);
+    const replacement = bitcoin.Transaction.fromHex(second.broadcastTransaction.mock.calls[0][0]);
+    expect(inputsOf(replacement)).toEqual(expect.arrayContaining(earlier.outpoints.map(({ txid, vout }) => `${txid}:${vout}`)));
   }, 15_000);
 
   it.each(['reset', 'rejected'])('preserves an earlier identical ambiguous send when its retry is %s', async boundary => {
@@ -353,7 +390,7 @@ describe('Bitcoin ambiguous broadcast guard', () => {
   }, 15_000);
 
   it('allows sending after an orphaned legacy Bitcoin record is proven settled and reported', async () => {
-    const record = pendingRecord({ accountAddress: 'removed primary' });
+    const record = orphanedRecord(mnemonic, "m/84'/0'/0'/0/0");
     const store = memoryPendingStore([record]);
     const client = transferClient({ statuses: { [record.txid]: { confirmed: true } } });
     await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');

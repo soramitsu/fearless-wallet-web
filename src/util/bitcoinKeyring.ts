@@ -2,6 +2,7 @@ import { base58, bech32 } from '@scure/base';
 import { HDKey } from '@scure/bip32';
 import { ripemd160 } from '@noble/hashes/legacy';
 import { sha256 } from '@noble/hashes/sha2';
+import { bytesToHex } from '@noble/hashes/utils';
 import { mnemonicToSeedSync } from 'bip39';
 import type { KeypairType } from '@subwallet/keyring/types';
 import { isBip49Path } from '@/util/bitcoin';
@@ -132,6 +133,47 @@ export const deriveBitcoinKey = ({
     key.privateKey.fill(0);
     throw error;
   }
+};
+
+/**
+ * Whether the account signs with any of these public keys: it derives each key of its native and wrapped branches below
+ * `limit`.
+ */
+export const isBitcoinAccountKey = ({
+  limit,
+  mnemonicOrSeed,
+  network = 'mainnet',
+  passphrase = '',
+  publicKeys,
+}: {
+  limit: number;
+  mnemonicOrSeed: string;
+  network?: BitcoinDerivationNetwork;
+  passphrase?: string;
+  publicKeys: Uint8Array[];
+}): boolean => {
+  const wanted = new Set(publicKeys.map(bytesToHex));
+  if (!wanted.size) return false;
+
+  const seed = mnemonicToSeedSync(mnemonicOrSeed.trim(), passphrase);
+  const root = HDKey.fromMasterSeed(seed);
+  const branches = ([84, 49] as const).flatMap((purpose) => {
+    const account = root.derive(getBitcoinReceivePath(network, 0, 0, purpose).split('/').slice(0, 4).join('/'));
+    // The search needs no private key.
+    const watched = HDKey.fromExtendedKey(account.publicExtendedKey);
+
+    account.wipePrivateData();
+    return [watched.deriveChild(0), watched.deriveChild(1)];
+  });
+
+  seed.fill(0);
+  root.wipePrivateData();
+
+  for (let index = 0; index < limit; index += 1) {
+    if (branches.some((branch) => wanted.has(bytesToHex(branch.deriveChild(index).publicKey!)))) return true;
+  }
+
+  return false;
 };
 
 export const deriveBitcoinReceiveAddress = ({

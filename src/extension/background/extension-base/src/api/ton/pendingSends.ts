@@ -70,6 +70,14 @@ export class TonTransactionStatusUnknownError extends Error {
   }
 }
 
+/** A send stopped, with nothing signed, while the earlier message of this hash may still be processed. */
+export class TonPreviousSendPendingError extends Error {
+  constructor(readonly transactionHash: string) {
+    super('ton_previous_send_pending');
+    this.name = 'TonPreviousSendPendingError';
+  }
+}
+
 /** Whether a send stopped, with nothing signed, to report an earlier one. The next send goes once a page showed that. */
 export const reportsPreviousTonSend = (error: unknown): error is TonTransactionStatusUnknownError =>
   error instanceof TonTransactionStatusUnknownError && error.message !== 'ton_broadcast_ambiguous';
@@ -266,7 +274,7 @@ export async function admitTonSend({ store, network, address, lookup, afterLooku
     case 'unverified':
       return stop('ton_previous_send_unverified');
     default:
-      throw new Error('ton_previous_send_pending');
+      throw new TonPreviousSendPendingError(record!.hash);
   }
 }
 

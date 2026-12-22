@@ -731,9 +731,9 @@ describe('TON Connect send whose broadcast may have reached the network', () => 
 
   it('refuses the dApp\'s retry and opens no key while the seqno has not moved and the message has not expired', async () => {
     const ctx = inDoubt();
-    await firstInDoubt(ctx);
+    const { hash } = await firstInDoubt(ctx);
     ctx.at(NOW + 119);
-    await expect(ctx.send()).rejects.toThrow('ton_previous_send_pending');
+    await expect(ctx.send()).rejects.toMatchObject({ message: 'ton_previous_send_pending', transactionHash: hash });
     expect(ctx.keyOpenings()).toBe(1);
     expect(ctx.provider.sendMessage).toHaveBeenCalledOnce();
   });

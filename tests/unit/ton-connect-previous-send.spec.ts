@@ -1,6 +1,6 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
-import { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import { TonPreviousSendPendingError, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import Extension from '@extension-base/background/handlers/Extension';
 import { sitePagesGone } from '@extension-base/services/request-service/siteApprovals';
 import { forgetOnceShown, type Shown } from '@extension-base/utils/onceShown';
@@ -159,6 +159,24 @@ describe('a website’s TON request that an earlier transfer of the wallet stops
     expect(approveSigning).toHaveBeenCalledTimes(2);
     expect(resolve).toHaveBeenCalledExactlyOnceWith({ method: 'sendTransaction', boc: 'te6' });
     expect(mocks.notify).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ title: 'signingReview.submitted' }));
+  });
+
+  it.each([
+    ['with its hash', new TonPreviousSendPendingError(HASH), HASH],
+    ['without one when the wallet does not know it', new Error('ton_previous_send_pending'), undefined],
+  ])('says that a transfer is still being checked, %s, and keeps the request', async (_case, error, hash) => {
+    const { approve, approveSigning, forget, reject, resolve, wrapper } = await approvalWindow();
+    approveSigning.mockRejectedValueOnce(error);
+
+    await approve();
+    expect(wrapper.get('[data-testid="previousSend"]').text()).toContain('assets.tonPreviousSendPending');
+    expect(wrapper.find('[data-testid="previousSendHash"]').exists()).toBe(hash !== undefined);
+    if (hash) expect(wrapper.get('[data-testid="previousSendHash"]').text()).toBe(hash);
+    expect(wrapper.find('[data-testid="copyPreviousSendHash"]').exists()).toBe(hash !== undefined);
+    expect(mocks.notify).not.toHaveBeenCalled();
+    expect(forget).not.toHaveBeenCalled();
+    expect(resolve).not.toHaveBeenCalled();
+    expect(reject).not.toHaveBeenCalled();
   });
 
   it('keeps the earlier transfer while the window is hidden, and when it closes first', async () => {

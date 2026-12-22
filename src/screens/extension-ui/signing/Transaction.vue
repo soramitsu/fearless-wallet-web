@@ -192,11 +192,12 @@
           </p>
         </template>
         <p v-if="actionError" ref="actionErrorElement" role="alert">{{ t('addWallet.google.somethingWrong') }}</p>
-        <!-- An earlier transfer stopped this approval once. The request stays: the user approves it again or rejects it. -->
+        <!-- An earlier transfer stopped this approval. The request stays: the user approves it again or rejects it. -->
         <div v-if="previousSend" ref="previousSendElement" role="alert" class="signing-warning" data-testid="previousSend">
-          <p>{{ t(getTransactionFailurePresentation(previousSend).key) }}</p>
-          <code class="signing-hash" dir="ltr" data-testid="previousSendHash">{{ previousSendHash }}</code>
+          <p>{{ t(previousSendText) }}</p>
+          <code v-if="previousSendHash" class="signing-hash" dir="ltr" data-testid="previousSendHash">{{ previousSendHash }}</code>
           <FButton
+            v-if="previousSendHash"
             text="common.copyHash"
             iconName="copy"
             type="secondary"
@@ -259,7 +260,8 @@ import { useExtensionStore } from '@/stores/extension';
 import { useNetworksStore } from '@/stores/networks';
 import { useDappSigningKillSwitchStore } from '@/stores/dappSigningKillSwitch';
 import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
-import { getTransactionFailurePresentation, getUnknownTransactionHash } from '@/helpers/transactionFailure';
+import { getUnknownTransactionHash } from '@/helpers/transactionFailure';
+import { SEND_ERROR_LOCALE_KEYS } from '@/helpers/transferErrors';
 import { setClipboard } from '@/helpers';
 import { unconfirmedMobileHash } from '@/util/evmTransaction';
 import {
@@ -332,6 +334,8 @@ const actionError = ref(false);
 const actionErrorElement = ref<HTMLElement | null>(null);
 const previousSend = shallowRef<BasicTxResponse | null>(null);
 const previousSendHash = computed(() => getUnknownTransactionHash(previousSend.value) ?? '');
+const previousSendText = computed(() =>
+  SEND_ERROR_LOCALE_KEYS[previousSend.value?.errors?.[0]?.message ?? ''] ?? 'assets.transactionStatusUnknownDetails');
 const previousSendElement = ref<HTMLElement | null>(null);
 const rawExpanded = ref(false);
 const acknowledged = ref(false);

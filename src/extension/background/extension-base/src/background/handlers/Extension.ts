@@ -127,7 +127,7 @@ import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceipt
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
-import { reportsPreviousTonSend, TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
+import { reportsPreviousTonSend, TonPreviousSendPendingError, TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
@@ -1070,8 +1070,8 @@ export default class Extension extends FWExtensionBase {
 
   /**
    * A TON Connect transaction or signData request the popup showed. The page must still be connected to its wallet.
-   * When an earlier TON transfer went through, or may have, and nobody was told, this answers with that: the popup says
-   * it, and the request waits there for the user to approve it again or to reject it.
+   * When an earlier TON transfer went through, or may have, and nobody was told, or may still go through, this answers
+   * with that: the popup says it, and the request waits there for the user to approve it again or to reject it.
    */
   async signTonApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const request = this.state.requestService.getSignRequest(id, 'ton') as TonRequestsSubjectPayload | undefined;
@@ -1093,9 +1093,12 @@ export default class Extension extends FWExtensionBase {
 
       return true;
     } catch (error) {
-      if (reportsPreviousTonSend(error) &&
-          this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request))
-        return previousSendResponse(error);
+      if (this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request)) {
+        if (reportsPreviousTonSend(error) || error instanceof TonPreviousSendPendingError) return previousSendResponse(error);
+        // No hash: another transfer of the wallet is being sent, or the records cannot be read.
+        if (error instanceof Error && error.message === 'ton_previous_send_pending')
+          return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: error.message }] };
+      }
       if (this.state.requestService.getSignRequest(id, 'ton') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign TON request'));
       if (error instanceof DappSigningPausedError) throw error;

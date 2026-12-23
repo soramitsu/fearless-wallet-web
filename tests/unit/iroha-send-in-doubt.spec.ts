@@ -58,6 +58,7 @@ function wallet() {
       base_fee: '0.01', fee_asset_id: XOR, per_byte_fee: '0', per_gas_unit_fee: '0', per_instruction_fee: '0',
     } } } });
     if (path.startsWith('/v1/assets/definitions/')) return json({ id: XOR, spec: { scale: 9 } });
+    if (path === `/v1/accounts/${sender.i105}`) return json({ account_id: sender.i105, controller: { status: 'recorded' } });
     if (path.endsWith('/assets')) return json({
       items: [{ account_id: sender.i105, asset: XOR, quantity: '100', scope: 'global' }], next_cursor: null,
     });

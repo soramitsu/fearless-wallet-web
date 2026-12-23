@@ -46,8 +46,12 @@ If they supply fanout counters, the full set is checked.
    `/v1/parameters`: `base_fee + per_byte_fee × frame bytes + per_instruction_fee
    + per_gas_unit_fee × 180` (Iroha's fixed native transfer gas). Data model 5
    also counts the bytes of the authority witness. On Taira that
-   is 0.01 XOR. The signed fee cap equals this fee, so the user authorizes
-   exactly what they are shown. The amount must not exceed the asset's scale,
+   is 0.01 XOR. The first transaction an account signs on data model 5 also
+   writes its key to the ledger, for `64 + the bytes of its controller` more gas:
+   143 for an Ed25519 key, so a first Taira payment costs 0.01715 XOR. The wallet
+   reads `controller.status` at `/v1/accounts/{account_id}` and adds that gas
+   unless the key is `recorded`. The signed fee cap equals this fee, so the user
+   authorizes exactly what they are shown. The amount must not exceed the asset's scale,
    and the account must hold the amount plus the fee.
 4. **Encode and sign.** The network's pinned profile picks the vendored SDK of
    its data model (`src/util/irohaSdk.ts`): `@iroha/iroha-js-dm5` for Taira and

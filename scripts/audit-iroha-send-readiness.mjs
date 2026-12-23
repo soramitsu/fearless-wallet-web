@@ -224,7 +224,8 @@ function validatePayment(entry, taira, label) {
   requireString(entry.amount, `${label}.amount`, QUANTITY);
   requireString(entry.fee, `${label}.fee`, QUANTITY);
   if (entry.amount === '0' || (entry.amount.split('.')[1]?.length ?? 0) > 9) fail('invalid Taira XOR amount');
-  if (entry.fee !== '0.01') fail('evidence fee differs from the Taira smoke test');
+  // The fees the Taira smoke test accepts: any payment, and the first one of an account, which also records its key.
+  if (!['0.01', '0.01715'].includes(entry.fee)) fail('evidence fee differs from the Taira smoke test');
   if (entry.assetDefinitionId !== taira.feeAssetDefinitionId) fail(`${label}.assetDefinitionId must be Taira XOR`);
   // The account IDs of data model 5: an address from before the reset is no account of this ledger.
   requireString(entry.source, `${label}.source`, /^testQ\S+$/u);

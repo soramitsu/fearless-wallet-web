@@ -5,6 +5,7 @@ import {
   computeIrohaTransferFee,
   estimateIrohaTransferFee,
   getIrohaNetworkKey,
+  irohaKeyRecordGas,
   isIrohaTransferEnabled,
   makeIrohaTransfer,
   normalizeIrohaAssetDefinitionId,
@@ -75,6 +76,8 @@ type ToriiScript = {
   definitions?: Record<string, number>;
   fees?: Record<string, unknown>;
   genesis?: string;
+  /** What the account route says: the key is on the ledger unless a test says otherwise. */
+  keyRecord?: 'recorded' | 'absent' | 'no account';
   statuses?: Array<Record<string, unknown> | 'missing'>;
   submit?: (body: Uint8Array) => Response;
 };
@@ -178,6 +181,11 @@ function scriptedTorii(script: ToriiScript = {}) {
       return scale === undefined
         ? jsonResponse({ code: 'not_found', message: 'unknown asset' }, 404)
         : jsonResponse({ id, spec: { scale } });
+    }
+    if (path === `/v1/accounts/${TAIRA_ACCOUNT_ID}`) {
+      return script.keyRecord === 'no account'
+        ? jsonResponse({ code: 'account_not_found', message: 'none' }, 404)
+        : jsonResponse({ account_id: TAIRA_ACCOUNT_ID, controller: { status: script.keyRecord ?? 'recorded' } });
     }
     if (path === `/v1/accounts/${TAIRA_ACCOUNT_ID}/assets`) {
       const pages = script.balancePages ?? [script.balances ?? [{ asset: TAIRA_XOR_ASSET_ID, quantity: '100' }]];
@@ -467,6 +475,48 @@ describe('background Iroha transfer', () => {
         600
       )
     ).toBe('0.5106');
+  });
+
+  // On data model 5 the first transaction of an account also pays for writing its key to the ledger. A cap without that
+  // gas is refused before the key is written, so the account could never pay.
+  it.each(['absent', 'no account'] as const)('prices the key record of an account that never signed: %s', async (keyRecord) => {
+    const { client } = scriptedTorii({ keyRecord });
+
+    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client)).resolves.toBe('0.01715');
+  });
+
+  it('signs a fee cap that covers the key record of a first payment', async () => {
+    const { client } = scriptedTorii({ keyRecord: 'absent' });
+    const buildAndSignTransfer = vi.fn(browserIrohaTransferCodec.buildAndSignTransfer);
+    const send = (approvedMaxFee: string) => makeIrohaTransfer(
+      transferParams(createState(), { approvedMaxFee }), { buildAndSignTransfer }, getIrohaTransferFrameBytes, client
+    );
+
+    await expect(send('0.01')).rejects.toThrow('transfer_fee_changed');
+    expect(buildAndSignTransfer).not.toHaveBeenCalled();
+    await send('0.01715');
+    expect(buildAndSignTransfer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxFee: '0.01715' }));
+  });
+
+  it('does not price an account whose state the node could not read', async () => {
+    const { client, fetchFn } = scriptedTorii();
+    const answer = fetchFn.getMockImplementation()!;
+    fetchFn.mockImplementation(async (input, init) =>
+      decodeURIComponent(new URL(input.toString()).pathname) === `/v1/accounts/${TAIRA_ACCOUNT_ID}`
+        ? jsonResponse({ code: 'internal_error', message: 'state unavailable' }, 500)
+        : answer(input, init));
+
+    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client)).rejects.toThrow('state unavailable');
+  });
+
+  it('counts the key record as Iroha encodes it', () => {
+    // Iroha's own controller of one Ed25519 key: `controller/single` in base_model_wire_identity_frames.json.
+    const controller =
+      '000000004a2100000000000000010001c1016801290120012601fb014301c10147011001b101d10196014f017501b4014d01d3015c01db01ef' +
+      '010f018601540198015b01ad01a7017801fc01bc01e8';
+    expect(irohaKeyRecordGas(IROHA_PUBLIC_KEY)).toBe(64 + controller.length / 2);
+    // Ed25519, secp256k1, ML-DSA-65 and ML-DSA-87. Its policy_bound_tests.rs pins members of 79, 81, 3,921 and 5,201 bytes.
+    expect([32, 33, 1952, 2592].map((bytes) => irohaKeyRecordGas('00'.repeat(bytes)))).toEqual([143, 145, 3984, 5264]);
   });
 
   it('quotes Minamoto fees only for its own genesis and XOR definition', async () => {

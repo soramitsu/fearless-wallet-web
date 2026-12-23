@@ -193,9 +193,11 @@ try {
   const [payment] = manifest.evidence;
 
   await verifyTairaSettlement(payment, liveFetch({ genesis: networkId }));
+  // The first payment of an account also pays for recording its key.
+  await verifyTairaSettlement({ ...payment, fee: '0.01715' }, liveFetch({ genesis: networkId }));
   await assert.rejects(verifyTairaSettlement({ ...payment, networkId: 'foreign' }, liveFetch()), /another Taira genesis/u);
   await assert.rejects(verifyTairaSettlement({ ...payment, fee: '1' }, liveFetch()), /evidence fee/u);
-  checks += 3;
+  checks += 4;
 
   await expectPass(ready.directory, { fetchFn: liveFetch({ genesis: networkId }), live: true });
   await expectFail(ready.directory, /Taira was reset/u, {

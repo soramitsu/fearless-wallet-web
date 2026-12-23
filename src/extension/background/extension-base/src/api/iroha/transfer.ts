@@ -45,6 +45,8 @@ const IROHA_TRANSFER_WAIT_MS = IROHA_TRANSFER_TTL_MS + 30_000;
 // Fixed native gas for one asset transfer (iroha_core `gas::BASE_TRANSFER`).
 const IROHA_TRANSFER_GAS_UNITS = 180;
 const IROHA_TRANSFER_INSTRUCTIONS = 1;
+// Gas for writing an account's key to the ledger, before one unit for each byte (`gas::BASE_ACCOUNT_CONTROLLER_RECORD`).
+const IROHA_KEY_RECORD_GAS_UNITS = 64;
 const MAX_FEE_REFINEMENTS = 4;
 const MAX_BALANCE_PAGES = 10;
 
@@ -307,8 +309,13 @@ async function quoteIrohaTransfer(
   if (schedule.assetDefinitionId !== profile.nativeAsset.id) {
     throw new Error('iroha_fee_estimation_unavailable');
   }
+  // On data model 5 an account's ID does not hold its key: the first transaction it signs writes the key, and pays for it.
+  // The node refuses a fee cap without that gas. A key is never removed, so the fee cannot rise after this read.
+  const { publicKeyHex, irohaAddress } = prepared.source;
+  const writesKey = profile.transactionWire.dataModelVersion === 5 && !(await client.isAccountKeyRecorded(irohaAddress));
+  const recordGas = writesKey ? irohaKeyRecordGas(publicKeyHex) : 0;
   let quote: IrohaTransferQuote = {
-    fee: computeIrohaTransferFee(schedule, 0),
+    fee: computeIrohaTransferFee(schedule, 0, recordGas),
     feeAssetDefinitionId: schedule.assetDefinitionId,
     networkId,
     networkPrefix: profile.chainDiscriminant,
@@ -317,7 +324,7 @@ async function quoteIrohaTransfer(
   // The fee cap is part of the signed bytes, so a per-byte fee needs a stable fixed point.
   for (let attempt = 0; attempt < MAX_FEE_REFINEMENTS; attempt += 1) {
     const frameBytes = frameSizer(transferPayloadInput(prepared, quote, creationTimeMs));
-    const fee = computeIrohaTransferFee(schedule, frameBytes);
+    const fee = computeIrohaTransferFee(schedule, frameBytes, recordGas);
 
     if (fee === quote.fee) return quote;
     quote = { ...quote, fee };
@@ -326,12 +333,20 @@ async function quoteIrohaTransfer(
   throw new Error('iroha_fee_estimation_unavailable');
 }
 
-function computeIrohaTransferFee(schedule: IrohaFeeSchedule, frameBytes: number): string {
+// A controller of one key: a u32 variant, then a field with a u64 count and two bytes for each byte of the algorithm tag
+// and the key. The prefix of that field is a compact length.
+function irohaKeyRecordGas(publicKeyHex: string): number {
+  const keyField = 8 + 2 * (1 + publicKeyHex.length / 2);
+
+  return IROHA_KEY_RECORD_GAS_UNITS + 4 + (keyField < 0x80 ? 1 : 2) + keyField;
+}
+
+function computeIrohaTransferFee(schedule: IrohaFeeSchedule, frameBytes: number, recordGas = 0): string {
   return addIrohaQuantities(
     schedule.baseFee,
     multiplyIrohaQuantity(schedule.perByteFee, frameBytes),
     multiplyIrohaQuantity(schedule.perInstructionFee, IROHA_TRANSFER_INSTRUCTIONS),
-    multiplyIrohaQuantity(schedule.perGasUnitFee, IROHA_TRANSFER_GAS_UNITS)
+    multiplyIrohaQuantity(schedule.perGasUnitFee, IROHA_TRANSFER_GAS_UNITS + recordGas)
   );
 }
 
@@ -636,6 +651,7 @@ export {
   estimateIrohaTransferFee,
   getIrohaNetworkKey,
   getIrohaToriiBaseUrl,
+  irohaKeyRecordGas,
   isIrohaTransferEnabled,
   isIrohaTransferNetwork,
   makeIrohaTransfer,

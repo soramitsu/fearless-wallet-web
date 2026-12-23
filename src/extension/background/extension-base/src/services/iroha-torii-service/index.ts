@@ -175,6 +175,20 @@ class IrohaToriiWalletClient {
     return this.getPage<TItem>(`/v1/accounts/${account}/history`, options);
   }
 
+  /** Whether the ledger holds the account's key. On data model 5 an account's first transaction writes it, for a fee. */
+  async isAccountKeyRecorded(accountId: string): Promise<boolean> {
+    const account = await this.accountPath(accountId);
+
+    try {
+      const { body } = await this.getJson<unknown>(`/v1/accounts/${account}`);
+
+      return isRecord(body) && isRecord(body.controller) && body.controller.status === 'recorded';
+    } catch (error) {
+      if (error instanceof IrohaToriiError && error.status === 404) return false;
+      throw error;
+    }
+  }
+
   async getAssetDefinitions<TItem = JsonObject>(
     options: IrohaToriiPageOptions = {}
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>> {

@@ -2,7 +2,7 @@ import { NetworkId } from '@iroha/iroha-js/browser';
 import { chacha20poly1305 } from '@noble/ciphers/chacha';
 import { x25519 } from '@noble/curves/ed25519';
 import { blake2b } from '@noble/hashes/blake2b';
-import { hkdf } from '@noble/hashes/hkdf';
+import { expand, extract } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
 import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 
@@ -904,9 +904,20 @@ export interface IrohaConnectAgreement {
   keys: IrohaConnectDirectionKeys;
 }
 
+/** HKDF-SHA-256, one 32-byte key for each `info`. The key it extracts first gives all of them, so it is wiped too. */
+const deriveKeys = (secret: Uint8Array, salt: Uint8Array, ...infos: Uint8Array[]): Uint8Array[] => {
+  const extracted = extract(sha256, secret, salt);
+  try {
+    return infos.map((info) => expand(sha256, extracted, info, 32));
+  } finally {
+    extracted.fill(0);
+  }
+};
+
 const directionKeys = (kem: IrohaConnectKem, secret: Uint8Array, sidBytes: Uint8Array): IrohaConnectDirectionKeys => {
   const salt = blake2b(concatBytes(KEMS[kem].saltPrefix, sidBytes), { dkLen: 32 });
-  return { appKey: hkdf(sha256, secret, salt, K_APP, 32), walletKey: hkdf(sha256, secret, salt, K_WALLET, 32) };
+  const [appKey, walletKey] = deriveKeys(secret, salt, K_APP, K_WALLET);
+  return { appKey, walletKey };
 };
 
 /**
@@ -930,7 +941,7 @@ export const agreeIrohaConnectKeys = (
   let sessionKey: Uint8Array | undefined;
   try {
     shared = x25519.getSharedSecret(privateKey, appPublicKey);
-    sessionKey = hkdf(sha256, shared, X25519_HKDF_SALT, X25519_HKDF_INFO, 32);
+    [sessionKey] = deriveKeys(shared, X25519_HKDF_SALT, X25519_HKDF_INFO);
     return { walletShare: x25519.getPublicKey(privateKey), keys: directionKeys(kem, sessionKey, sidBytes) };
   } finally {
     privateKey.fill(0);

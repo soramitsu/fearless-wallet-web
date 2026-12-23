@@ -9,30 +9,30 @@
   },
   "warningFiles": {
     "chunks/background-vendor/assert-CYQ49uO2.js": 8,
-    "chunks/background-vendor/bcryptjs-BiL0iBRf.js": 9,
+    "chunks/background-vendor/bcryptjs-BNW3erIj.js": 9,
     "chunks/background-vendor/core-js-pure-CPQEBsNf.js": 1,
-    "chunks/background-vendor/subwallet-keyring-BvmdTgti.js": 1,
+    "chunks/background-vendor/subwallet-keyring-BzS3sV1U.js": 1,
     "chunks/dist.js": 15,
     "chunks/mountApp.js": 1,
     "chunks/nfts.js": 1
   },
-  "warningSetSha256": "59a8e4ce61bd01c26c47e239ab254240733f59f258d8877a3a9905e11a7a36c6",
+  "warningSetSha256": "052f5c22e6d6d9fd4ce82d7168872036b3b10388ef7d17aad34a37d55834b6f0",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
       "sha256": "6c5c9d718695c3be4a87116a63f8e7eac5a84b0f63063c023a3b539e5b836d52"
     },
     {
-      "file": "chunks/background-vendor/bcryptjs-BiL0iBRf.js",
-      "sha256": "4dec7e2d9af5bc388380cbbf83d6c5a61186adde640b3e1e5c995d1e1715d301"
+      "file": "chunks/background-vendor/bcryptjs-BNW3erIj.js",
+      "sha256": "b33f0a505050e10cba7954ff62be7473698d0157427bfb5f6a9bf79047fbcac1"
     },
     {
       "file": "chunks/background-vendor/core-js-pure-CPQEBsNf.js",
       "sha256": "9a03815812d43f280c6678a7c27a6f65dc90e598b389e04ffc0d520eb16934bf"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-BvmdTgti.js",
-      "sha256": "22b19124077929f4c694b5026333c2ceeea30f2f92191d203d929ed8a84c6388"
+      "file": "chunks/background-vendor/subwallet-keyring-BzS3sV1U.js",
+      "sha256": "92705712495061b3df93a7e6b444e984659bc6ab8b5f6aa4a3a94b14830e44f3"
     },
     {
       "file": "chunks/dist.js",
@@ -40,11 +40,11 @@
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "b629c54dc9431c246a340ba2c046250a4db7ec546dc616979e4872be6d302c16"
+      "sha256": "5e1912fcea4aad631e701ce9f9045825d202c38fbde54d9b85e545e270942386"
     },
     {
       "file": "chunks/nfts.js",
-      "sha256": "8b3f24a244e13f12346d0c1d88d4d6e79f58fe7f19da9ba6625bb66220f69ce2"
+      "sha256": "bd3746c4a1ccf548bbee089189a458b196ce871ca0de03fc4b51e63b1c24554d"
     }
   ]
 }

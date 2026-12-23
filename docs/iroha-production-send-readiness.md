@@ -40,6 +40,8 @@ If they supply fanout counters, the full set is checked.
    or upgrade therefore stops sends with `iroha_network_reset` or
    `iroha_node_protocol_unsupported` until the wallet is updated. Data models 4
    and 5 report the same schema hash, so the data model number decides.
+   Balances and history need the same genesis and data model. An unknown
+   transaction schema stops payments only: a read sends no transaction.
 3. **Price.** The fee is computed exactly from `root_fees_v1` in
    `/v1/parameters`: `base_fee + per_byte_fee × frame bytes + per_instruction_fee
    + per_gas_unit_fee × 180` (Iroha's fixed native transfer gas). Data model 5

@@ -212,8 +212,9 @@ class IrohaToriiWalletClient {
     return body.hash;
   }
 
-  // The pinned ledger, in the format this build reads and writes. An address of another data model names another
-  // account or none, so its balance and history say nothing about the wallet's account.
+  // The pinned ledger, writing accounts as this build does. An address of another data model names another account or
+  // none, so its balance and history say nothing about the wallet's account. A read sends no transaction, so a new
+  // transaction schema does not stop it: that stops payments, see assertIrohaNodeWire.
   async verifyNetwork(): Promise<void> {
     const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[this.network];
     const [{ body }, node] = await Promise.all([
@@ -224,7 +225,7 @@ class IrohaToriiWalletClient {
     if (!isRecord(body) || body.network_id !== profile.networkId || body.network_prefix !== profile.chainDiscriminant) {
       throw new IrohaToriiError('iroha_network_reset');
     }
-    assertIrohaNodeWire(this.network, node.body);
+    assertIrohaNodeDataModel(this.network, node.body);
   }
 
   async getTransactionStatus(
@@ -533,14 +534,20 @@ class NonJsonBody {
 }
 
 /** Refuses a node whose data model is not the one pinned with its network's genesis. */
-function assertIrohaNodeWire(network: IrohaNetworkKey, capabilities: unknown): void {
-  const { dataModelVersion, signedTransactionSchemaHash } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
+function assertIrohaNodeDataModel(network: IrohaNetworkKey, capabilities: unknown): asserts capabilities is Record<string, unknown> {
+  const { dataModelVersion } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
 
-  if (
-    !isRecord(capabilities) ||
-    capabilities.data_model_version !== dataModelVersion ||
-    capabilities.signed_transaction_schema_hash_hex !== signedTransactionSchemaHash
-  ) {
+  if (!isRecord(capabilities) || capabilities.data_model_version !== dataModelVersion) {
+    throw new IrohaToriiError('iroha_node_protocol_unsupported');
+  }
+}
+
+/** Refuses a node that does not read the transactions this build signs for its network. For payments. */
+function assertIrohaNodeWire(network: IrohaNetworkKey, capabilities: unknown): void {
+  const { signedTransactionSchemaHash } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
+
+  assertIrohaNodeDataModel(network, capabilities);
+  if (capabilities.signed_transaction_schema_hash_hex !== signedTransactionSchemaHash) {
     throw new IrohaToriiError('iroha_node_protocol_unsupported');
   }
 }

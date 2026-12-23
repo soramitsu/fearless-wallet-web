@@ -99,9 +99,13 @@ describe('Iroha Torii REST client', () => {
     await expect(verify({ ...identity, network_prefix: 0 }, irohaNodeCapabilities(network))).rejects.toThrow('iroha_network_reset');
     for (const node of [
       irohaNodeCapabilities(other), { ...irohaNodeCapabilities(network), data_model_version: String(profile.transactionWire.dataModelVersion) },
-      { ...irohaNodeCapabilities(network), signed_transaction_schema_hash_hex: '00'.repeat(16) }, {}, null,
+      {}, null,
     ]) {
       await expect(verify(identity, node)).rejects.toThrow('iroha_node_protocol_unsupported');
+    }
+    // Reads send no transaction: a transaction schema this build does not know stops payments only.
+    for (const schema of ['00'.repeat(16), undefined]) {
+      await expect(verify(identity, { ...irohaNodeCapabilities(network), signed_transaction_schema_hash_hex: schema })).resolves.toBeUndefined();
     }
   });
 

@@ -542,8 +542,13 @@ describe('background Iroha transfer', () => {
   it.each([
     ['a reset Taira genesis', { genesis: 'hash:0000000000000000000000000000000000000000000000000000000000000001#2E2B' }, 'iroha_network_reset'],
     [
-      'an upgraded transaction schema',
+      'a newer data model',
       { capabilities: { ...irohaNodeCapabilities(), data_model_version: 6 } },
+      'iroha_node_protocol_unsupported',
+    ],
+    [
+      'a new transaction schema under the same data model',
+      { capabilities: { ...irohaNodeCapabilities(), signed_transaction_schema_hash_hex: '00'.repeat(16) } },
       'iroha_node_protocol_unsupported',
     ],
     [

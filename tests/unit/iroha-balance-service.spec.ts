@@ -4,7 +4,7 @@ import BalanceService from '@extension-base/services/balance-service';
 import IrohaBalanceService, {
   type IrohaBalanceClient,
 } from '@extension-base/services/balance-service/IrohaBalanceService';
-import { irohaNodeCapabilities } from '../helpers/irohaRouting';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
@@ -878,6 +878,36 @@ describe('IrohaBalanceService', () => {
       warn.mockRestore();
     }
   });
+
+  it.each([['Taira', 'taira', TAIRA_ACCOUNT_ID], ['Minamoto', 'nexus', NEXUS_ACCOUNT_ID]] as const)(
+    'reads %s balances from a node with a transaction schema this build cannot sign for',
+    async (name, key, account) => {
+      const { chainId, chainDiscriminant, nativeAsset, networkId } = UNIVERSAL_WALLET_IROHA_NETWORKS[key];
+      const network = irohaNetwork(name, chainId);
+      const { state } = createState([network]);
+      const node = { ...irohaNodeCapabilities(key), signed_transaction_schema_hash_hex: '00'.repeat(16) };
+      const answers: Record<string, unknown> = {
+        '/v1/accounts/capabilities': { network_id: networkId, network_prefix: chainDiscriminant },
+        '/v1/node/capabilities': node,
+        [`/v1/accounts/${account}/assets`]: {
+          items: [{ account_id: account, asset: nativeAsset.id, quantity: '7', scope: 'global' }], next_cursor: null,
+        },
+        '/v1/assets/definitions': {
+          items: [{ id: nativeAsset.id, name: 'XOR', spec: { scale: nativeAsset.decimals } }], next_cursor: null,
+        },
+      };
+      vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => new Response(
+        JSON.stringify(answers[decodeURIComponent(new URL(String(url)).pathname)]),
+        { headers: { 'content-type': 'application/json', ...PUBLIC_ROUTE } }
+      )));
+      try {
+        await expect(new IrohaBalanceService(state).fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: account }))
+          .resolves.toEqual([{ assetId: nativeAsset.id, balance: '7', network: name }]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it('uses the Nexus client path by default and fails closed when Minamoto is unavailable', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

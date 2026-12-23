@@ -21,6 +21,7 @@ vi.mock('@/stores/networks', () => ({
 }));
 vi.mock('@/helpers/recipientAddress', () => ({
   contactAddress: (address: string) => address, addressKey: (address: string) => address,
+  listedContactAddress: (address: string) => address,
 }));
 vi.mock('@/util/BaseApi', () => ({
   default: { encodeAddress: (address: string) => address, isEthereumNetwork: () => false },

@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { createPinia, setActivePinia } from 'pinia';
 
-import { PUBLIC_ROUTE } from '../helpers/irohaRouting';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import type { HistoryElement } from '@/interfaces';
@@ -103,6 +103,7 @@ function historyRouter(pages: Array<{ items: unknown[]; next_cursor?: string | n
     if (url.pathname === '/v1/accounts/capabilities') {
       return jsonResponse({ network_id: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId, network_prefix: 369 });
     }
+    if (url.pathname === '/v1/node/capabilities') return jsonResponse(irohaNodeCapabilities());
     historyRequests.push(url);
 
     const page = queue.shift() ?? { items: [] };
@@ -441,6 +442,7 @@ describe('Iroha history fetching', () => {
     vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
       const url = new URL(input.toString());
       expect(url.origin).toBe('https://minamoto.sora.org');
+      if (url.pathname === '/v1/node/capabilities') return jsonResponse(irohaNodeCapabilities('nexus'));
       if (url.pathname.endsWith('/capabilities')) return jsonResponse({ network_id: networkId, network_prefix: 753 });
       if (url.pathname.endsWith(nativeAsset.id)) return jsonResponse({ id: nativeAsset.id, spec: { scale: 9 } });
       expect(decodeURIComponent(url.pathname)).toBe(`/v1/accounts/${NEXUS_WALLET}/history`);
@@ -489,7 +491,7 @@ describe('Iroha history fetching', () => {
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toEqual([expect.objectContaining({ id: `${HASH_1}:outgoing:0` })]);
-    expect(fetchFn).toHaveBeenCalledTimes(4);
+    expect(fetchFn).toHaveBeenCalledTimes(5);
   });
 
   it('does not retry a malformed Torii movement', async () => {
@@ -498,7 +500,7 @@ describe('Iroha history fetching', () => {
     vi.stubGlobal('fetch', fetchFn);
 
     await expect(fetchTairaHistory()).resolves.toBeUndefined();
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn).toHaveBeenCalledTimes(4);
     info.mockRestore();
   });
 

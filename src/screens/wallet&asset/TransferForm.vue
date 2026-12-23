@@ -342,7 +342,7 @@ import {
   getTransferWalletRecipient,
   isTransferWalletRecipient,
 } from '@/helpers/transfers';
-import { ESTIMATE_FEE_ERROR, getTransferErrorLocaleKey } from '@/helpers/transferErrors';
+import { ESTIMATE_FEE_ERROR, getTransferErrorLocaleKey, IROHA_RECIPIENT_FORMAT_KEYS } from '@/helpers/transferErrors';
 import { withTimeout } from '@/util/endpointFailover';
 import { checkTransfer, checkCrossChain, checkScamAddress } from '@/extension/messaging';
 import WalletInfo from '@/screens/main/WalletInfo.vue';
@@ -631,7 +631,9 @@ export default defineComponent({
 
       if (this.isSameAddress) return 'assets.isSameAddress';
 
-      if (!this.isValidRecipientAddress && this.syncedRecipient !== '') return 'assets.incorrectAddress';
+      if (!this.isValidRecipientAddress && this.syncedRecipient !== '') {
+        return IROHA_RECIPIENT_FORMAT_KEYS[BaseApi.irohaAddressFormat(this.syncedRecipient, this.targetNetwork) ?? ''] ?? 'assets.incorrectAddress';
+      }
 
       // An unknown balance is not an insufficient one: the amount check below would read it as 0.
       if (this.balanceUnavailable || this.utilityBalanceUnavailable) return 'assets.balanceNotLoaded';

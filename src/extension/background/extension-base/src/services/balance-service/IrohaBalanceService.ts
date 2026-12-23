@@ -15,7 +15,7 @@ import type { RelayChainName } from '@/interfaces';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { isSameString } from '@/helpers';
-import { encodeIrohaI105Address, parseIrohaI105Address } from '@/util/iroha';
+import { isIrohaI105Address, presentIrohaAddress, resolveIrohaAddress } from '@/util/iroha';
 import { withTimeout } from '@/util/endpointFailover';
 
 type IrohaNetworkKey = keyof typeof UNIVERSAL_WALLET_IROHA_NETWORKS;
@@ -130,7 +130,7 @@ export default class IrohaBalanceService {
       ...Object.values(this.state.networkService.networkMap),
     ].find((candidate) => candidate?.ecosystem === 'iroha' && candidate.chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId);
 
-    if (!network || !this.isAddressForNetwork(address, 'taira')) return 'unknown';
+    if (!network || !isIrohaI105Address(address, 'taira')) return 'unknown';
 
     try {
       const items = await withTimeout(
@@ -161,22 +161,12 @@ export default class IrohaBalanceService {
     const deployment = this.getIrohaNetworkKey(network);
     if (members.length > 1) return undefined;
     if (members.length === 1) {
-      const [member] = members;
-      try {
-        if (member.publicKeyHex && encodeIrohaI105Address(member.publicKeyHex, deployment) !== member.address) return undefined;
-        return member.address;
-      } catch {
-        return undefined;
-      }
+      return presentIrohaAddress(members[0], deployment);
     }
-    if (fallback && this.isAddressForNetwork(fallback, deployment)) return fallback;
-    // Older wallets can have one Iroha public key but only the Taira address in their inventory.
-    if (!account?.meta.irohaPublicKeyHex) return undefined;
-    try {
-      return encodeIrohaI105Address(account.meta.irohaPublicKeyHex, deployment);
-    } catch {
-      return undefined;
-    }
+
+    return resolveIrohaAddress({ addresses: [fallback] }, deployment) ??
+      // Older wallets can have one Iroha public key but only the Taira address in their inventory.
+      resolveIrohaAddress({ publicKeyHex: account?.meta.irohaPublicKeyHex as string | undefined }, deployment);
   }
 
   private async fetchNetworkBalance(
@@ -187,7 +177,7 @@ export default class IrohaBalanceService {
     const irohaNetwork = this.getIrohaNetworkKey(network);
     const nativeAsset = this.getNativeAsset(network);
 
-    if (!walletAddress || !this.isAddressForNetwork(walletAddress, irohaNetwork)) {
+    if (!walletAddress || !isIrohaI105Address(walletAddress, irohaNetwork)) {
       this.setNativeBalance(accountAddress, network, undefined, APIItemState.ERROR);
 
       return [];
@@ -381,16 +371,6 @@ export default class IrohaBalanceService {
     if (network.chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId) return 'nexus';
 
     throw new Error(`unsupported_iroha_chain_id:${network.chainId ?? 'missing'}`);
-  }
-
-  private isAddressForNetwork(address: string, network: IrohaNetworkKey): boolean {
-    try {
-      parseIrohaI105Address(address, network);
-
-      return true;
-    } catch {
-      return false;
-    }
   }
 
   private normalizeAssetItems(

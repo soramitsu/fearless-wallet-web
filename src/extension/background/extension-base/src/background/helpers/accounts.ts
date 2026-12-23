@@ -4,7 +4,7 @@ import type { SingleAddress } from '@subwallet/ui-keyring/observable/types';
 import type { KeypairType as InjectedKeypairType } from '@polkadot/util-crypto/types';
 import type { IrohaAccountInfo, IrohaChainId, IrohaNetworkKey } from '@extension-base/page/types';
 import { WalletEcosystem } from '@/interfaces';
-import { encodeIrohaI105Address, parseIrohaI105Address, type IrohaNetworkInput } from '@/util/iroha';
+import { encodeIrohaI105Address, storedIrohaPublicKey } from '@/util/iroha';
 
 export interface SolanaInjectedAccount {
   address: string;
@@ -120,25 +120,22 @@ function getIrohaAccount(account: SingleAddress, network: IrohaNetworkKey): Iroh
     },
   } = account;
 
-  let resolvedAddress: string | undefined;
+  const candidate = typeof irohaAddress === 'string' && irohaAddress.length > 0 ? irohaAddress : address;
+  // Only an Iroha wallet's own address is an Iroha account.
+  const addresses = walletEcosystem !== WalletEcosystem.Iroha && candidate === address ? [] : [candidate];
   let publicKeyHex: string | undefined;
+  let resolvedAddress: string;
 
-  if (typeof irohaPublicKeyHex === 'string' && irohaPublicKeyHex) {
-    publicKeyHex = irohaPublicKeyHex.replace(/^0x/u, '').toLowerCase();
-    try { resolvedAddress = encodeIrohaI105Address(publicKeyHex, network); } catch { return undefined; }
-  } else {
-    const candidate = typeof irohaAddress === 'string' && irohaAddress.length > 0 ? irohaAddress : address;
-
-    if (walletEcosystem !== WalletEcosystem.Iroha && candidate === address) return undefined;
-
-    try {
-      const parsed = parseIrohaI105Address(candidate, network as IrohaNetworkInput);
-
-      publicKeyHex = parsed.publicKeyHex;
-      resolvedAddress = parsed.i105;
-    } catch {
-      return undefined;
-    }
+  try {
+    publicKeyHex = storedIrohaPublicKey(
+      { publicKeyHex: typeof irohaPublicKeyHex === 'string' ? irohaPublicKeyHex : undefined, addresses },
+      network
+    );
+    // A site receives the key with the address: an account whose key is unknown is not offered.
+    if (!publicKeyHex) return undefined;
+    resolvedAddress = encodeIrohaI105Address(publicKeyHex, network);
+  } catch {
+    return undefined;
   }
 
   return {

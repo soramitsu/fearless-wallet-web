@@ -79,7 +79,7 @@ import { walletEcosystemOf } from '@/extension/background/extension-base/src/bac
 import { ALL_NETWORKS, FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
 import { URLS } from '@/consts/urls';
 import { isSameString } from '@/helpers';
-import { encodeIrohaI105Address, resolveCanonicalIrohaAddressNetwork, type IrohaNetworkInput } from '@/util/iroha';
+import { resolveCanonicalIrohaAddressNetwork, resolveIrohaAddress, type IrohaNetworkInput } from '@/util/iroha';
 import { IS_EXTENSION } from '@/consts/global';
 
 type Wallet = {
@@ -921,15 +921,9 @@ export default class State {
   }
 
   private formatIrohaAddress({ address, irohaAddress, irohaPublicKeyHex }: Wallet, network: IrohaNetworkInput): string {
-    if (irohaPublicKeyHex) {
-      try {
-        return encodeIrohaI105Address(irohaPublicKeyHex, network);
-      } catch {
-        return irohaAddress ?? address;
-      }
-    }
+    const stored = irohaAddress ?? address;
 
-    return irohaAddress ?? address;
+    return resolveIrohaAddress({ publicKeyHex: irohaPublicKeyHex, addresses: [stored] }, network) ?? stored;
   }
 
   private formatBitcoinAddress({ address, bitcoinAddress, bitcoinTestnetAddress }: Wallet, networkName: string): string {

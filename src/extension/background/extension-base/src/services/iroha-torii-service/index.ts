@@ -1,6 +1,6 @@
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { isRequestRefusal } from '@/util/endpointFailover';
-import { irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
+import { parseIrohaI105Address } from '@/util/iroha';
 import { allowsNexusKey, nexusKeys } from '@/util/nexusKey';
 
 // Direct Torii REST client for wallet reads and transaction submission.
@@ -147,10 +147,10 @@ class IrohaToriiWalletClient {
 
   private async accountPath(accountId: string): Promise<string> {
     const account = normalizeIrohaAccountId(accountId, this.network);
-    const algorithm = irohaKeyAlgorithm(account.publicKeyHex);
+    const { algorithm } = account;
     // Do not expose a locally generated ML-DSA identity to an unsupported
     // network in a balance or history URL, even during background refresh.
-    if (nexusKeys[algorithm].postQuantum) {
+    if (algorithm && nexusKeys[algorithm].postQuantum) {
       const [, capabilities] = await Promise.all([this.verifyNetwork(), this.getNodeCapabilities()]);
       if (!allowsNexusKey(capabilities.body, algorithm)) throw new IrohaToriiError('iroha_signing_algorithm_unavailable');
     }
@@ -212,13 +212,19 @@ class IrohaToriiWalletClient {
     return body.hash;
   }
 
+  // The pinned ledger, in the format this build reads and writes. An address of another data model names another
+  // account or none, so its balance and history say nothing about the wallet's account.
   async verifyNetwork(): Promise<void> {
     const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[this.network];
-    const { body } = await this.getJson<unknown>('/v1/accounts/capabilities');
+    const [{ body }, node] = await Promise.all([
+      this.getJson<unknown>('/v1/accounts/capabilities'),
+      this.getNodeCapabilities<unknown>(),
+    ]);
 
     if (!isRecord(body) || body.network_id !== profile.networkId || body.network_prefix !== profile.chainDiscriminant) {
       throw new IrohaToriiError('iroha_network_reset');
     }
+    assertIrohaNodeWire(this.network, node.body);
   }
 
   async getTransactionStatus(
@@ -526,6 +532,19 @@ class NonJsonBody {
   constructor(readonly text: string) {}
 }
 
+/** Refuses a node whose data model is not the one pinned with its network's genesis. */
+function assertIrohaNodeWire(network: IrohaNetworkKey, capabilities: unknown): void {
+  const { dataModelVersion, signedTransactionSchemaHash } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
+
+  if (
+    !isRecord(capabilities) ||
+    capabilities.data_model_version !== dataModelVersion ||
+    capabilities.signed_transaction_schema_hash_hex !== signedTransactionSchemaHash
+  ) {
+    throw new IrohaToriiError('iroha_node_protocol_unsupported');
+  }
+}
+
 function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey) {
   if (typeof accountId !== 'string' || !accountId.trim()) throw new IrohaToriiError('invalid_account_id');
 
@@ -830,6 +849,7 @@ export {
   IrohaToriiWalletClient,
   IrohaTransactionRejectedError,
   IrohaTransactionStatusUnknownError,
+  assertIrohaNodeWire,
   createIrohaToriiWalletClient,
   type IrohaSubmitAndWaitOptions,
   type IrohaSubmitAndWaitResult,

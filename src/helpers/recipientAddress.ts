@@ -37,6 +37,17 @@ export function isValidTonRecipient(address: string, network: string): boolean {
   }
 }
 
+/**
+ * A contact's address as the picker lists it. An address in another format of the network is still that contact: it
+ * stays listed, unchanged, and the send form says why it cannot be paid. A new contact cannot be saved with one.
+ */
+export function listedContactAddress(address: string, network: string, isTon: boolean, prefix = 42): string {
+  const usable = contactAddress(address, network, isTon, prefix);
+  if (usable || typeof address !== 'string' || !network || isTon) return usable;
+  const value = address.trim();
+  return BaseApi.irohaAddressFormat(value, network) ? value : '';
+}
+
 // Only Substrate contacts use the shared SS58 prefix in storage and a network prefix in the picker.
 export function contactAddress(address: string, network: string, isTon: boolean, prefix = 42): string {
   if (typeof address !== 'string') return '';

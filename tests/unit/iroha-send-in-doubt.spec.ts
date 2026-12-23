@@ -5,11 +5,11 @@ import {
   IrohaTransactionStatusUnknownError,
 } from '@extension-base/services/iroha-torii-service';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
-import { PUBLIC_ROUTE } from '../helpers/irohaRouting';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 import type { UntilShown } from '@extension-base/utils/onceShown';
-import { IROHA_TRANSACTION_WIRE, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 
 const journal = vi.hoisted(() => ({ saved: {} as Record<string, unknown>, fail: false }));
@@ -53,11 +53,7 @@ function wallet() {
     const path = decodeURIComponent(url.pathname);
 
     if (path === '/v1/explorer/blocks/1') return json({ hash: TAIRA.networkId, height: 1, prev_block_hash: null });
-    if (path === '/v1/node/capabilities') return json({
-      crypto: { sm: { allowed_signing: ['ed25519'] }, curves: { allowed_curve_ids: [1] } },
-      data_model_version: IROHA_TRANSACTION_WIRE.dataModelVersion,
-      signed_transaction_schema_hash_hex: IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash,
-    });
+    if (path === '/v1/node/capabilities') return json(irohaNodeCapabilities());
     if (path === '/v1/parameters') return json({ custom: { root_fees_v1: { payload: {
       base_fee: '0.01', fee_asset_id: XOR, per_byte_fee: '0', per_gas_unit_fee: '0', per_instruction_fee: '0',
     } } } });
@@ -246,6 +242,30 @@ describe('an Iroha transfer whose outcome the user has not seen', () => {
 
     expect(outcomes).toEqual(['sent', stopped('iroha_previous_send_pending')]);
     expect(submitted).toHaveLength(1);
+  });
+
+  it('holds the account for a transfer recorded under its address from before the network changed format', async () => {
+    const { confirm, signed, submitted, torii } = wallet();
+    const retired = sender.retired.i105;
+    const record = { address: retired, network: 'taira', hash: `${'ab'.repeat(31)}a1`, createdAt: START };
+    const other = { ...record, address: recipient.retired.i105 };
+
+    journal.saved = { irohaSendsInDoubt: {
+      [JSON.stringify(['taira', retired])]: record, [JSON.stringify(['taira', other.address])]: other,
+    } };
+    expect((await confirm(openPage)).outcome).toEqual(stopped('iroha_previous_send_pending'));
+    expect(signed).toEqual([]);
+
+    vi.setSystemTime(START + HOLD_MS);
+    expect(await confirm(openPage)).toEqual({
+      outcome: stopped('iroha_previous_send_unverified'),
+      told: [expect.objectContaining({ outcome: 'unknown', transactionHash: record.hash })],
+    });
+    torii.answer = APPLIED;
+    expect((await confirm(openPage)).outcome).toBe('sent');
+    expect(submitted).toHaveLength(1);
+    // Another account's record stays, under the address it was made with.
+    expect(saved()).toEqual([other]);
   });
 
   it('keeps the records of other accounts, and signs nothing while the journal cannot be read', async () => {

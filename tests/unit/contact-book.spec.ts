@@ -6,6 +6,7 @@ import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import FInput from '@/components/FInput.vue';
 import ValidatedInput from '@/components/ValidatedInput.vue';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { encodeIrohaI105CanonicalHex } from '@/util/iroha';
 import EditAddressBook from '@/screens/wallet&asset/EditAddressBook.vue';
 import HistoryBook from '@/screens/wallet&asset/HistoryBook.vue';
 
@@ -20,6 +21,7 @@ const networks = {
     { name: 'Bitcoin Testnet', ecosystem: 'bitcoin', chainId: 'bitcoin:testnet' },
     { name: 'Solana', ecosystem: 'solana', chainId: 'solana:mainnet' },
     { name: 'Taira Testnet', ecosystem: 'iroha', chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId },
+    { name: 'SORA Nexus', ecosystem: 'iroha', chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId },
     { name: 'Sora', ecosystem: 'substrate', chainId: 'sora', addressPrefix: 69, externalApi: { history: { type: 'soraSubquery' } } },
     { name: 'Polkadot', ecosystem: 'substrate', chainId: 'dot', addressPrefix: 0 },
     { name: 'Ethereum', ecosystem: 'ethereum', chainId: '1' },
@@ -31,7 +33,7 @@ const networks = {
 };
 const btc = 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr';
 const solana = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk';
-const taira = vectors.vectors[0].expected.iroha.taira.i105;
+const { taira: { i105: taira, retired, canonicalHex: accountId }, nexus: { i105: nexus } } = vectors.vectors[0].expected.iroha;
 const evm = '0x00000000000000000000000000000000000000ab';
 const ss58 = encodeAddress(new Uint8Array(32).fill(1), 42);
 const ton = Address.parseRaw('0:' + 'ab'.repeat(32));
@@ -85,6 +87,38 @@ describe('saved transfer recipients', () => {
     expect(form.vm.buttonDisabled).toBe(true);
     expect(storage.set).not.toHaveBeenCalled();
     form.unmount();
+  });
+
+  it.each([
+    ['Taira Testnet', 'from before the network changed format', retired.i105],
+    ['SORA Nexus', 'in the format the network will move to', encodeIrohaI105CanonicalHex(accountId, 'nexus')],
+  ])('keeps a saved %s contact %s, unchanged, but saves no new one', async (network, _case, address) => {
+    storage.get.mockResolvedValue({ addressBook: { [network]: [{ name: 'Old friend', address }] } });
+    const view = picker(network);
+    await flushPromises();
+    expect(view.findAll('[data-testid="name"]').map((row) => row.text())).toEqual(['Old friend']);
+    // The Send screen gets the address as it was saved, never one converted for the user.
+    await view.get('.row').trigger('click');
+    expect(view.emitted('setRecipient')).toEqual([[address]]);
+    view.unmount();
+
+    const form = editor(network, address);
+    await form.vm.updateContact();
+    expect(form.vm.buttonDisabled).toBe(true);
+    expect(storage.set).not.toHaveBeenCalled();
+    form.unmount();
+  });
+
+  it('never lists a contact of the other Iroha network', async () => {
+    storage.get.mockResolvedValue({ addressBook: {
+      'Taira Testnet': [{ name: 'Mainnet', address: nexus }], 'SORA Nexus': [{ name: 'Testnet', address: taira }, { name: 'Old', address: retired.i105 }],
+    } });
+    for (const network of ['Taira Testnet', 'SORA Nexus']) {
+      const view = picker(network);
+      await flushPromises();
+      expect(view.findAll('[data-testid="name"]')).toEqual([]);
+      view.unmount();
+    }
   });
 
   it('shows only usable shared contacts and re-encodes SS58 for the destination', async () => {

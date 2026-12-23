@@ -4,17 +4,17 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 
-import { NetworkId } from '@iroha/iroha-js-legacy/browser';
+import { NetworkId } from '@iroha/iroha-js-dm5/browser';
 import {
   createConnectAppSession,
   createConnectSessionPreview,
   registerConnectSession,
-} from '@iroha/iroha-js-legacy/connect-browser';
+} from '@iroha/iroha-js-dm5/connect-browser';
 import {
   browserTransactionPayloadHashHex,
   buildBrowserExecutableBatchPayload,
   buildBrowserTransferPayload,
-} from '@iroha/iroha-js-legacy/transaction-codec';
+} from '@iroha/iroha-js-dm5/transaction-codec';
 import { ed25519 } from '@noble/curves/ed25519';
 import { HDNodeWallet } from 'ethers';
 

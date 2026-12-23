@@ -84,8 +84,10 @@ and result payloads that do not match their status and method.
 ## IrohaConnect Wallet Relay
 
 The browser wallet is the wallet side of the current Iroha Connect v1 protocol,
-the one Torii relays on Taira and that `@iroha/iroha-js/connect-browser` and
-`@iroha/connect-widget` speak on the app side. It lives under **Settings →
+the one Torii relays and that `@iroha/iroha-js/connect-browser` and
+`@iroha/connect-widget` speak on the app side. The network's data model fixes the
+key agreement: ML-KEM-768 on Taira (data model 5) and X25519 on SORA Minamoto
+(data model 4). It lives under **Settings →
 IrohaConnect** and ships enabled; a build with
 `VUE_APP_ENABLE_IROHA_CONNECT=false` compiles it off as a kill switch.
 
@@ -98,13 +100,16 @@ link must carry exactly `sid`, `network_id`, `app_pk`, `nonce`, `node`, `v=1`,
 
 - `network_id` is the exact checksummed NetworkId pinned for a supported network
   and `node` is that network's own Torii root;
-- `sid` equals blake2b-256(`iroha-connect|sid|` || NetworkId || `app_pk` ||
-  `nonce`), so the session is bound to the network and the app key;
+- `app_pk` is a usable public key of the network's key agreement: 1,184 bytes of
+  ML-KEM-768 in its canonical encoding, or 32 bytes of X25519;
+- `sid` equals blake2b-256(prefix || NetworkId || `app_pk` || `nonce`) with the
+  prefix `iroha-connect|sid|ml-kem-768|` or `iroha-connect|sid|`, so the session
+  is bound to the key agreement, the network and the app key;
 - every token and key is canonical unpadded base64url.
 
 | Network | NetworkId                                                                   | Torii root                  |
 | ------- | --------------------------------------------------------------------------- | --------------------------- |
-| Taira   | `hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774` | `https://taira.sora.org`    |
+| Taira   | `hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5` | `https://taira.sora.org`    |
 | Minamoto | `hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85` | `https://minamoto.sora.org` |
 
 The retired Uranai link (`chain_id` instead of `network_id`, no `relay`, a
@@ -121,10 +126,14 @@ that its app key and NetworkId match the link, and shows the app name and HTTPS
 origin, network, relay and requested permissions next to the account choice.
 
 Approval signs the tagged approval preimage (domain, NetworkId, constraints
-hash, sid, app key, wallet key, account, permissions hash when present, relay
-auth hash) with the account's Ed25519 key. The app SDK verifies it against the
-I105 account before deriving keys. Both sides then derive direction keys from an
-ephemeral X25519 exchange (HKDF-SHA256, sid-salted). Every later request and
+hash, sid, app key, wallet share, account, permissions hash when present, relay
+auth hash) with the account's Ed25519 key. The wallet share is its ML-KEM-768
+ciphertext on data model 5 and its X25519 key on data model 4. On data model 5
+the preimage also names the key agreement and the approval carries the account's
+public key: the I105 account commits to that key but does not contain it. The app
+SDK checks the key against the account and the signature against the key before
+it derives keys. Both sides then derive direction keys from the shared secret
+(HKDF-SHA256, sid-salted); every session has a fresh exchange. Every later request and
 answer is a ChaCha20-Poly1305 envelope in a Norito `EnvelopeV1` frame, bound to
 the sid, direction and sequence number. Frames must arrive in strict sequence.
 Replays, gaps, foreign sids and frames that do not authenticate close the
@@ -393,8 +402,13 @@ endpoints, never a public indexer endpoint.
 - SORA Minamoto mainnet keeps the stored chain ID `sora:nexus:global` and
   I105 prefix `753`. The address uses the wallet’s existing Iroha public key.
   Its Torii origin is `https://minamoto.sora.org`.
+- The two networks run different data models, so the same key has an address of
+  a different shape on each. Taira (data model 5) account IDs are 50-byte
+  commitments to the key (`testQ…` for Ed25519). Minamoto (data model 4) account
+  IDs contain the key (`sorau…`) until it migrates. See
+  `docs/iroha-production-send-readiness.md`.
 - Both networks support receive, balances and transfer history for admitted keys. Before reading
-  an account, the wallet checks the server's genesis and prefix. Each network
+  an account, the wallet checks the server's genesis, prefix and data model. Each network
   uses its own nine-decimal XOR definition, `6TEAJqbb8oEPmLncoNiMRbLEK6tw`
   on Taira and `6QkzMtaz7jvBUWnMcuqmR59X4JU2` on Minamoto.
 - Iroha `features: ['transfer']` describes the protocol. The production
@@ -442,7 +456,9 @@ repo must keep an equivalent fixture and test that:
 - rejects wrong Bitcoin purpose paths;
 - rejects wrong Solana paths;
 - rejects TON testnet-only addresses for mainnet receive flows;
-- rejects Taira and Nexus I105 discriminants when used interchangeably.
+- rejects Taira and Nexus I105 discriminants when used interchangeably;
+- recognizes `taira.retired`, the same key's address from before Taira moved to
+  data model 5, and never accepts it as a current address.
 
 The fixture intentionally contains a 12-word import vector and a non-zero
 24-word default-wallet vector so test suites catch both compatibility and new

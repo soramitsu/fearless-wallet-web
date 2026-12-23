@@ -118,14 +118,24 @@ export const forgetIrohaSend = (store: IrohaPendingSendStore, record: IrohaPendi
  * one may still be applied, and once each `iroha_previous_send_confirmed` when it was applied and
  * `iroha_previous_send_unverified` when its time is over and the ledger does not say what became of it.
  */
-export async function requireNoIrohaSendInDoubt({ client, store, network, address, report, now = Date.now }: {
+export async function requireNoIrohaSendInDoubt({ address, retiredAddress, ...options }: IrohaSendCheck & {
+  /** The same account's address from before its network changed format. A send recorded then is still its send. */
+  retiredAddress?: string;
+}): Promise<void> {
+  if (retiredAddress && retiredAddress !== address) await settleIrohaSend({ ...options, address: retiredAddress });
+  await settleIrohaSend({ ...options, address });
+}
+
+type IrohaSendCheck = {
   client: Pick<IrohaToriiWalletClient, 'getTransactionStatus'>;
   store: IrohaPendingSendStore;
   network: IrohaPendingSend['network'];
   address: string;
   report: ReportTransfer | undefined;
   now?: () => number;
-}): Promise<void> {
+};
+
+async function settleIrohaSend({ client, store, network, address, report, now = Date.now }: IrohaSendCheck): Promise<void> {
   // A fixed code: storage errors can carry the address or the hash. An unreadable journal may hold a record.
   const record = await store.get(network, address).catch(() => { throw new Error('iroha_previous_send_pending'); });
 

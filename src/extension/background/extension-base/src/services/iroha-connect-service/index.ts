@@ -9,24 +9,25 @@ import {
   type IrohaConnectTransactionErrorCode,
 } from './transactionReview';
 import {
+  agreeIrohaConnectKeys,
   buildIrohaConnectApprovalPreimage,
   buildIrohaConnectWebSocket,
   bytesEqual,
   decodeIrohaConnectFrame,
-  deriveIrohaConnectDirectionKeys,
   encodeIrohaConnectApproveFrame,
   encodeIrohaConnectPingFrame,
   encodeIrohaConnectPongFrame,
   encodeIrohaConnectRejectFrame,
-  generateIrohaConnectWalletKeyPair,
   openIrohaConnectEnvelope,
   parseIrohaConnectUri,
   sealIrohaConnectEnvelope,
   type DecodedIrohaConnectControl,
   type DecodedIrohaConnectFrame,
+  type IrohaConnectAgreement,
   type IrohaConnectDirectionKeys,
   type IrohaConnectNetwork,
   type IrohaConnectPermissions,
+  type IrohaConnectSignature,
   type IrohaConnectWalletPayload,
   type ParsedIrohaConnectUri,
 } from './wire';
@@ -40,7 +41,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta } from '@extension-base/types';
 import { WalletEcosystem } from '@/interfaces';
 import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
-import { encodeIrohaI105Address, parseIrohaI105Address } from '@/util/iroha';
+import { encodeIrohaI105Address, irohaAddressPublicKey } from '@/util/iroha';
 import { IS_EXTENSION } from '@/consts/global';
 import { isRecoveryOnlyWallet } from '@/util/walletSecurity';
 import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
@@ -75,7 +76,6 @@ type IrohaConnectServiceOptions = {
   clearTimer?: (timer: ReturnType<typeof setTimeout>) => void;
   createSocket?: (url: string, protocols: string[]) => IrohaConnectSocket;
   makeRequestId?: () => string;
-  makeWalletKeyPair?: () => { privateKey: Uint8Array; publicKey: Uint8Array };
   now?: () => number;
   onStateChange?: (snapshot: IrohaConnectSnapshot, previous: IrohaConnectSnapshot) => void;
   setTimer?: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
@@ -114,6 +114,8 @@ const randomHex = (length: number): string => {
 };
 
 const normalizePublicKey = (value: string): string => value.replace(/^0x/iu, '').toLowerCase();
+const publicKeyBytes = (hex: string): Uint8Array =>
+  Uint8Array.from(normalizePublicKey(hex).match(/../gu) ?? [], (pair) => Number.parseInt(pair, 16));
 
 const isLoopback = (hostname: string): boolean =>
   hostname === 'localhost' || hostname === '127.0.0.1' || hostname === '[::1]';
@@ -151,7 +153,6 @@ export class IrohaConnectService {
   private readonly clearTimer: (timer: ReturnType<typeof setTimeout>) => void;
   private readonly createSocket: (url: string, protocols: string[]) => IrohaConnectSocket;
   private readonly makeRequestId: () => string;
-  private readonly makeWalletKeyPair: () => { privateKey: Uint8Array; publicKey: Uint8Array };
   private readonly now: () => number;
   private readonly onStateChange: (snapshot: IrohaConnectSnapshot, previous: IrohaConnectSnapshot) => void;
   private readonly setTimer: (callback: () => void, delay: number) => ReturnType<typeof setTimeout>;
@@ -173,7 +174,6 @@ export class IrohaConnectService {
     this.clearTimer = options.clearTimer ?? ((timer) => clearTimeout(timer));
     this.createSocket = options.createSocket ?? defaultCreateSocket;
     this.makeRequestId = options.makeRequestId ?? (() => randomHex(16));
-    this.makeWalletKeyPair = options.makeWalletKeyPair ?? generateIrohaConnectWalletKeyPair;
     this.now = options.now ?? (() => Date.now());
     this.onStateChange = options.onStateChange ?? (() => undefined);
     this.setTimer = options.setTimer ?? ((callback, delay) => setTimeout(callback, delay));
@@ -244,36 +244,21 @@ export class IrohaConnectService {
     if (!account) throw new Error('Choose an available Iroha account.');
     if (!session.permissionsField) throw new Error('The dApp has not opened the session.');
 
-    const walletKeyPair = this.makeWalletKeyPair();
-    let keys: IrohaConnectDirectionKeys | undefined;
+    const { kem, network, networkIdBytes, sidBytes, appPublicKey, relayToken } = session.parsed;
+    const { permissionsField } = session;
+    const accountKey = { algorithm: 'ed25519' as const, publicKey: publicKeyBytes(account.publicKeyHex) };
+    const agreement: IrohaConnectAgreement = agreeIrohaConnectKeys(session.parsed);
+    let keys: IrohaConnectDirectionKeys | undefined = agreement.keys;
     try {
-      if (walletKeyPair.privateKey.length !== 32 || walletKeyPair.publicKey.length !== 32) {
-        throw new Error('Unable to create the IrohaConnect session key.');
-      }
+      const { walletShare } = agreement;
       const preimage = buildIrohaConnectApprovalPreimage({
-        sidBytes: session.parsed.sidBytes,
-        networkIdBytes: session.parsed.networkIdBytes,
-        appPublicKey: session.parsed.appPublicKey,
-        walletPublicKey: walletKeyPair.publicKey,
-        accountId,
-        permissionsField: session.permissionsField,
-        relayToken: session.parsed.relayToken,
+        kem, sidBytes, networkIdBytes, appPublicKey, walletShare, accountId, accountKey, permissionsField, relayToken,
       });
       // The approval stays with the account's controller key; its preimage is wallet-built, never dApp-chosen bytes.
-      const signed = this.signForAccount(accountId, session.parsed.network, preimage);
-      keys = deriveIrohaConnectDirectionKeys(
-        walletKeyPair.privateKey,
-        session.parsed.appPublicKey,
-        session.parsed.sidBytes
-      );
+      const signature = this.signForAccount(account, network, preimage);
       this.send(
         encodeIrohaConnectApproveFrame({
-          sidBytes: session.parsed.sidBytes,
-          sequence: session.walletSequence,
-          walletPublicKey: walletKeyPair.publicKey,
-          accountId,
-          permissionsField: session.permissionsField,
-          signature: signed.signature,
+          kem, sidBytes, sequence: session.walletSequence, walletShare, accountId, accountKey, permissionsField, signature,
         })
       );
       session.walletSequence += 1;
@@ -290,7 +275,6 @@ export class IrohaConnectService {
       });
       this.scheduleKeepAlive();
     } finally {
-      walletKeyPair.privateKey.fill(0);
       keys?.appKey.fill(0);
       keys?.walletKey.fill(0);
     }
@@ -325,11 +309,12 @@ export class IrohaConnectService {
 
     // A transaction signature covers the marked hash of the payload the person just reviewed, exactly as the
     // wallet's own transfers sign.
-    const signed = this.signForAccount(pending.accountId, session.parsed.network, pending.payloadHash);
-    if (signed.publicKeyHex !== pending.publicKeyHex) {
-      throw new Error('The selected account does not match the reviewed transaction.');
-    }
-    this.sendEncrypted({ type: 'sign_result_ok', signature: signed.signature });
+    const signature = this.signForAccount(
+      { address: pending.accountId, publicKeyHex: pending.publicKeyHex },
+      session.parsed.network,
+      pending.payloadHash
+    );
+    this.sendEncrypted({ type: 'sign_result_ok', signature });
     this.clearPendingRequest();
     this.publishConnected();
 
@@ -402,7 +387,7 @@ export class IrohaConnectService {
     try {
       const session = this.serviceSession;
       if (!session) throw new Error('The IrohaConnect session is unavailable.');
-      const frame = decodeIrohaConnectFrame(bytes, { sidBytes: session.parsed.sidBytes });
+      const frame = decodeIrohaConnectFrame(bytes, session.parsed);
 
       if (frame.kind === 'control' && frame.control.type === 'server_event') {
         // Torii numbers its own events independently of either peer.
@@ -599,7 +584,7 @@ export class IrohaConnectService {
     const accounts = transformIrohaAccounts({ accounts: locallySignableAccounts }, network);
     const unique = new Map<string, IrohaConnectAccount>();
     for (const account of accounts) {
-      // Connect v1 carries only Ed25519 signatures. Never offer a key we cannot use.
+      // The wallet approves Connect only with Ed25519. Never offer a key it does not use here.
       if (!PUBLIC_KEY_PATTERN.test(account.publicKeyHex)) continue;
       if (!unique.has(account.address)) {
         unique.set(account.address, {
@@ -615,15 +600,14 @@ export class IrohaConnectService {
   }
 
   private signForAccount(
-    accountId: string,
+    account: Pick<IrohaConnectAccount, 'address' | 'publicKeyHex'>,
     network: IrohaConnectNetwork,
     message: Uint8Array
-  ): { publicKeyHex: string; signature: Uint8Array } {
+  ): IrohaConnectSignature {
     if (this.state.keyringService.keyringIsLocked) throw new Error('Unlock Fearless before approving this request.');
 
-    const parsed = parseIrohaI105Address(accountId, network);
-    if (!PUBLIC_KEY_PATTERN.test(parsed.publicKeyHex)) throw new Error('IrohaConnect requires Ed25519.');
-    const expectedPublicKey = normalizePublicKey(parsed.publicKeyHex);
+    if (!PUBLIC_KEY_PATTERN.test(account.publicKeyHex)) throw new Error('IrohaConnect requires Ed25519.');
+    const expectedPublicKey = normalizePublicKey(account.publicKeyHex);
     const keyringAccount = this.state.keyringService.getAccounts().find(({ address, meta }) => {
       const typedMeta = meta as FWKeyringMeta;
       if (PUBLIC_KEY_PATTERN.test(typedMeta.irohaPublicKeyHex ?? '')) {
@@ -631,12 +615,7 @@ export class IrohaConnectService {
       }
 
       const candidate = typedMeta.irohaAddress || (typedMeta.walletEcosystem === WalletEcosystem.Iroha ? address : '');
-      if (!candidate) return false;
-      try {
-        return normalizePublicKey(parseIrohaI105Address(candidate).publicKeyHex) === expectedPublicKey;
-      } catch {
-        return false;
-      }
+      return irohaAddressPublicKey(candidate) === expectedPublicKey;
     });
     if (!keyringAccount) throw new Error('The selected Iroha account is no longer available.');
 
@@ -654,11 +633,11 @@ export class IrohaConnectService {
     const derived = deriveIrohaSigningKey({ mnemonic: seed, passphrase });
     try {
       const publicKeyHex = normalizePublicKey(derived.publicKeyHex);
-      if (publicKeyHex !== expectedPublicKey || encodeIrohaI105Address(publicKeyHex, network) !== accountId) {
+      if (publicKeyHex !== expectedPublicKey || encodeIrohaI105Address(publicKeyHex, network) !== account.address) {
         throw new Error('The selected account does not match its derived Iroha key.');
       }
 
-      return { publicKeyHex, signature: ed25519.sign(message, derived.privateKeySeed) };
+      return { algorithm: 'ed25519', bytes: ed25519.sign(message, derived.privateKeySeed) };
     } finally {
       derived.privateKeySeed.fill(0);
     }
@@ -693,6 +672,7 @@ export class IrohaConnectService {
     if (!session.keys) throw new Error('The IrohaConnect session is not approved.');
     this.send(
       sealIrohaConnectEnvelope({
+        kem: session.parsed.kem,
         walletKey: session.keys.walletKey,
         sidBytes: session.parsed.sidBytes,
         sequence: session.walletSequence,

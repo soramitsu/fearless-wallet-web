@@ -36,22 +36,29 @@ If they supply fanout counters, the full set is checked.
 2. **Check the node.** Before anything is signed, the wallet reads the genesis
    block (`/v1/explorer/blocks/1`) and `/v1/node/capabilities`. The genesis hash
    must equal the pinned Taira network ID, and the node must report the data
-   model and signed-transaction schema the bundled codec encodes. A Taira reset
+   model and signed-transaction schema pinned for that network. A Taira reset
    or upgrade therefore stops sends with `iroha_network_reset` or
-   `iroha_node_protocol_unsupported` until the wallet is updated.
+   `iroha_node_protocol_unsupported` until the wallet is updated. Data models 4
+   and 5 report the same schema hash, so the data model number decides.
 3. **Price.** The fee is computed exactly from `root_fees_v1` in
    `/v1/parameters`: `base_fee + per_byte_fee × frame bytes + per_instruction_fee
-   + per_gas_unit_fee × 180` (Iroha's fixed native transfer gas). On Taira that
+   + per_gas_unit_fee × 180` (Iroha's fixed native transfer gas). Data model 5
+   also counts the bytes of the authority witness. On Taira that
    is 0.01 XOR. The signed fee cap equals this fee, so the user authorizes
    exactly what they are shown. The amount must not exceed the asset's scale,
    and the account must hold the amount plus the fee.
-4. **Encode and sign.** `@iroha/iroha-js/transaction-codec` (vendored 0.0.3)
-   builds the canonical payload. The key is derived locally from the mnemonic
-   (`m/44'/617'/0'/0'`), signs the payload hash with Ed25519, and the SDK
-   verifies the signature and authority before producing versioned bytes. The
-   SDK's native import resolves to `src/util/irohaSdkBrowserBinding.ts`, which
-   supplies only I105 parsing and rendering from the wallet's address codec; all
-   other native operations fail closed.
+4. **Encode and sign.** The network's pinned profile picks the vendored SDK of
+   its data model (`src/util/irohaSdk.ts`): `@iroha/iroha-js-dm5` for Taira and
+   `@iroha/iroha-js` for Minamoto. Its transaction codec builds the canonical
+   payload. The key is derived locally from the mnemonic (`m/44'/617'/0'/0'`),
+   signs the payload hash with Ed25519, and the SDK verifies the signature and
+   authority before producing versioned bytes. On data model 5 those bytes end
+   with the authority witness, which holds the public key: the account ID is only
+   a commitment to it. Each SDK's native import resolves to a binding of its own
+   data model (`src/util/irohaSdkBrowserBinding.ts` or
+   `irohaSdkBrowserBindingV5.ts`), which supplies only I105 parsing and rendering
+   from the wallet's address codec and refuses accounts of the other data model;
+   all other native operations fail closed.
 5. **Submit.** `POST /v1/pipeline/transactions` sends the exact signed bytes
    once. The receipt hash must match. The wallet then polls
    `/v1/pipeline/transactions/status` until the transaction is state-resolved
@@ -66,7 +73,7 @@ If they supply fanout counters, the full set is checked.
 Live evidence comes from the extension's own transfer path:
 
 ```sh
-FEARLESS_TAIRA_LIVE=1 FEARLESS_TAIRA_MNEMONIC="..." FEARLESS_TAIRA_RECIPIENT="testu..." \
+FEARLESS_TAIRA_LIVE=1 FEARLESS_TAIRA_MNEMONIC="..." FEARLESS_TAIRA_RECIPIENT="testQ..." \
 FEARLESS_TAIRA_EVIDENCE_OUT=build/reports/taira-transfer-evidence.json yarn test:smoke:taira
 ```
 
@@ -81,8 +88,9 @@ modules. Record the output, the producing commit and the operator under
 - the vendored SDK archive's size and SHA-256 and the `package.json` pin;
 - the pinned Taira network ID, Torii URL and wire constants in
   `src/consts/universalWallet.ts`;
-- that the production codec imports the vendored transaction codec and the
-  build routes its native import to the wallet binding;
+- that Taira's profile names the manifest's data model, the production codec
+  picks the vendored SDK of that data model and the build routes the SDK's native
+  import to the wallet binding;
 - that no wallet source calls Torii MCP or reintroduces a global native seam;
 - that Minamoto’s deployment is pinned and only Taira may use this send gate; and
 - that every evidence entry was recorded on the pinned genesis within the last
@@ -102,15 +110,54 @@ incomplete gateway responses. With no receipts, `--live` reports
 `bash scripts/test-iroha-production-send-readiness-audit.sh` exercises the gate
 against tampered and stale fixtures.
 
+## Account IDs and the two data models
+
+Taira runs data model 5 since its restart on 22 December 2026. SORA Minamoto
+still runs data model 4. The wallet supports both at once and keeps the choice
+in one place: `transactionWire` in `src/consts/universalWallet.ts`.
+
+| | Data model 4 (Minamoto) | Data model 5 (Taira) |
+| --- | --- | --- |
+| Account ID | the key itself | 50 bytes: header, curve ID, BLAKE2b-384 commitment to the key |
+| Ed25519 address | `sorau…` | `testQ…` |
+| Signed transaction | signature, payload, multisig field | the same, then the authority witness with the key |
+| Iroha Connect | X25519 | ML-KEM-768, and the approval carries the key |
+
+The I105 text codec is the same for both. Nothing may recover a key from an
+address of data model 5, so the wallet always derives an address from the stored
+key. An address stored before the reset still holds its key and is converted on
+read. The format is described in Iroha's `specs/account_id_commitment.md`; its
+vectors are in `tests/fixtures/iroha/`.
+
+An address in the other format of the same network is recognized and refused as
+a recipient: `iroha_recipient_address_retired` asks for the recipient's new
+address, and `iroha_recipient_address_newer` asks to update the wallet. The
+wallet never converts a recipient. Saved contacts stay listed as they were
+saved. A payment recorded under an account's earlier address still holds the
+next one, and a site that was given an earlier address must connect again.
+
+## When SORA Minamoto migrates
+
+The migration keeps every key and changes every account ID (spec section 9.3).
+Until the wallet is updated, the node's data model stops matching the pinned
+profile and every Minamoto read and send is refused.
+
+1. Set `nexus.transactionWire` to `IROHA_TRANSACTION_WIRES[5]` and `networkId` to
+   the new genesis hash in one change. Either alone is refused by the node check.
+2. Set `networks.nexus.networkId` in the manifest.
+3. Regenerate the shared vectors with
+   `scripts/generate-universal-wallet-passphrase-vectors.py` after adding Nexus
+   to its data model 5 networks, and copy them to the iOS and Android wallets.
+
+Old `sorau…` recipients, contacts, stored addresses and pending payments then
+follow the same rules as Taira's old `testu…` addresses.
+
 ## After a Taira reset
 
-Current state (23 December 2026): sends are blocked. Taira restarted on
-22 December with genesis `hash:2536F596…EE5B#21F5` and data model 5. Account
-IDs are now 50-byte commitments to the controller, so the node refuses the
-earlier `testu…` addresses with `ERR_INVALID_NORM_VERSION`, and a transaction
-carries its controller as a witness. The bundled SDK encodes data model 4.
-SORA Minamoto still runs data model 4. Step 2 below applies: sends stay off
-until an SDK release with the new format is vendored.
+Current state (23 December 2026): the wallet encodes the format of the restarted
+ledger, genesis `hash:2536F596…EE5B#21F5`. Sends stay blocked until step 3
+records a live transfer. The QA accounts do not exist on the new ledger and need
+the faucet first.
 
 1. Read the new genesis hash from `/v1/explorer/blocks/1` and update
    `networkId` in `src/consts/universalWallet.ts` and the manifest.

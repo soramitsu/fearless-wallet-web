@@ -2,7 +2,7 @@ import { generateKeyPair } from '@iroha/iroha-js/crypto';
 import { HDKey } from '@scure/bip32';
 import { mnemonicToSeedSync, validateMnemonic } from 'bip39';
 import { UNIVERSAL_WALLET_DERIVATION_PATHS } from '@/consts/universalWallet';
-import { encodeIrohaI105Address, getIrohaCanonicalHex, type IrohaKeyAlgorithm, type IrohaNetworkInput } from '@/util/iroha';
+import { encodeIrohaI105Address, parseIrohaI105Address, type IrohaKeyAlgorithm, type IrohaNetworkInput } from '@/util/iroha';
 import { bytesToHex, deriveSlip10Ed25519Seed, type Slip10Ed25519DerivationErrorCode } from '@/util/slip10Ed25519';
 
 export const IROHA_DEFAULT_DERIVATION_PATH = UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault;
@@ -22,7 +22,6 @@ type IrohaAddressDerivationPayload = IrohaDerivationPayload & {
 type IrohaDerivedAccount = {
   derivationPath: string;
   publicKeyHex: string;
-  canonicalHex: string;
 };
 
 type IrohaDerivedSigningKey = IrohaDerivedAccount & {
@@ -32,6 +31,8 @@ type IrohaDerivedSigningKey = IrohaDerivedAccount & {
 
 type IrohaDerivedAddress = IrohaDerivedAccount & {
   address: string;
+  /** The account ID, whose bytes depend on the network's data model. */
+  canonicalHex: string;
 };
 
 export const deriveIrohaSigningKey = ({
@@ -55,7 +56,6 @@ export const deriveIrohaSigningKey = ({
         derivationPath: path,
         privateKeySeed: privateKey,
         publicKeyHex,
-        canonicalHex: getIrohaCanonicalHex(publicKeyHex),
       };
     } catch (error) {
       privateKey.fill(0);
@@ -118,10 +118,9 @@ export const deriveIrohaAddress = ({
 }: IrohaAddressDerivationPayload): IrohaDerivedAddress => {
   const account = deriveIrohaAccount({ mnemonic, passphrase, path, algorithm });
 
-  return {
-    ...account,
-    address: encodeIrohaI105Address(account.publicKeyHex, network),
-  };
+  const address = encodeIrohaI105Address(account.publicKeyHex, network);
+
+  return { ...account, address, canonicalHex: parseIrohaI105Address(address, network).canonicalHex };
 };
 
 function createIrohaPathError(code: Slip10Ed25519DerivationErrorCode): Error {

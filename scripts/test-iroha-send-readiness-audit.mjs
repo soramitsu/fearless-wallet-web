@@ -18,7 +18,9 @@ const copiedFiles = [
   'src/extension/background/extension-base/src/api/iroha/transfer.ts',
   'src/consts/universalWallet.ts',
   'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts',
+  'src/util/irohaSdk.ts',
   'src/util/irohaSdkBrowserBinding.ts',
+  'src/util/irohaSdkBrowserBindingV5.ts',
   'src/util/nexusKey.ts',
   'src/util/iroha.ts',
   'src/util/irohaKeyring.ts',
@@ -26,6 +28,7 @@ const copiedFiles = [
   'src/util/slip10Ed25519.ts',
   'src/extension/background/extension-base/src/services/iroha-torii-service/index.ts',
   'vendor/iroha-js/iroha-iroha-js-0.0.3.tgz',
+  'vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz',
   'vite.config.shared.mjs',
 ];
 const HASH = `${'ab'.repeat(31)}a1`;
@@ -44,7 +47,7 @@ async function createFixture() {
   }
   await fs.writeFile(
     path.join(directory, 'package.json'),
-    `${JSON.stringify({ dependencies: { '@iroha/iroha-js': 'file:vendor/iroha-js/iroha-iroha-js-0.0.3.tgz' } })}\n`
+    `${JSON.stringify({ dependencies: { '@iroha/iroha-js-dm5': 'file:vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz' } })}\n`
   );
   // Fixtures start blocked whatever the checked-in release state; its evidence commits are not in this repository.
   await editJson(directory, manifestPath, blockedManifest);
@@ -93,9 +96,9 @@ function readyManifest(commit, overrides = {}) {
         network: 'taira',
         networkId: manifest.networks.taira.networkId,
         operator: 'fixture',
-        recipient: 'testuRecipient',
+        recipient: 'testQRecipient',
         recordedAt: new Date(Date.UTC(2026, 9, 22, 13, 43, 55)).toISOString(),
-        source: 'testuSource',
+        source: 'testQSource',
         transactionHash: HASH,
         ...overrides,
       },
@@ -131,17 +134,17 @@ const completeFanout = {
 
 function liveFetch({
   genesis, kind = 'Applied', resolvedFrom = 'state', schema = '7ab5ff9c572efb316deac478f19209c5',
-  history = {}, historyStatus = 200, historyHeaders = routed, historyCursor = null, paginate = false, cursorLoop = false,
+  dataModel = 5, history = {}, historyStatus = 200, historyHeaders = routed, historyCursor = null, paginate = false, cursorLoop = false,
   hash = HASH, height = 56, scope = 'global', headers = {}, capabilityStatus = 200,
 } = {}) {
   return async (url) => {
     const { pathname, searchParams } = new URL(url);
     if (pathname.endsWith('/history')) {
-      const outgoing = pathname === '/v1/accounts/testuSource/history';
-      if (!outgoing) assert.equal(pathname, '/v1/accounts/testuRecipient/history');
+      const outgoing = pathname === '/v1/accounts/testQSource/history';
+      if (!outgoing) assert.equal(pathname, '/v1/accounts/testQRecipient/history');
       const row = {
-        account_id: outgoing ? 'testuSource' : 'testuRecipient',
-        counterparty_account_id: outgoing ? 'testuRecipient' : 'testuSource',
+        account_id: outgoing ? 'testQSource' : 'testQRecipient',
+        counterparty_account_id: outgoing ? 'testQRecipient' : 'testQSource',
         direction: outgoing ? 'outgoing' : 'incoming',
         tx_hash: HASH, block_height: 56, type: 'TRANSFER', result_ok: true, status: 'SUCCESS',
         asset_definition_id: '6TEAJqbb8oEPmLncoNiMRbLEK6tw', amount: '0.75',
@@ -161,7 +164,7 @@ function liveFetch({
       pathname === '/v1/explorer/blocks/1'
         ? { hash: genesis, height: 1, prev_block_hash: null }
         : pathname === '/v1/node/capabilities'
-          ? { data_model_version: 4, signed_transaction_schema_hash_hex: schema }
+          ? { data_model_version: dataModel, signed_transaction_schema_hash_hex: schema }
           : { hash, resolved_from: resolvedFrom, scope, status: { kind, block_height: height } };
 
     return new globalThis.Response(JSON.stringify(body), {
@@ -200,6 +203,7 @@ try {
     live: true,
   });
   await expectFail(ready.directory, /wire format/u, { fetchFn: liveFetch({ genesis: networkId, schema: '00'.repeat(16) }), live: true });
+  await expectFail(ready.directory, /wire format/u, { fetchFn: liveFetch({ genesis: networkId, dataModel: 4 }), live: true });
   await expectFail(ready.directory, /not state-resolved Applied/u, {
     fetchFn: liveFetch({ genesis: networkId, kind: 'Rejected' }),
     live: true,
@@ -254,7 +258,7 @@ try {
 
   await expectPass(ready.directory, { fetchFn: liveFetch({ genesis: networkId, paginate: true }), live: true });
   for (const history of [
-    { account_id: 'testuOther' }, { counterparty_account_id: 'testuOther' }, { direction: 'outgoing' },
+    { account_id: 'testQOther' }, { counterparty_account_id: 'testQOther' }, { direction: 'outgoing' },
     { tx_hash: 'ab'.repeat(32) }, { block_height: 55 }, { type: 'RAW_ON_CHAIN' }, { result_ok: false },
     { status: 'FAILED' }, { amount: '0.76' }, { asset_definition_id: 'foreign' },
     { timestamp_ms: Date.UTC(2026, 8, 1) }, { timestamp_ms: null },
@@ -280,15 +284,16 @@ try {
     ['a blocked manifest that claims release', (dir) => editJson(dir, manifestPath, (m) => (m.releaseEnabled = true)), /exactly when status is ready/u],
     ['ready without evidence', (dir) => editJson(dir, manifestPath, (m) => { readyManifest(blocked.commit)(m); m.evidence = []; }), /requires live transfer evidence/u],
     ['a tampered SDK archive', async (dir) => {
-      const archive = path.join(dir, 'vendor/iroha-js/iroha-iroha-js-0.0.3.tgz');
+      const archive = path.join(dir, 'vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz');
       const bytes = await fs.readFile(archive);
       bytes[64] ^= 1;
       await fs.writeFile(archive, bytes);
     }, /SHA-256/u],
     ['an incomplete evidence scope', (dir) => editJson(dir, manifestPath, (m) => m.evidencePolicy.transferPathFiles.pop()), /transferPathFiles must include/u],
-    ['a foreign SDK dependency', (dir) => editJson(dir, 'package.json', (p) => (p.dependencies['@iroha/iroha-js'] = '0.0.3')), /must depend on @iroha\/iroha-js/u],
+    ['a foreign SDK dependency', (dir) => editJson(dir, 'package.json', (p) => (p.dependencies['@iroha/iroha-js-dm5'] = '0.0.3')), /must depend on @iroha\/iroha-js-dm5/u],
     ['a different pinned Taira genesis', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace(/networkId: 'hash:[^']+'/u, "networkId: 'hash:0000000000000000000000000000000000000000000000000000000000000001#2E2B'")), /pin the manifest Taira networkId/u],
-    ['a different wire schema', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace('7ab5ff9c572efb316deac478f19209c5', '00'.repeat(16))), /schema hash/u],
+    ['a different wire schema', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replaceAll('7ab5ff9c572efb316deac478f19209c5', '00'.repeat(16))), /schema hash/u],
+    ['the data model of the other network', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace('IROHA_TRANSACTION_WIRES[5]', 'IROHA_TRANSACTION_WIRES[4]')), /data model version/u],
     ['Minamoto sends enabled by default', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace(/(nexus: \{[^}]*enabledByDefault: )false/su, '$1true')), /Minamoto send profile must stay disabled/u],
     ['a different Minamoto endpoint', (dir) => editText(dir, 'src/consts/universalWallet.ts', (t) => t.replace('https://minamoto.sora.org', 'https://taira.sora.org')), /Minamoto deployment identity/u],
     ['a removed network gate', (dir) => editText(dir, 'src/util/releaseFeatures.ts', (t) => t.replace('chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId && ', '')), /Taira-only release/u],
@@ -297,7 +302,8 @@ try {
     ['the test peer in wallet source', (dir) => fs.writeFile(path.join(dir, 'src/util/peer.ts'), "export * from '@iroha/iroha-js-legacy/browser';\n"), /test-only Iroha SDK/u],
     ['an MCP call in wallet source', (dir) => fs.writeFile(path.join(dir, 'src/util/mcp.ts'), "export const url = 'https://taira.sora.org/v1/mcp';\n"), /calls Torii MCP/u],
     ['the global native-binding seam', (dir) => fs.writeFile(path.join(dir, 'src/util/seam.ts'), 'export const seam = globalThis.__IROHA_NATIVE_BINDING__;\n'), /native-binding seam/u],
-    ['a codec outside the vendored SDK', (dir) => editText(dir, 'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts', (t) => t.replace("from '@iroha/iroha-js/transaction-codec'", "from './localCodec'")), /vendored @iroha\/iroha-js\/transaction-codec/u],
+    ['a codec outside the vendored SDK', (dir) => editText(dir, 'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts', (t) => t.replace("from '@/util/irohaSdk'", "from './localCodec'")), /vendored @iroha\/iroha-js-dm5\/transaction-codec/u],
+    ['an SDK selector without the reviewed SDK', (dir) => editText(dir, 'src/util/irohaSdk.ts', (t) => t.replace("from '@iroha/iroha-js-dm5/transaction-codec'", "from './localCodec'")), /vendored @iroha\/iroha-js-dm5\/transaction-codec/u],
     ['a missing SDK native redirect', (dir) => editText(dir, 'vite.config.shared.mjs', (t) => t.replaceAll('fearless-iroha-sdk-browser-binding', 'other-plugin')), /route the SDK native import/u],
   ];
 
@@ -316,7 +322,8 @@ try {
     ['wrong smoke fee', { fee: '0' }, /evidence fee/u],
     ['evidence from another Taira genesis', { networkId: 'hash:0000000000000000000000000000000000000000000000000000000000000001#2E2B' }, /another Taira genesis/u],
     ['a noncanonical transaction hash', { transactionHash: `${'ab'.repeat(31)}a0` }, /transactionHash is missing or malformed/u],
-    ['a self-transfer', { recipient: 'testuSource' }, /distinct accounts/u],
+    ['an address from before the reset', { recipient: 'testuRecipient' }, /recipient is missing or malformed/u],
+    ['a self-transfer', { recipient: 'testQSource' }, /distinct accounts/u],
     ['an unknown commit', { commit: '0'.repeat(40) }, /not an ancestor of HEAD/u],
     ['a future timestamp', { recordedAt: new Date(NOW + 60 * 60 * 1000).toISOString() }, /older than 30 days or in the future/u],
   ];

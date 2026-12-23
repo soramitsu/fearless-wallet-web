@@ -1,18 +1,10 @@
-import { NetworkId } from '@iroha/iroha-js/browser';
-import {
-  browserTransactionPayloadHashHex,
-  buildBrowserExecutableBatchPayload,
-  buildBrowserTransferPayload,
-  validateBrowserExecutableBatchSignable,
-  validateBrowserTransferSignable,
-  type BrowserFeePayment,
-  type BrowserTransactionMetadataValue,
-} from '@iroha/iroha-js/transaction-codec';
 import { blake3 } from '@noble/hashes/blake3';
 import { sha256 } from '@noble/hashes/sha256';
+import type { BrowserFeePayment, BrowserTransactionMetadataValue } from '@iroha/iroha-js/transaction-codec';
 
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
-import { encodeIrohaI105Address } from '@/util/iroha';
+import { encodeIrohaI105Address, encodeIrohaI105CanonicalHex, irohaDataModel, parseIrohaAccountId } from '@/util/iroha';
+import { irohaSdk } from '@/util/irohaSdk';
 
 // A Connect `SignRequestTx` carries an unsigned transaction payload. The wallet signs its hash only after decoding
 // every signature-bound field into a review and proving the review is the payload: the decoded values are rebuilt
@@ -245,7 +237,25 @@ const readElementBytes = (bytes: Uint8Array, count: number, label: string): Uint
   return output;
 };
 
+/** Data model 5: a counted string of the account ID's bytes. The key is not in it. */
+const readAccountId = (archive: Uint8Array, label: string, networkPrefix: number): string => {
+  const reader = new Reader(archive, label);
+  if (reader.readU64('length') !== 50n) return invalid(`${label} must be 50 bytes`);
+  const id = reader.readBytes(50, 'id');
+  reader.done();
+  let account: ReturnType<typeof parseIrohaAccountId>;
+  try {
+    account = parseIrohaAccountId(id);
+  } catch {
+    return invalid(`${label} is not an account ID`);
+  }
+  if (account.accountClass !== 'single') return unsupported(`${label} is not a single-key account`);
+  if (account.algorithm !== 'ed25519') return unsupported(`${label} is not an Ed25519 account`);
+  return encodeIrohaI105CanonicalHex(`0x${bytesToHex(id)}`, networkPrefix);
+};
+
 const readAccount = (archive: Uint8Array, label: string, networkPrefix: number): string => {
+  if (irohaDataModel(networkPrefix) === 5) return readAccountId(archive, label, networkPrefix);
   const reader = new Reader(archive, label);
   if (reader.readU32('controller') !== 0) unsupported(`${label} is not a single-key account`);
   const controller = new Reader(reader.readField('key'), `${label}.key`);
@@ -517,7 +527,9 @@ export const reviewIrohaConnectTransaction = (
   expected: IrohaConnectTransactionExpectation
 ): ReviewedIrohaConnectTransaction => {
   if (txBytes.length === 0 || txBytes.length > MAX_PAYLOAD_BYTES) invalid('payload size is out of range');
-  const networkId = NetworkId.parse(expected.networkId);
+  // Each data model has its own SDK, which writes and accepts only its own accounts.
+  const sdk = irohaSdk(expected.networkPrefix);
+  const networkId = sdk.NetworkId.parse(expected.networkId);
   const reader = new Reader(txBytes, 'payload');
 
   const domain = new Reader(reader.readField('domain'), 'payload.domain');
@@ -556,7 +568,7 @@ export const reviewIrohaConnectTransaction = (
   try {
     rebuilt =
       executable.kind === 'transfer'
-        ? buildBrowserTransferPayload({
+        ? sdk.buildBrowserTransferPayload({
             ...common,
             sourceAssetHoldingId: [executable.asset.definitionId, executable.sourceOwner, executable.scope]
               .filter((part): part is string => part !== null)
@@ -564,7 +576,7 @@ export const reviewIrohaConnectTransaction = (
             quantity: executable.quantity,
             destinationAccountId: executable.destination,
           })
-        : buildBrowserExecutableBatchPayload({
+        : sdk.buildBrowserExecutableBatchPayload({
             ...common,
             entries: executable.calls.map((call) => ({ kind: 'contractCall' as const, ...call })),
           });
@@ -590,10 +602,10 @@ export const reviewIrohaConnectTransaction = (
       signingPublicKey: expected.signingPublicKeyHex,
     };
     const validate =
-      executable.kind === 'transfer' ? validateBrowserTransferSignable : validateBrowserExecutableBatchSignable;
+      executable.kind === 'transfer' ? sdk.validateBrowserTransferSignable : sdk.validateBrowserExecutableBatchSignable;
     // The validator recomputes the hash from the bytes and refuses a mismatching assertion.
     payloadHashHex = validate(
-      { ...signable, payloadHashHex: browserTransactionPayloadHashHex(txBytes, expected.networkPrefix) },
+      { ...signable, payloadHashHex: sdk.browserTransactionPayloadHashHex(txBytes, expected.networkPrefix) },
       constraints
     ).payloadHashHex;
   } catch (error) {

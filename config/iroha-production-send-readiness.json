@@ -4,14 +4,14 @@
   "status": "blocked",
   "releaseEnabled": false,
   "blockers": [
-    "taira-reset-data-model-5"
+    "taira-transfer-evidence-missing"
   ],
   "transport": "torii-rest",
   "networks": {
     "taira": {
       "releaseEnabled": false,
       "toriiBaseUrl": "https://taira.sora.org",
-      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "networkId": "hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5",
       "networkPrefix": 369,
       "feeAssetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw"
     },
@@ -25,23 +25,22 @@
     }
   },
   "artifact": {
-    "package": "@iroha/iroha-js",
+    "package": "@iroha/iroha-js-dm5",
     "version": "0.0.3",
-    "path": "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-    "bytes": 1227729,
-    "sha256": "6f62067af914ca5ed8b450ac7928daae4080972854e30a419f76b14ca4f822ba",
+    "path": "vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz",
+    "bytes": 1373284,
+    "sha256": "7fb8d3064823860f513ca9be4433aee9ce733c81919342e370c79d7a1401b1b7",
     "sourceRepository": "https://github.com/hyperledger-iroha/iroha",
-    "sourceCommit": "0326eeb00625586512592b3970803255a96f2e4d",
+    "sourceCommit": "cf0ee26667fbf9a2fd8214e4104f4fee0846b923",
     "sourcePath": "javascript/iroha_js",
     "entryPoints": [
-      "@iroha/iroha-js/transaction-codec",
-      "@iroha/iroha-js/crypto",
-      "@iroha/iroha-js/browser"
+      "@iroha/iroha-js-dm5/transaction-codec",
+      "@iroha/iroha-js-dm5/browser"
     ],
-    "browserAddressBinding": "src/util/irohaSdkBrowserBinding.ts"
+    "browserAddressBinding": "src/util/irohaSdkBrowserBindingV5.ts"
   },
   "wire": {
-    "dataModelVersion": 4,
+    "dataModelVersion": 5,
     "signedTransactionSchemaHash": "7ab5ff9c572efb316deac478f19209c5"
   },
   "evidencePolicy": {
@@ -54,13 +53,16 @@
       "src/extension/background/extension-base/src/services/iroha-torii-service/index.ts",
       "src/util/iroha.ts",
       "src/util/irohaKeyring.ts",
-      "src/util/nexusKey.ts",
       "src/util/irohaQuantity.ts",
+      "src/util/irohaSdk.ts",
       "src/util/irohaSdkBrowserBinding.ts",
+      "src/util/irohaSdkBrowserBindingV5.ts",
+      "src/util/nexusKey.ts",
+      "src/util/releaseFeatures.ts",
       "src/util/slip10Ed25519.ts",
+      "vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz",
       "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-      "vite.config.shared.mjs",
-      "src/util/releaseFeatures.ts"
+      "vite.config.shared.mjs"
     ]
   },
   "evidence": [],

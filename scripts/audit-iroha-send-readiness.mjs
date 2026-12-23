@@ -22,6 +22,8 @@ const MANIFEST_PATH = 'config/iroha-production-send-readiness.json';
 const CONSTANTS_PATH = 'src/consts/universalWallet.ts';
 const CODEC_PATH = 'src/extension/background/extension-base/src/api/iroha/productionTransferCodec.ts';
 const VITE_CONFIG_PATH = 'vite.config.shared.mjs';
+// Picks the SDK of a network's data model. Taira is written by the manifest's artifact.
+const SDK_SELECTOR_PATH = 'src/util/irohaSdk.ts';
 const NETWORK_ID = /^hash:[0-9A-F]{63}[13579BDF]#[0-9A-F]{4}$/u;
 const TRANSACTION_HASH = /^[0-9a-f]{63}[13579bdf]$/u;
 const QUANTITY = /^(?:0|[1-9]\d*)(?:\.\d*[1-9])?$/u;
@@ -107,6 +109,7 @@ function validateManifestShape(manifest) {
 
   const artifact = requireRecord(manifest.artifact, 'artifact');
 
+  requireString(artifact.package, 'artifact.package', /^@iroha\/iroha-js(?:-dm\d+)?$/u);
   requireString(artifact.path, 'artifact.path', /^vendor\/iroha-js\/[A-Za-z0-9._-]+\.tgz$/u);
   requireString(artifact.sha256, 'artifact.sha256', /^[0-9a-f]{64}$/u);
   requireString(artifact.sourceCommit, 'artifact.sourceCommit', COMMIT);
@@ -125,7 +128,7 @@ function validateManifestShape(manifest) {
   if (!Array.isArray(policy.transferPathFiles) || policy.transferPathFiles.length === 0) {
     fail('evidencePolicy.transferPathFiles must list the transfer path');
   }
-  for (const required of [CONSTANTS_PATH, CODEC_PATH, VITE_CONFIG_PATH, 'src/util/releaseFeatures.ts',
+  for (const required of [CONSTANTS_PATH, CODEC_PATH, SDK_SELECTOR_PATH, VITE_CONFIG_PATH, 'src/util/releaseFeatures.ts',
     'src/extension/background/extension-base/src/api/iroha/transfer.ts',
     'src/extension/background/extension-base/src/services/iroha-torii-service/index.ts',
     'src/util/iroha.ts', 'src/util/irohaKeyring.ts', 'src/util/nexusKey.ts', 'src/util/irohaQuantity.ts', 'src/util/slip10Ed25519.ts',
@@ -156,23 +159,27 @@ async function auditArtifact(root, manifest) {
 
   const rootPackage = JSON.parse(await readText(root, 'package.json'));
 
-  if (rootPackage.dependencies?.['@iroha/iroha-js'] !== `file:${artifact.path}`) {
-    fail(`package.json must depend on @iroha/iroha-js through file:${artifact.path}`);
+  if (rootPackage.dependencies?.[artifact.package] !== `file:${artifact.path}`) {
+    fail(`package.json must depend on ${artifact.package} through file:${artifact.path}`);
   }
 }
 
 async function auditSource(root, manifest) {
   const constants = await readText(root, CONSTANTS_PATH);
   const codec = await readText(root, CODEC_PATH);
+  const selector = await readText(root, SDK_SELECTOR_PATH);
   const viteConfig = await readText(root, VITE_CONFIG_PATH);
   const { taira } = manifest.networks;
 
-  if (!constants.includes(`networkId: '${taira.networkId}'`)) fail(`${CONSTANTS_PATH} must pin the manifest Taira networkId`);
+  const profile = constants.match(/taira: \{([^}]*)/su)?.[1] ?? '';
+  if (!profile.includes(`networkId: '${taira.networkId}'`)) fail(`${CONSTANTS_PATH} must pin the manifest Taira networkId`);
   if (!constants.includes(`toriiBaseUrl: '${taira.toriiBaseUrl}'`)) fail(`${CONSTANTS_PATH} must use the manifest Taira Torii`);
-  if (!constants.includes(`dataModelVersion: ${manifest.wire.dataModelVersion},`)) {
+  // Both data models report the same schema hash, so the profile must name its wire format.
+  const { dataModelVersion, signedTransactionSchemaHash } = manifest.wire;
+  if (!profile.includes(`transactionWire: IROHA_TRANSACTION_WIRES[${dataModelVersion}],`)) {
     fail(`${CONSTANTS_PATH} must pin the manifest data model version`);
   }
-  if (!constants.includes(`signedTransactionSchemaHash: '${manifest.wire.signedTransactionSchemaHash}'`)) {
+  if (!constants.includes(`  ${dataModelVersion}: { dataModelVersion: ${dataModelVersion}, signedTransactionSchemaHash: '${signedTransactionSchemaHash}' },`)) {
     fail(`${CONSTANTS_PATH} must pin the manifest signed-transaction schema hash`);
   }
   const { nexus } = manifest.networks;
@@ -189,8 +196,9 @@ async function auditSource(root, manifest) {
       transfer.split("if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');").length !== 3) {
     fail('Iroha send and estimate must enforce Taira-only release evidence');
   }
-  if (!codec.includes("from '@iroha/iroha-js/transaction-codec'")) {
-    fail(`${CODEC_PATH} must use the vendored @iroha/iroha-js/transaction-codec`);
+  const sdkCodec = `${manifest.artifact.package}/transaction-codec`;
+  if (!codec.includes("import { irohaSdk } from '@/util/irohaSdk';") || !selector.includes(`from '${sdkCodec}'`)) {
+    fail(`${CODEC_PATH} must use the vendored ${sdkCodec}`);
   }
   if (!viteConfig.includes('fearless-iroha-sdk-browser-binding') || !viteConfig.includes(manifest.artifact.browserAddressBinding)) {
     fail(`${VITE_CONFIG_PATH} must route the SDK native import to ${manifest.artifact.browserAddressBinding}`);
@@ -218,8 +226,9 @@ function validatePayment(entry, taira, label) {
   if (entry.amount === '0' || (entry.amount.split('.')[1]?.length ?? 0) > 9) fail('invalid Taira XOR amount');
   if (entry.fee !== '0.01') fail('evidence fee differs from the Taira smoke test');
   if (entry.assetDefinitionId !== taira.feeAssetDefinitionId) fail(`${label}.assetDefinitionId must be Taira XOR`);
-  requireString(entry.source, `${label}.source`, /^testu\S+$/u);
-  requireString(entry.recipient, `${label}.recipient`, /^testu\S+$/u);
+  // The account IDs of data model 5: an address from before the reset is no account of this ledger.
+  requireString(entry.source, `${label}.source`, /^testQ\S+$/u);
+  requireString(entry.recipient, `${label}.recipient`, /^testQ\S+$/u);
   if (entry.source === entry.recipient) fail(`${label} must transfer between distinct accounts`);
 }
 

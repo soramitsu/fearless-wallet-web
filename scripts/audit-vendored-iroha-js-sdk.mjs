@@ -17,13 +17,21 @@ export const VENDORED_IROHA_ARCHIVE_SHA256 = '6f62067af914ca5ed8b450ac7928daae40
 export const VENDORED_IROHA_FILE_COUNT = 285;
 export const VENDORED_IROHA_VERSION = '0.0.3';
 
-// Both releases identify themselves as 0.0.3. Bind each installation to its own bytes.
+// Every release identifies itself as 0.0.3. Bind each installation to its own bytes.
 const WALLET = {
   name: '@iroha/iroha-js',
   archive: VENDORED_IROHA_ARCHIVE,
   bytes: VENDORED_IROHA_ARCHIVE_BYTES,
   digest: VENDORED_IROHA_ARCHIVE_SHA256,
   files: VENDORED_IROHA_FILE_COUNT,
+};
+// Writes data model 5 (Taira since 2026-12-22), packed from cf0ee26667fbf9a2fd8214e4104f4fee0846b923.
+const WALLET_DM5 = {
+  name: '@iroha/iroha-js-dm5',
+  archive: 'vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz',
+  bytes: 1_373_284,
+  digest: '7fb8d3064823860f513ca9be4433aee9ce733c81919342e370c79d7a1401b1b7',
+  files: 304,
 };
 const TEST_PEER = {
   name: '@iroha/iroha-js-legacy',
@@ -274,6 +282,10 @@ export async function auditVendoredIrohaJsSdk({ auditRoot = rootDir } = {}) {
   if (pkg.dependencies?.[WALLET.name] !== VENDORED_IROHA_DEPENDENCY) {
     fail(`package.json must pin @iroha/iroha-js to ${VENDORED_IROHA_DEPENDENCY}`);
   }
+  const dm5Dependency = `file:${WALLET_DM5.archive}`;
+  if (pkg.dependencies?.[WALLET_DM5.name] !== dm5Dependency) {
+    fail(`package.json must pin ${WALLET_DM5.name} to ${dm5Dependency}`);
+  }
   const peerDependency = `file:${TEST_PEER.archive}`;
   if (pkg.devDependencies?.[TEST_PEER.name] !== peerDependency) {
     fail(`package.json devDependencies must pin ${TEST_PEER.name} to ${peerDependency}`);
@@ -285,14 +297,16 @@ export async function auditVendoredIrohaJsSdk({ auditRoot = rootDir } = {}) {
     }
   }
   const wallet = await auditInstallation(auditRoot, WALLET);
+  const dataModel5 = await auditInstallation(auditRoot, WALLET_DM5);
   const testPeer = await auditInstallation(auditRoot, TEST_PEER);
-  return { ...wallet, testPeer };
+  return { ...wallet, dataModel5, testPeer };
 }
 
 async function main() {
   try {
     if (process.argv.length !== 2) fail('this audit accepts no path or digest overrides');
     const result = await auditVendoredIrohaJsSdk();
+    console.log(`Verified ${WALLET_DM5.name} (${result.dataModel5.archiveFileCount} files, SHA-256 ${result.dataModel5.archiveSha256})`);
     console.log(`Verified test peer ${TEST_PEER.name} (${result.testPeer.archiveFileCount} files, SHA-256 ${result.testPeer.archiveSha256})`);
     console.log(
       `Vendored Iroha JS SDK audit passed: ${result.version}; ${result.archiveFileCount} files; ${result.archiveBytes} bytes; SHA-256 ${result.archiveSha256}; installed package matches exactly`

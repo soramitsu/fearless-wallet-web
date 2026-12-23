@@ -13,9 +13,10 @@ import { isSameString } from '@/helpers';
 import { usesEthereumAddress } from '@/helpers/addressNetwork';
 import { isBitcoinRecipientAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
-  encodeIrohaI105Address,
+  irohaAddressFormat,
   isIrohaI105Address,
   resolveCanonicalIrohaAddressNetwork,
+  resolveIrohaAddress,
   type IrohaNetworkInput,
 } from '@/util/iroha';
 
@@ -226,6 +227,17 @@ export default class BaseApi {
     }
   }
 
+  /** How an Iroha address relates to the network's present format; undefined on every other network. */
+  public static irohaAddressFormat(address: string, network: string): ReturnType<typeof irohaAddressFormat> {
+    try {
+      const irohaNetwork = BaseApi.getIrohaExpectedNetwork(network);
+
+      return irohaNetwork === null ? undefined : irohaAddressFormat(address, irohaNetwork);
+    } catch {
+      return undefined;
+    }
+  }
+
   public static validateAddressByNetwork(address: string, network: string): boolean {
     let irohaNetwork: IrohaNetworkInput | null;
 
@@ -260,16 +272,7 @@ export default class BaseApi {
     const irohaNetwork = BaseApi.getIrohaExpectedNetwork(networkName);
 
     if (irohaNetwork) {
-      if (irohaPublicKeyHex) {
-        try {
-          return encodeIrohaI105Address(irohaPublicKeyHex, irohaNetwork);
-        } catch {
-          return '';
-        }
-      }
-
-      const candidate = irohaAddress ?? address;
-      return isIrohaI105Address(candidate, irohaNetwork) ? candidate : '';
+      return resolveIrohaAddress({ publicKeyHex: irohaPublicKeyHex, addresses: [irohaAddress ?? address] }, irohaNetwork) ?? '';
     }
 
     if (BaseApi.isSolanaNetwork(networkName)) return solanaAddress ?? address;

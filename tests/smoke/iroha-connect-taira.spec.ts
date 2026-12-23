@@ -1,17 +1,17 @@
 // @vitest-environment node
 import { writeFileSync } from 'node:fs';
 
-import { NetworkId } from '@iroha/iroha-js-legacy/browser';
+import { NetworkId } from '@iroha/iroha-js-dm5/browser';
 import {
   createConnectAppSession,
   createConnectSessionPreview,
   registerConnectSession,
-} from '@iroha/iroha-js-legacy/connect-browser';
+} from '@iroha/iroha-js-dm5/connect-browser';
 import {
   browserTransactionPayloadHashHex,
   buildBrowserExecutableBatchPayload,
   buildBrowserTransferPayload,
-} from '@iroha/iroha-js-legacy/transaction-codec';
+} from '@iroha/iroha-js-dm5/transaction-codec';
 import { ed25519 } from '@noble/curves/ed25519';
 
 import { IROHA_CONNECT_PROFILES, IrohaConnectService } from '@extension-base/services/iroha-connect-service';

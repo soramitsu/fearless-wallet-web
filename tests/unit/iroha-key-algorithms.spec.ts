@@ -1,8 +1,10 @@
 import { createHash } from 'node:crypto';
-import { browserSignedTransactionHashHex } from '@iroha/iroha-js/transaction-codec';
+import { browserSignedTransactionHashHex } from '@iroha/iroha-js-dm5/transaction-codec';
 import { browserIrohaTransferCodec } from '@extension-base/api/iroha/productionTransferCodec';
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
-import { encodeIrohaI105Address, irohaKeyAlgorithm, parseIrohaI105Address, type IrohaKeyAlgorithm } from '@/util/iroha';
+import {
+  encodeIrohaI105Address, getIrohaCanonicalHex, irohaAccountHasKey, irohaKeyAlgorithm, parseIrohaI105Address, type IrohaKeyAlgorithm,
+} from '@/util/iroha';
 import { getNativeBinding } from '@/util/irohaSdkBrowserBinding';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
@@ -24,10 +26,13 @@ describe('Nexus signing keys', () => {
     const digest = createHash('sha256').update(Buffer.from(key.publicKeyHex, 'hex')).digest('hex');
 
     expect(digest).toBe(expected);
-    expect(key.canonicalHex).toBe('0x' + prefix + key.publicKeyHex);
+    expect(getIrohaCanonicalHex(key.publicKeyHex, 4)).toBe('0x' + prefix + key.publicKeyHex);
+    expect(key.canonicalHex).toBe(getIrohaCanonicalHex(key.publicKeyHex, 5));
     expect(irohaKeyAlgorithm(key.publicKeyHex)).toBe(algorithm);
     expect(parseIrohaI105Address(nexus, 'nexus').publicKeyHex).toBe(key.publicKeyHex);
-    expect(parseIrohaI105Address(key.address, 'taira').publicKeyHex).toBe(key.publicKeyHex);
+    expect(parseIrohaI105Address(key.address, 'taira').algorithm).toBe(algorithm);
+    expect(parseIrohaI105Address(key.address, 'taira').publicKeyHex).toBeUndefined();
+    expect(irohaAccountHasKey(key.address, key.publicKeyHex, 'taira')).toBe(true);
     expect(() => parseIrohaI105Address(nexus, 'taira')).toThrow('ERR_UNEXPECTED_NETWORK_PREFIX');
     expect(deriveIrohaAddress({ mnemonic, algorithm, passphrase: 'different' }).address).not.toBe(key.address);
 

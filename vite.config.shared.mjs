@@ -67,10 +67,15 @@ const CARDANO_MESSAGE_SIGNING_BROWSER = path.resolve(
 const NOOP_DEVTOOLS_API = path.resolve(__dirname, 'src/util/noopDevtoolsApi.ts');
 const VUEDRAGGABLE_ESM = path.resolve(__dirname, 'node_modules/vuedraggable/src/vuedraggable.js');
 const UNSUPPORTED_NODE_VM = path.resolve(__dirname, 'src/util/unsupportedNodeVm.ts');
-const IROHA_SDK_DIST = ['iroha-js', 'iroha-js-legacy'].map((name) =>
-  path.join('node_modules', '@iroha', name, 'dist') + path.sep
-);
-const IROHA_SDK_BROWSER_BINDING = path.resolve(__dirname, 'src/util/irohaSdkBrowserBinding.ts');
+// Each vendored SDK writes one data model, so each gets the address binding of its own.
+const IROHA_SDK_BROWSER_BINDINGS = Object.entries({
+  'iroha-js': 'src/util/irohaSdkBrowserBinding.ts',
+  'iroha-js-dm5': 'src/util/irohaSdkBrowserBindingV5.ts',
+  'iroha-js-legacy': 'src/util/irohaSdkBrowserBinding.ts',
+}).map(([name, binding]) => [
+  path.join('node_modules', '@iroha', name, 'dist') + path.sep,
+  path.resolve(__dirname, binding),
+]);
 
 // The Iroha SDK reaches its Rust binding through `native.js`; browsers get the wallet's
 // I105 address binding instead (see src/util/irohaSdkBrowserBinding.ts).
@@ -88,7 +93,7 @@ function irohaSdkBrowserBindingPlugin() {
 
       const modulePath = path.normalize(importer.split('?')[0]);
 
-      return IROHA_SDK_DIST.some((dir) => modulePath.includes(dir)) ? IROHA_SDK_BROWSER_BINDING : null;
+      return IROHA_SDK_BROWSER_BINDINGS.find(([dir]) => modulePath.includes(dir))?.[1] ?? null;
     },
   };
 }

@@ -1,11 +1,21 @@
 import { getAccountAccessErrorLocaleKey, getTransferErrorLocaleKey } from '@/helpers/transferErrors';
 import en from '@/locales/en/translation.json';
+import { nexusKeyMessages } from '@/locales/nexusKeyMessages';
 
 describe('transfer error locale mapping', () => {
   it('maps known fail-closed transfer errors to specific UI messages', () => {
     expect(getTransferErrorLocaleKey('bitcoin_transfer_disabled')).toBe('assets.bitcoinTransfersDisabled');
     expect(getTransferErrorLocaleKey('iroha_transfer_disabled')).toBe('assets.irohaTransfersDisabled');
     expect(getTransferErrorLocaleKey('unsupported_solana_asset')).toBe('assets.unsupportedSolanaTokenTransfer');
+  });
+
+  it('says why an Iroha address in another format of the network cannot be paid', () => {
+    expect(getTransferErrorLocaleKey('iroha_recipient_address_retired')).toBe('nexusKey.recipientRetired');
+    expect(getTransferErrorLocaleKey('iroha_recipient_address_newer')).toBe('nexusKey.recipientNewer');
+    for (const { nexusKey } of Object.values(nexusKeyMessages)) {
+      expect(nexusKey.recipientRetired).not.toBe(nexusKey.recipientUnavailable);
+      expect(nexusKey.recipientNewer).not.toBe(nexusKey.recipientRetired);
+    }
   });
 
   it('maps every Solana send outcome to a specific message', () => {

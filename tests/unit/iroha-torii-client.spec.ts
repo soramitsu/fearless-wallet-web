@@ -6,7 +6,8 @@ import {
   IrohaTransactionRejectedError,
   IrohaTransactionStatusUnknownError,
 } from '@extension-base/services/iroha-torii-service';
-import { PUBLIC_ROUTE } from '../helpers/irohaRouting';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { encodeIrohaI105Address } from '@/util/iroha';
 
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
@@ -17,7 +18,7 @@ const TAIRA_ACCOUNT_ID = fixture.vectors[0].expected.iroha.taira.i105;
 const NEXUS_ACCOUNT_ID = fixture.vectors[0].expected.iroha.nexus.i105;
 const XOR = '6TEAJqbb8oEPmLncoNiMRbLEK6tw';
 const HASH = `${'ab'.repeat(31)}a1`;
-const NETWORK_ID = 'hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774';
+const NETWORK_ID = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId;
 const SIGNED_TRANSACTION = Uint8Array.of(1, 2, 3, 4);
 
 const EMPTY_PAGE = { items: [], next_cursor: null };
@@ -68,11 +69,40 @@ describe('Iroha Torii REST client', () => {
 
   it('never includes a local-only identity in a URL on an unsupported network', async () => {
     const identity = { network_id: NETWORK_ID, network_prefix: 369 };
-    const { calls, client } = createClient([jsonResponse(identity), jsonResponse({}), jsonResponse(identity), jsonResponse({})]);
+    const calls: string[] = [];
+    const fetchFn = vi.fn(async (url: string | URL) => {
+      calls.push(String(url));
+
+      return jsonResponse(String(url).endsWith('/v1/accounts/capabilities') ? identity : irohaNodeCapabilities());
+    });
+    const client = new IrohaToriiWalletClient({ baseUrl: 'https://taira.sora.org', fetchFn, network: 'taira' });
     const account = encodeIrohaI105Address('01'.repeat(1952), 'taira');
     await expect(client.getAccountAssets(account)).rejects.toThrow('iroha_signing_algorithm_unavailable');
     await expect(client.getAccountHistory(account)).rejects.toThrow('iroha_signing_algorithm_unavailable');
-    expect(calls.every(({ url }) => url.endsWith('/capabilities'))).toBe(true);
+    expect(calls.length).toBeGreaterThan(0);
+    expect(calls.every((url) => url.endsWith('/capabilities'))).toBe(true);
+  });
+
+  it.each(['taira', 'nexus'] as const)('verifies %s only by its genesis, prefix and data model together', async (network) => {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[network];
+    const other = network === 'taira' ? 'nexus' : 'taira';
+    const identity = { network_id: profile.networkId, network_prefix: profile.chainDiscriminant };
+    const verify = (account: unknown, node: unknown) => new IrohaToriiWalletClient({
+      baseUrl: profile.toriiBaseUrl,
+      fetchFn: async (url: string | URL) => jsonResponse(String(url).endsWith('/v1/node/capabilities') ? node : account),
+      network,
+    }).verifyNetwork();
+
+    await expect(verify(identity, irohaNodeCapabilities(network))).resolves.toBeUndefined();
+    await expect(verify({ ...identity, network_id: UNIVERSAL_WALLET_IROHA_NETWORKS[other].networkId }, irohaNodeCapabilities(network)))
+      .rejects.toThrow('iroha_network_reset');
+    await expect(verify({ ...identity, network_prefix: 0 }, irohaNodeCapabilities(network))).rejects.toThrow('iroha_network_reset');
+    for (const node of [
+      irohaNodeCapabilities(other), { ...irohaNodeCapabilities(network), data_model_version: String(profile.transactionWire.dataModelVersion) },
+      { ...irohaNodeCapabilities(network), signed_transaction_schema_hash_hex: '00'.repeat(16) }, {}, null,
+    ]) {
+      await expect(verify(identity, node)).rejects.toThrow('iroha_node_protocol_unsupported');
+    }
   });
 
   it('reads account assets through the Torii REST route with bounded cursor paging', async () => {

@@ -4,7 +4,7 @@ import type { KeyringPair } from '@subwallet/keyring/types';
 import type { FWKeyringMeta } from '@extension-base/types';
 import type { UniversalWalletFundsProbe } from './UniversalWalletPassword';
 import { WalletEcosystem } from '@/interfaces';
-import { irohaKeyAlgorithm } from '@/util/iroha';
+import { irohaAddressBelongsTo, irohaKeyAlgorithm } from '@/util/iroha';
 import { decodeMnemonicFromJsonBackup } from '@/util/keyringJson';
 import { deriveUniversalWalletNetworkFields, universalWalletNetworkKeys } from '@/util/universalWalletKeyringFields';
 import { buildUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
@@ -81,7 +81,8 @@ export async function enrollLegacyAccountNetworks(
         (await probe?.(network.id, mnemonic, deriveUniversalWalletNetworkFields(network.id, mnemonic, '')) ?? 'unknown') !== 'empty';
       if (!isCurrent() || !isCurrentAccountPair(pair)) return;
       const additions = deriveUniversalWalletNetworkFields(network.id, mnemonic, legacy ? '' : passphrase, algorithm);
-      if (algorithm !== 'ed25519' && (additions.irohaPublicKeyHex !== hint || additions.irohaAddress !== backup?.irohaAddress)) continue;
+      if (algorithm !== 'ed25519' && (additions.irohaPublicKeyHex !== hint ||
+        !irohaAddressBelongsTo(backup?.irohaAddress ?? '', additions.irohaPublicKeyHex))) continue;
       await updateAccountMetadata(pair, (current, json) => {
         // Password changes, deletion/reimport and another enrollment invalidate
         // this snapshot; a later unlock can retry from the authoritative record.

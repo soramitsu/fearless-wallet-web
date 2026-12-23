@@ -4,7 +4,10 @@ vi.mock('@/extension/messaging', () => ({ checkTransfer, checkCrossChain, checkS
 vi.mock('@/screens/wallet&asset/ConfirmationPasswordPopup.vue', () => ({ default: { template: '<div />' } }));
 
 import { Address } from '@ton/core';
+import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
+import BaseApi from '@/util/BaseApi';
+import { encodeIrohaI105CanonicalHex, irohaAddressFormat } from '@/util/iroha';
 
 type FormMethod = (this: Record<string, unknown>, ...args: unknown[]) => unknown;
 const component = TransferForm as unknown as {
@@ -71,6 +74,24 @@ const feeQuote = (estimateFee: string, extra: Record<string, unknown> = {}) => (
 describe('send form', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
+
+  describe('Iroha recipients', () => {
+    const { taira, nexus } = vectors.vectors[0].expected.iroha;
+
+    it.each([
+      ['Taira Testnet', taira.retired.i105, 'nexusKey.recipientRetired'],
+      ['SORA Nexus', encodeIrohaI105CanonicalHex(taira.canonicalHex, 'nexus'), 'nexusKey.recipientNewer'],
+      ['Taira Testnet', nexus.i105, 'assets.incorrectAddress'],
+      ['SORA Nexus', taira.retired.i105, 'assets.incorrectAddress'],
+      ['Taira Testnet', `${taira.retired.i105}x`, 'assets.incorrectAddress'],
+    ])('says on %s why it cannot pay %s', (targetNetwork, syncedRecipient, message) => {
+      vi.spyOn(BaseApi, 'irohaAddressFormat').mockImplementation((address, network) =>
+        irohaAddressFormat(address, network === 'SORA Nexus' ? 'nexus' : 'taira'));
+      expect(component.computed.buttonText.call(context({ isValidRecipientAddress: false, syncedRecipient, targetNetwork })))
+        .toBe(message);
+      vi.restoreAllMocks();
+    });
+  });
 
   describe('TON recipients', () => {
     const address = Address.parseRaw(`0:${'23'.repeat(32)}`);

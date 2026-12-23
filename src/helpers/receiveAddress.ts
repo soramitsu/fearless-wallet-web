@@ -8,7 +8,7 @@ import type { Wallet } from '@/stores/accounts/types';
 import { WalletEcosystem } from '@/interfaces';
 import { isTestnetNetwork } from '@/portfolio/zeroRule';
 import BaseApi from '@/util/BaseApi';
-import { encodeIrohaI105Address, isIrohaI105Address, resolveCanonicalIrohaAddressNetwork } from '@/util/iroha';
+import { presentIrohaAddress, resolveCanonicalIrohaAddressNetwork, resolveIrohaAddress } from '@/util/iroha';
 
 // Wallet descriptors use namespaced IDs even when the registry uses numeric IDs.
 function memberChainId(family: string, chainId: string): string {
@@ -93,14 +93,11 @@ export function receiveAddressForNetwork(
         const chain = resolveCanonicalIrohaAddressNetwork(network.chainId);
         if (dedicated.length) {
           const [item] = dedicated;
-          if (dedicated.length !== 1 || !isIrohaI105Address(item.address, chain)) return '';
-          if (item.publicKeyHex && encodeIrohaI105Address(item.publicKeyHex, chain) !== item.address) return '';
-          return item.address;
+          if (dedicated.length !== 1) return '';
+          return presentIrohaAddress(item, chain) ?? '';
         }
-        const encoded = [member?.address, wallet.irohaAddress, primary].find((candidate) => candidate && isIrohaI105Address(candidate, chain));
-        if (encoded) return encoded;
-        const publicKey = member?.publicKeyHex || wallet.irohaPublicKeyHex;
-        return publicKey ? encodeIrohaI105Address(publicKey, chain) : '';
+        return resolveIrohaAddress({ addresses: [member?.address, wallet.irohaAddress, primary] }, chain) ??
+          resolveIrohaAddress({ publicKeyHex: member?.publicKeyHex || wallet.irohaPublicKeyHex }, chain) ?? '';
       }
       default:
         return '';

@@ -1,15 +1,9 @@
-import { NetworkId } from '@iroha/iroha-js-legacy/browser';
-import {
-  createConnectAppSession,
-  createConnectSessionPreview,
-  type BrowserConnectSessionPreview,
-} from '@iroha/iroha-js-legacy/connect-browser';
-import {
-  browserTransactionPayloadHashHex,
-  buildBrowserExecutableBatchPayload,
-  buildBrowserTransferPayload,
-  finalizeBrowserSignedTransaction,
-} from '@iroha/iroha-js-legacy/transaction-codec';
+import * as browserV4 from '@iroha/iroha-js-legacy/browser';
+import * as connectV4 from '@iroha/iroha-js-legacy/connect-browser';
+import * as codecV4 from '@iroha/iroha-js-legacy/transaction-codec';
+import * as browserV5 from '@iroha/iroha-js-dm5/browser';
+import * as connectV5 from '@iroha/iroha-js-dm5/connect-browser';
+import * as codecV5 from '@iroha/iroha-js-dm5/transaction-codec';
 import { ed25519 } from '@noble/curves/ed25519';
 
 import {
@@ -18,6 +12,7 @@ import {
   decodeIrohaConnectFrame,
   encodeIrohaConnectPingFrame,
   toBase64Url,
+  type IrohaConnectNetwork,
   type IrohaConnectSocket,
 } from '@extension-base/services/iroha-connect-service';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
@@ -27,16 +22,16 @@ import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-const TAIRA = IROHA_CONNECT_PROFILES.taira;
-const XOR = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id;
+// The dApp side is the SDK of the network's data model, so each network's session speaks its own protocol.
+const SDKS = {
+  taira: { ...browserV5, ...connectV5, ...codecV5 } as unknown as typeof browserV4 & typeof connectV4 & typeof codecV4,
+  nexus: { ...browserV4, ...connectV4, ...codecV4 },
+};
 const CONTRACT = 'irohac1qyqqqqqqqqqqqq95fes93ygegsv5enq9mqsz6x4lv4vp9gg4yxgjw';
 const TOKEN_APP = toBase64Url(new Uint8Array(32).fill(0x51));
 const TOKEN_WALLET = toBase64Url(new Uint8Array(32).fill(0x52));
 const TOKEN_RELAY = toBase64Url(new Uint8Array(32).fill(0x53));
-const OTHER_ACCOUNT = encodeIrohaI105Address(
-  Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(0x0b))).toString('hex'),
-  'taira'
-);
+const OTHER_KEY = Buffer.from(ed25519.getPublicKey(new Uint8Array(32).fill(0x0b))).toString('hex');
 
 const settle = async (): Promise<void> => {
   for (let index = 0; index < 50; index += 1) await Promise.resolve();
@@ -125,120 +120,131 @@ class WalletSocket implements IrohaConnectSocket {
   }
 }
 
-const walletUriFor = (preview: BrowserConnectSessionPreview): string =>
-  `iroha://connect?${new URLSearchParams({
-    sid: preview.sidBase64Url,
-    network_id: TAIRA.networkId!,
-    app_pk: toBase64Url(preview.appKeyPair.publicKey),
-    nonce: toBase64Url(preview.nonce),
-    node: TAIRA.toriiBaseUrl,
-    v: '1',
-    role: 'wallet',
-    token: TOKEN_WALLET,
-    relay: TOKEN_RELAY,
-  }).toString()}`;
+describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against the app SDK of its data model', (network: IrohaConnectNetwork) => {
+  const {
+    NetworkId, createConnectAppSession, createConnectSessionPreview, browserTransactionPayloadHashHex,
+    buildBrowserExecutableBatchPayload, buildBrowserTransferPayload, finalizeBrowserSignedTransaction,
+  } = SDKS[network];
+  const PROFILE = IROHA_CONNECT_PROFILES[network];
+  const { kem } = PROFILE;
+  const XOR = UNIVERSAL_WALLET_IROHA_NETWORKS[network].nativeAsset.id;
+  const OTHER_ACCOUNT = encodeIrohaI105Address(OTHER_KEY, network);
 
-type Permissions = { methods: string[]; events?: string[]; resources?: string[] | null } | null;
+  const walletUriFor = (preview: ReturnType<typeof createConnectSessionPreview>): string =>
+    `iroha://connect?${new URLSearchParams({
+      sid: preview.sidBase64Url,
+      network_id: PROFILE.networkId!,
+      app_pk: toBase64Url(preview.appKeyPair.publicKey),
+      nonce: toBase64Url(preview.nonce),
+      node: PROFILE.toriiBaseUrl,
+      v: '1',
+      role: 'wallet',
+      token: TOKEN_WALLET,
+      relay: TOKEN_RELAY,
+    }).toString()}`;
 
-const createHarness = ({ permissions = { methods: ['sign_transaction'], events: [] } }: { permissions?: Permissions } = {}) => {
-  relay = new Relay();
-  const derived = deriveIrohaSigningKey({ mnemonic: MNEMONIC });
-  const accountId = encodeIrohaI105Address(derived.publicKeyHex, 'taira');
-  const storedAccount = {
-    address: 'stored-iroha-account',
-    meta: {
-      irohaPublicKeyHex: derived.publicKeyHex,
-      name: 'Sakura',
-      walletEcosystem: WalletEcosystem.Iroha,
-      walletSecurityGeneration: CURRENT_WALLET_SECURITY_GENERATION as number | undefined,
-    },
+  type Permissions = { methods: string[]; events?: string[]; resources?: string[] | null } | null;
+
+  const createHarness = ({ permissions = { methods: ['sign_transaction'], events: [] } }: { permissions?: Permissions } = {}) => {
+    relay = new Relay();
+    const derived = deriveIrohaSigningKey({ mnemonic: MNEMONIC });
+    const accountId = encodeIrohaI105Address(derived.publicKeyHex, network);
+    const storedAccount = {
+      address: 'stored-iroha-account',
+      meta: {
+        irohaPublicKeyHex: derived.publicKeyHex,
+        name: 'Sakura',
+        walletEcosystem: WalletEcosystem.Iroha,
+        walletSecurityGeneration: CURRENT_WALLET_SECURITY_GENERATION as number | undefined,
+      },
+    };
+    const keyringService = {
+      accountSubject: { value: { primary: { json: { address: storedAccount.address, meta: storedAccount.meta }, type: 'ed25519' } } },
+      addressSubject: { value: {} },
+      exportMnemonic: vi.fn(() => ({ seed: MNEMONIC })),
+      getAccounts: vi.fn(() => [storedAccount]),
+      keyringIsLocked: false,
+    };
+    const socket = new WalletSocket();
+    const createSocket = vi.fn(() => {
+      relay.attachWallet(socket);
+      return socket;
+    });
+    const onStateChange = vi.fn();
+    const service = new IrohaConnectService({ keyringService } as never, { createSocket, onStateChange });
+
+    const preview = createConnectSessionPreview({ networkId: NetworkId.parse(PROFILE.networkId!), node: PROFILE.toriiBaseUrl });
+    const app = createConnectAppSession({
+      baseUrl: PROFILE.toriiBaseUrl,
+      preview,
+      session: { sid: preview.sidBase64Url, token_app: TOKEN_APP, token_relay: TOKEN_RELAY },
+      webSocketImpl: AppSocket as never,
+      appMeta: { name: 'Hanami Market', url: 'https://hanami.example/market' },
+      // The data model 5 SDK asks Torii for this key before it sends a raw request. With one, the wallet must decide.
+      resolveAccountSigningKey: async () => ({ publicKey: new Uint8Array(32).fill(7), generation: 1 }),
+      permissions,
+    } as never);
+    // The SDK settles approval asynchronously; observe failures so a test that expects one does not leak it.
+    const approval = app.waitForApproval();
+    approval.catch(() => undefined);
+
+    return { accountId, app, approval, createSocket, derived, keyringService, onStateChange, preview, service, socket, storedAccount };
   };
-  const keyringService = {
-    accountSubject: { value: { primary: { json: { address: storedAccount.address, meta: storedAccount.meta }, type: 'ed25519' } } },
-    addressSubject: { value: {} },
-    exportMnemonic: vi.fn(() => ({ seed: MNEMONIC })),
-    getAccounts: vi.fn(() => [storedAccount]),
-    keyringIsLocked: false,
+
+  const connectAndApprove = async (options?: { permissions?: Permissions }) => {
+    const harness = createHarness(options);
+    await settle();
+    harness.service.connect(walletUriFor(harness.preview));
+    await settle();
+    await harness.service.approveSession(harness.accountId);
+    await settle();
+    return harness;
   };
-  const socket = new WalletSocket();
-  const createSocket = vi.fn(() => {
-    relay.attachWallet(socket);
-    return socket;
+
+  const feePayment = (gasLimit: string | null = null) => ({
+    payer: 'authority' as const,
+    chargeLimits: [{ kind: 'nexus' as const, assetDefinitionId: XOR, maxAmount: '0.25' }],
+    gasLimit,
   });
-  const onStateChange = vi.fn();
-  const service = new IrohaConnectService({ keyringService } as never, { createSocket, onStateChange });
 
-  const preview = createConnectSessionPreview({ networkId: NetworkId.parse(TAIRA.networkId!), node: TAIRA.toriiBaseUrl });
-  const app = createConnectAppSession({
-    baseUrl: TAIRA.toriiBaseUrl,
-    preview,
-    session: { sid: preview.sidBase64Url, token_app: TOKEN_APP, token_relay: TOKEN_RELAY },
-    webSocketImpl: AppSocket as never,
-    appMeta: { name: 'Hanami Market', url: 'https://hanami.example/market' },
-    permissions,
-  } as never);
-  // The SDK settles approval asynchronously; observe failures so a test that expects one does not leak it.
-  const approval = app.waitForApproval();
-  approval.catch(() => undefined);
+  const transferPayload = (authority: string, overrides: Record<string, unknown> = {}): Uint8Array =>
+    new Uint8Array(
+      buildBrowserTransferPayload({
+        networkId: NetworkId.parse(PROFILE.networkId!),
+        networkPrefix: PROFILE.networkPrefix,
+        authority,
+        sourceAssetHoldingId: `${XOR}#${authority}`,
+        quantity: '1.5',
+        destinationAccountId: OTHER_ACCOUNT,
+        feePayment: feePayment(),
+        metadata: { memo: 'hanami' },
+        creationTimeMs: 1_795_000_000_000,
+        ttlMs: 100_000,
+        ...overrides,
+      } as never)
+    );
 
-  return { accountId, app, approval, createSocket, derived, keyringService, onStateChange, preview, service, socket, storedAccount };
-};
+  const contractPayload = (authority: string): Uint8Array =>
+    new Uint8Array(
+      buildBrowserExecutableBatchPayload({
+        networkId: NetworkId.parse(PROFILE.networkId!),
+        networkPrefix: PROFILE.networkPrefix,
+        authority,
+        entries: [
+          {
+            kind: 'contractCall',
+            contractAddress: CONTRACT,
+            expectedCodeHash: `${'ab'.repeat(31)}a1`,
+            entrypoint: 'place_order',
+            arguments: Uint8Array.of(1, 2, 3, 4),
+          },
+        ],
+        feePayment: feePayment('50000'),
+        creationTimeMs: 1_795_000_000_000,
+        ttlMs: 100_000,
+      } as never)
+    );
 
-const connectAndApprove = async (options?: { permissions?: Permissions }) => {
-  const harness = createHarness(options);
-  await settle();
-  harness.service.connect(walletUriFor(harness.preview));
-  await settle();
-  await harness.service.approveSession(harness.accountId);
-  await settle();
-  return harness;
-};
-
-const feePayment = (gasLimit: string | null = null) => ({
-  payer: 'authority' as const,
-  chargeLimits: [{ kind: 'nexus' as const, assetDefinitionId: XOR, maxAmount: '0.25' }],
-  gasLimit,
-});
-
-const transferPayload = (authority: string, overrides: Record<string, unknown> = {}): Uint8Array =>
-  new Uint8Array(
-    buildBrowserTransferPayload({
-      networkId: NetworkId.parse(TAIRA.networkId!),
-      networkPrefix: TAIRA.networkPrefix,
-      authority,
-      sourceAssetHoldingId: `${XOR}#${authority}`,
-      quantity: '1.5',
-      destinationAccountId: OTHER_ACCOUNT,
-      feePayment: feePayment(),
-      metadata: { memo: 'hanami' },
-      creationTimeMs: 1_795_000_000_000,
-      ttlMs: 100_000,
-      ...overrides,
-    } as never)
-  );
-
-const contractPayload = (authority: string): Uint8Array =>
-  new Uint8Array(
-    buildBrowserExecutableBatchPayload({
-      networkId: NetworkId.parse(TAIRA.networkId!),
-      networkPrefix: TAIRA.networkPrefix,
-      authority,
-      entries: [
-        {
-          kind: 'contractCall',
-          contractAddress: CONTRACT,
-          expectedCodeHash: `${'ab'.repeat(31)}a1`,
-          entrypoint: 'place_order',
-          arguments: Uint8Array.of(1, 2, 3, 4),
-        },
-      ],
-      feePayment: feePayment('50000'),
-      creationTimeMs: 1_795_000_000_000,
-      ttlMs: 100_000,
-    } as never)
-  );
-
-describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK)', () => {
   beforeEach(() => {
     vi.useFakeTimers();
     vi.setSystemTime(new Date('2026-11-21T00:00:00.000Z'));
@@ -256,7 +262,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
 
     expect(service.connect(walletUriFor(preview))).toMatchObject({ phase: 'connecting', accounts: [] });
     expect(createSocket).toHaveBeenCalledWith(
-      `wss://taira.sora.org/v1/connect/ws?sid=${preview.sidBase64Url}&role=wallet`,
+      `${PROFILE.toriiBaseUrl.replace('https:', 'wss:')}/v1/connect/ws?sid=${preview.sidBase64Url}&role=wallet`,
       [`iroha-connect.token.v1.${toBase64Url(new TextEncoder().encode(TOKEN_WALLET))}`]
     );
     expect(socket.binaryType).toBe('arraybuffer');
@@ -264,12 +270,12 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
 
     expect(service.snapshot).toMatchObject({
       phase: 'session-approval',
-      accounts: [{ address: accountId, name: 'Sakura', network: 'taira' }],
+      accounts: [{ address: accountId, name: 'Sakura', network }],
       session: {
         appName: 'Hanami Market',
         appUrl: 'https://hanami.example/market',
-        network: 'taira',
-        networkId: TAIRA.networkId,
+        network,
+        networkId: PROFILE.networkId,
         permissions: { methods: ['sign_transaction', 'sign_raw'], events: [], resources: null },
         protocol: 'iroha-connect-v1',
       },
@@ -279,6 +285,8 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
 
   it('approves with a signature and session key the app SDK verifies', async () => {
     const { accountId, approval, service } = await connectAndApprove();
+
+    expect(kem).toBe(network === 'taira' ? 'ml-kem-768' : 'x25519');
 
     expect(service.snapshot).toMatchObject({ phase: 'connected', selectedAccountId: accountId });
     await expect(approval).resolves.toMatchObject({ accountId });
@@ -302,9 +310,9 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
       review: {
         kind: 'transfer',
         authority: accountId,
-        networkId: TAIRA.networkId,
+        networkId: PROFILE.networkId,
         payloadBytes: payload.length,
-        payloadHashHex: browserTransactionPayloadHashHex(payload, TAIRA.networkPrefix),
+        payloadHashHex: browserTransactionPayloadHashHex(payload, PROFILE.networkPrefix),
         ttlMs: '100000',
         metadata: '{"memo":"hanami"}',
         fee: { payer: 'authority', gasLimit: null, chargeLimits: [{ kind: 'nexus', maxAmount: '0.25', asset: { definitionId: XOR, symbol: 'XOR' } }] },
@@ -318,12 +326,12 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
     await settle();
     const signed = await signature;
 
-    const hash = Buffer.from(browserTransactionPayloadHashHex(payload, TAIRA.networkPrefix), 'hex');
+    const hash = Buffer.from(browserTransactionPayloadHashHex(payload, PROFILE.networkPrefix), 'hex');
     expect(ed25519.verify(signed, hash, derived.publicKeyHex)).toBe(true);
     const finalized = finalizeBrowserSignedTransaction(
       {
-        networkId: NetworkId.parse(TAIRA.networkId!),
-        networkPrefix: TAIRA.networkPrefix,
+        networkId: NetworkId.parse(PROFILE.networkId!),
+        networkPrefix: PROFILE.networkPrefix,
         payloadBytes: payload,
         authority: accountId,
         signatureAlgorithm: 'ed25519',
@@ -356,7 +364,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
     });
     service.approveRequest(service.snapshot.request!.requestId);
     await settle();
-    const hash = Buffer.from(browserTransactionPayloadHashHex(payload, TAIRA.networkPrefix), 'hex');
+    const hash = Buffer.from(browserTransactionPayloadHashHex(payload, PROFILE.networkPrefix), 'hex');
     expect(ed25519.verify(await signature, hash, derived.publicKeyHex)).toBe(true);
   });
 
@@ -466,7 +474,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
     const pings = relay.walletFrames.slice(before);
     expect(pings).toHaveLength(2);
     for (const frame of pings) {
-      const decoded = decodeIrohaConnectFrame(frame, { sidBytes: frameSid(frame) });
+      const decoded = decodeIrohaConnectFrame(frame, { sidBytes: frameSid(frame), kem });
       expect(decoded).toMatchObject({ kind: 'control', direction: 'wallet-to-app', control: { type: 'ping' } });
     }
 
@@ -485,7 +493,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
     relay.toWallet(ping);
     await settle();
 
-    const pong = decodeIrohaConnectFrame(relay.walletFrames.at(-1)!, { sidBytes: preview.sidBytes });
+    const pong = decodeIrohaConnectFrame(relay.walletFrames.at(-1)!, { sidBytes: preview.sidBytes, kem });
     expect(pong).toMatchObject({ kind: 'control', direction: 'wallet-to-app', control: { type: 'pong', nonce: 77n } });
     expect(service.snapshot.phase).toBe('connected');
   });
@@ -534,7 +542,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
   it('fails closed on frames from another session and on replays', async () => {
     const harness = createHarness();
     await settle();
-    const otherPreview = createConnectSessionPreview({ networkId: NetworkId.parse(TAIRA.networkId!), node: TAIRA.toriiBaseUrl });
+    const otherPreview = createConnectSessionPreview({ networkId: NetworkId.parse(PROFILE.networkId!), node: PROFILE.toriiBaseUrl });
     harness.service.connect(walletUriFor(otherPreview));
     await settle();
     expect(harness.service.snapshot).toMatchObject({ phase: 'error', error: 'iroha_connect_invalid_frame' });
@@ -579,7 +587,7 @@ describe('IrohaConnectService (current v1 protocol, against the iroha-js app SDK
     const service = new IrohaConnectService({ keyringService: { accountSubject: { value: {} } } } as never, {
       createSocket: () => socket,
     });
-    const preview = createConnectSessionPreview({ networkId: NetworkId.parse(TAIRA.networkId!), node: TAIRA.toriiBaseUrl });
+    const preview = createConnectSessionPreview({ networkId: NetworkId.parse(PROFILE.networkId!), node: PROFILE.toriiBaseUrl });
     service.connect(walletUriFor(preview));
     vi.advanceTimersByTime(20_001);
 

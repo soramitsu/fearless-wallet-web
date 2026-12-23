@@ -4,6 +4,7 @@ import BalanceService from '@extension-base/services/balance-service';
 import IrohaBalanceService, {
   type IrohaBalanceClient,
 } from '@extension-base/services/balance-service/IrohaBalanceService';
+import { irohaNodeCapabilities } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
@@ -843,9 +844,10 @@ describe('IrohaBalanceService', () => {
   });
 
   it.each([
-    ['genesis', UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId, 753],
-    ['prefix', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.networkId, 369],
-  ] as const)('checks the Minamoto %s before sending an account address with the default client', async (_, id, prefix) => {
+    ['genesis', UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId, 753, 'nexus'],
+    ['prefix', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.networkId, 369, 'nexus'],
+    ['data model', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.networkId, 753, 'taira'],
+  ] as const)('checks the Minamoto %s before sending an account address with the default client', async (_, id, prefix, wire) => {
     const network = irohaNetwork('Minamoto', 'sora:nexus:global');
     network.currentProvider = 'stale';
     network.providers = { stale: 'https://stale.example' };
@@ -856,19 +858,19 @@ describe('IrohaBalanceService', () => {
       balances: [{ id: assetId, name: network.name, symbol: 'XOR', total: '7', state: APIItemState.READY }],
     } as TokenGroup;
     const { state } = createState([network], { [SUBSTRATE_ADDRESS]: [cached] });
-    const fetchFn = vi.fn(async () => new Response(JSON.stringify({ network_id: id, network_prefix: prefix }), {
-      headers: { 'content-type': 'application/json' },
-    }));
+    const fetchFn = vi.fn(async (url: string | URL, _init?: RequestInit) => new Response(JSON.stringify(
+      String(url).endsWith('/v1/node/capabilities') ? irohaNodeCapabilities(wire) : { network_id: id, network_prefix: prefix }
+    ), { headers: { 'content-type': 'application/json' } }));
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
     vi.stubGlobal('fetch', fetchFn);
     try {
       const service = new IrohaBalanceService(state);
       await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: NEXUS_ACCOUNT_ID }))
         .resolves.toEqual([{ assetId, balance: '7', network: 'Minamoto' }]);
-      expect(fetchFn).toHaveBeenCalledExactlyOnceWith(
-        'https://minamoto.sora.org/v1/accounts/capabilities',
-        expect.objectContaining({ method: 'GET', redirect: 'error' })
-      );
+      expect(fetchFn.mock.calls.map(([url]) => String(url)).sort()).toEqual([
+        'https://minamoto.sora.org/v1/accounts/capabilities', 'https://minamoto.sora.org/v1/node/capabilities',
+      ]);
+      expect(fetchFn.mock.calls.every(([, init]) => init?.method === 'GET' && init.redirect === 'error')).toBe(true);
       expect(warn).toHaveBeenCalledWith('Failed to fetch Iroha balance, keeping cached balances');
       expect(cached.balances[0]).toMatchObject({ state: APIItemState.ERROR, total: '7' });
     } finally {

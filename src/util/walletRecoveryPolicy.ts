@@ -1,7 +1,7 @@
 import { decodeAddress } from '@polkadot/util-crypto';
 import { u8aEq } from '@polkadot/util';
 import { isRecoveryOnlyWallet, type WalletSecurityMetadata } from '@/util/walletSecurity';
-import { parseIrohaI105Address } from '@/util/iroha';
+import { irohaAddressBelongsTo, irohaAddressPublicKey } from '@/util/iroha';
 
 export const WALLET_RECOVERY_ONLY_ERROR = 'This wallet is recovery-only after a security issue. Create a new wallet with a new recovery phrase. Only transfers out, unstaking, withdrawals, claims and backup exports are available.';
 
@@ -16,8 +16,12 @@ type StoredWallet = {
   };
 };
 
-function irohaPublicKey(address: string): string | undefined {
-  try { return parseIrohaI105Address(address).publicKeyHex; } catch { return undefined; }
+// A stored address can be older than its network's present format, so an Iroha account is recognised by its key.
+function irohaPublicKeys({ address, meta }: StoredWallet): string[] {
+  return [
+    meta.irohaPublicKeyHex, irohaAddressPublicKey(address),
+    typeof meta.irohaAddress === 'string' ? irohaAddressPublicKey(meta.irohaAddress) : undefined,
+  ].filter((key): key is string => typeof key === 'string' && !!key);
 }
 
 function sameAddress(left: string, right: string): boolean {
@@ -25,19 +29,15 @@ function sameAddress(left: string, right: string): boolean {
   if (/^0x[0-9a-f]{40}$/i.test(left) && /^0x[0-9a-f]{40}$/i.test(right)) {
     return left.toLowerCase() === right.toLowerCase();
   }
-  const irohaKey = irohaPublicKey(left);
-  if (irohaKey) return irohaKey === irohaPublicKey(right);
   try { return u8aEq(decodeAddress(left), decodeAddress(right)); } catch { return false; }
 }
 
 function matchingWallets(accounts: StoredWallet[], address: string): StoredWallet[] {
-  const requestedIrohaKey = irohaPublicKey(address);
   return accounts.filter((account) => [
     account.address, account.meta.ethereumAddress, account.meta.solanaAddress,
     account.meta.tonAddress, account.meta.irohaAddress,
   ].some((candidate) => typeof candidate === 'string' && candidate && sameAddress(candidate, address)) ||
-    (requestedIrohaKey && typeof account.meta.irohaPublicKeyHex === 'string' &&
-      requestedIrohaKey === account.meta.irohaPublicKeyHex.replace(/^0x/i, '').toLowerCase()));
+    irohaPublicKeys(account).some((key) => irohaAddressBelongsTo(address, key)));
 }
 
 // Polkaswap's account migration asks for the old account; no other site may be shown an existing or imported wallet.

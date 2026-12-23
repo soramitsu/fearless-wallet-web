@@ -7,20 +7,28 @@ import {
   type IrohaPendingSendStore,
 } from '@extension-base/api/iroha/pendingSends';
 import { type ReportTransfer } from '@extension-base/api/previousSend';
-import { IrohaToriiWalletClient, IrohaTransactionStatusUnknownError } from '@extension-base/services/iroha-torii-service';
+import {
+  assertIrohaNodeWire,
+  IrohaToriiWalletClient,
+  IrohaTransactionStatusUnknownError,
+} from '@extension-base/services/iroha-torii-service';
 import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
 import { isIrohaSendNetwork, isIrohaTransfersEnabled } from '@/util/releaseFeatures';
-import {
-  IROHA_TRANSACTION_WIRE,
-  UNIVERSAL_WALLET_DERIVATION_PATHS,
-  UNIVERSAL_WALLET_IROHA_NETWORKS,
-} from '@/consts/universalWallet';
+import { UNIVERSAL_WALLET_DERIVATION_PATHS, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 import { allowsNexusKey } from '@/util/nexusKey';
-import { encodeIrohaI105Address, irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
+import {
+  encodeIrohaI105Address,
+  irohaAddressFormat,
+  irohaKeyAlgorithm,
+  parseIrohaI105Address,
+  resolveIrohaAddress,
+  retiredIrohaAddress,
+  storedIrohaPublicKey,
+} from '@/util/iroha';
 import {
   addIrohaQuantities,
   canonicalizeIrohaQuantity,
@@ -145,7 +153,10 @@ function prepareIrohaFeeEstimate(params: IrohaTransferParams): PreparedIrohaTran
   const network = getIrohaNetworkKey(params.state.networkService.networkMap[params.networkKey]);
   // The placeholder needs only the public address: the phrase is read once, by prepareIrohaTransfer.
   const amount = isValidIrohaAmount(params.amount) ? params.amount : '1';
-  const to = isIrohaRecipientFor(params.to, network) ? params.to : resolveIrohaTransferAccount(params.state, params.from, network).irohaAddress;
+  // A complete address that cannot be paid is not replaced: the form says why it is refused.
+  const to = irohaAddressFormat(params.to ?? '', network)
+    ? params.to
+    : resolveIrohaTransferAccount(params.state, params.from, network).irohaAddress;
 
   return prepareIrohaTransfer({ ...params, amount, to });
 }
@@ -153,16 +164,6 @@ function prepareIrohaFeeEstimate(params: IrohaTransferParams): PreparedIrohaTran
 function isValidIrohaAmount(amount: string | undefined): amount is string {
   try {
     normalizeIrohaTransferAmount(amount ?? '');
-
-    return true;
-  } catch {
-    return false;
-  }
-}
-
-function isIrohaRecipientFor(address: string | undefined, network: IrohaNetworkKey): address is string {
-  try {
-    normalizeIrohaRecipient(address ?? '', network);
 
     return true;
   } catch {
@@ -192,7 +193,13 @@ async function makeIrohaTransfer(
     const quote = await quoteIrohaTransfer(torii, prepared, frameSizer, creationTimeMs);
 
     await requireNoIrohaSendInDoubt({
-      address: source.irohaAddress, client: torii, network, report: params.callback, store: pendingStore,
+      address: source.irohaAddress,
+      client: torii,
+      network,
+      report: params.callback,
+      // A send recorded before the network changed its address format is under the earlier address of the same key.
+      retiredAddress: retiredIrohaAddress(source.publicKeyHex, network),
+      store: pendingStore,
     });
 
     if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
@@ -286,12 +293,12 @@ async function quoteIrohaTransfer(
   ]);
 
   if (networkId !== profile.networkId) throw new Error('iroha_network_reset');
-  assertSupportedWire(capabilities.body);
+  assertIrohaNodeWire(prepared.network, capabilities.body);
   const recipient = parseIrohaI105Address(prepared.destinationAccountId, prepared.network);
   if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(prepared.source.publicKeyHex))) {
     throw new Error('iroha_signing_algorithm_unavailable');
   }
-  if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(recipient.publicKeyHex))) {
+  if (!recipient.algorithm || !allowsNexusKey(capabilities.body, recipient.algorithm)) {
     throw new Error('iroha_recipient_algorithm_unavailable');
   }
   assertAmountPrecision(prepared, definition.body);
@@ -347,16 +354,6 @@ function parseFeeSchedule(parameters: unknown): IrohaFeeSchedule {
     };
   } catch {
     throw new Error('iroha_fee_estimation_unavailable');
-  }
-}
-
-function assertSupportedWire(capabilities: unknown): void {
-  if (
-    !isRecord(capabilities) ||
-    capabilities.data_model_version !== IROHA_TRANSACTION_WIRE.dataModelVersion ||
-    capabilities.signed_transaction_schema_hash_hex !== IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash
-  ) {
-    throw new Error('iroha_node_protocol_unsupported');
   }
 }
 
@@ -456,23 +453,29 @@ type IrohaTransferAccount = Omit<IrohaTransferSource, 'mnemonicOrSeed' | 'passph
 // The sending account and its public Iroha identity, without reading its phrase.
 function resolveIrohaTransferAccount(state: State, from: string, network: IrohaNetworkKey): IrohaTransferAccount {
   const account = state.keyringService.getAllAccounts().find(({ address, meta }) => {
-    const { irohaAddress } = meta as FWKeyringMeta;
+    const { irohaAddress, irohaPublicKeyHex } = meta as FWKeyringMeta;
 
-    return address === from || irohaAddress === from;
+    return address === from || irohaAddress === from ||
+      resolveIrohaAddress({ publicKeyHex: irohaPublicKeyHex, addresses: [irohaAddress, address] }, network) === from;
   });
 
   if (!account) throw new Error('iroha_account_not_found');
 
   const meta = account.meta as FWKeyringMeta;
-  const irohaAddress = resolveIrohaAccountAddress(meta, account.address, network);
-  const details = parseIrohaI105Address(irohaAddress, network);
+  // The address is always computed from the key: a stored one can be older than the network's present format.
+  const publicKeyHex = storedIrohaPublicKey(
+    { publicKeyHex: meta.irohaPublicKeyHex, addresses: [meta.irohaAddress ?? account.address] },
+    network
+  );
+
+  if (!publicKeyHex) throw new Error('iroha_account_key_unavailable');
 
   return {
     accountAddress: account.address,
     derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
-    irohaAddress: details.i105,
+    irohaAddress: encodeIrohaI105Address(publicKeyHex, network),
     meta,
-    publicKeyHex: details.publicKeyHex,
+    publicKeyHex,
     walletEcosystem: meta.walletEcosystem,
   };
 }
@@ -492,12 +495,6 @@ function exportIrohaTransferSource(state: State, { meta, ...account }: IrohaTran
 
 function resolveIrohaTransferSource(state: State, from: string, network: IrohaNetworkKey): IrohaTransferSource {
   return exportIrohaTransferSource(state, resolveIrohaTransferAccount(state, from, network));
-}
-
-function resolveIrohaAccountAddress(meta: FWKeyringMeta, fallbackAddress: string, network: IrohaNetworkKey): string {
-  if (meta.irohaPublicKeyHex) return encodeIrohaI105Address(meta.irohaPublicKeyHex, network);
-
-  return meta.irohaAddress ?? fallbackAddress;
 }
 
 function getIrohaNetworkKey(network: NetworkJson): IrohaNetworkKey {
@@ -584,8 +581,19 @@ function normalizeIrohaToriiBaseUrl(value: string): string {
   return url.toString().replace(/\/+$/u, '');
 }
 
+// After a ledger changes its address format, the same account has another address. A payment is never converted from
+// the earlier one: only the recipient can say which address is theirs now.
 function normalizeIrohaRecipient(address: string, network: IrohaNetworkKey): string {
-  return parseIrohaI105Address(address, network).i105;
+  const format = irohaAddressFormat(address, network);
+
+  if (format === 'retired') throw new Error('iroha_recipient_address_retired');
+  if (format === 'newer') throw new Error('iroha_recipient_address_newer');
+  const recipient = parseIrohaI105Address(address, network);
+
+  // The wallet pays accounts of one key. A shared or protocol account has rules it cannot show.
+  if (recipient.accountClass !== 'single') throw new Error('iroha_recipient_algorithm_unavailable');
+
+  return recipient.i105;
 }
 
 function normalizeIrohaTransferAmount(amount: string): string {

@@ -294,6 +294,7 @@ import { BitcoinTransactionStatusUnknownError } from '@/util/bitcoinSend';
 import { evmMessageBytes } from '@/util/evmMessageBytes';
 import { evmTransaction, MobileTransactionUnconfirmedError } from '@/util/evmTransaction';
 import { evmTypedData } from '@/util/evmTypedData';
+import { irohaAddressBelongsTo, irohaAddressPublicKey } from '@/util/iroha';
 import { isCapturedSoraPairStillSelected, isLocallySignableSelectedSoraPair } from '@/defi/soraAccountBinding';
 import { type SwapOptions, WalletEcosystem } from '@/interfaces';
 import { getTabAuthorizationTarget, withErrorLog } from '@/extension/background/extension-base/src/background/helpers';
@@ -503,6 +504,8 @@ export default class Extension extends FWExtensionBase {
     const ethereumAddress = meta?.ethereumAddress as string | undefined;
     const solanaAddress = meta?.solanaAddress as string | undefined;
     const irohaAddress = meta?.irohaAddress as string | undefined;
+    // A site can hold this account's address on either network, and one from before the network changed its format.
+    const irohaKey = (meta?.irohaPublicKeyHex as string | undefined) || irohaAddressPublicKey(irohaAddress) || irohaAddressPublicKey(address);
     const topic = mobileAccount?.meta.wcTopic;
     // An EVM account that another wallet also links keeps its key, site grants and sessions.
     const linkedElsewhere = () => !!ethereumAddress &&
@@ -526,7 +529,8 @@ export default class Extension extends FWExtensionBase {
           (removedEthereumAddress && isSameString(auth.evmAuthorizedAccount, removedEthereumAddress)))) auth.evmAuthorizedAccount = '';
         if (auth.solanaAuthorizedAccount === address || (solanaAddress && auth.solanaAuthorizedAccount === solanaAddress))
           auth.solanaAuthorizedAccount = '';
-        if (auth.irohaAuthorizedAccount === address || (irohaAddress && auth.irohaAuthorizedAccount === irohaAddress))
+        if (auth.irohaAuthorizedAccount === address || (irohaAddress && auth.irohaAuthorizedAccount === irohaAddress) ||
+          (irohaKey && auth.irohaAuthorizedAccount && irohaAddressBelongsTo(auth.irohaAuthorizedAccount, irohaKey)))
           auth.irohaAuthorizedAccount = '';
       }
     });

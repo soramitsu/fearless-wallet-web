@@ -25,12 +25,16 @@ const peer = '@iroha/iroha-js-legacy';
 const peerArchive = 'vendor/iroha-js/iroha-iroha-js-0.0.3-581c49d959.tgz';
 const peerDependency = `file:${peerArchive}`;
 const installedPeer = path.join(temporaryDirectory, 'node_modules', peer);
+const dm5 = '@iroha/iroha-js-dm5';
+const dm5Archive = 'vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz';
+const dm5Dependency = `file:${dm5Archive}`;
+const installedDm5 = path.join(temporaryDirectory, 'node_modules', dm5);
 
-async function writePackageJson(dependency = VENDORED_IROHA_DEPENDENCY, devPeer = peerDependency, extra = {}) {
+async function writePackageJson(dependency = VENDORED_IROHA_DEPENDENCY, devPeer = peerDependency, extra = {}, dm5Pin = dm5Dependency) {
   await fs.writeFile(
     path.join(temporaryDirectory, 'package.json'),
     JSON.stringify({
-      dependencies: { '@iroha/iroha-js': dependency, ...extra },
+      dependencies: { '@iroha/iroha-js': dependency, ...(dm5Pin ? { [dm5]: dm5Pin } : {}), ...extra },
       devDependencies: devPeer ? { [peer]: devPeer } : {},
     })
   );
@@ -52,6 +56,7 @@ try {
   await fs.mkdir(path.dirname(fixtureArchive), { recursive: true });
   await writePackageJson();
   const archiveFiles = await installFixture(VENDORED_IROHA_ARCHIVE, installedDirectory);
+  const dm5Files = await installFixture(dm5Archive, installedDm5);
   const peerFiles = await installFixture(peerArchive, installedPeer);
 
   const audit = () => auditVendoredIrohaJsSdk({ auditRoot: temporaryDirectory });
@@ -59,35 +64,49 @@ try {
   assert.equal(result.archiveFileCount, VENDORED_IROHA_FILE_COUNT);
   assert.equal(result.installedFileCount, VENDORED_IROHA_FILE_COUNT);
 
-  // Link the extracted wallet package under browser conditions. Never run candidate code.
+  // Link each extracted wallet package under browser conditions. Never run candidate code.
   // A historical 0.0.3 lacked NetworkId and both batch APIs despite passing the archive checks.
-  const linked = await build({
-    absWorkingDir: temporaryDirectory,
-    stdin: {
-      resolveDir: temporaryDirectory,
-      contents: `
-        export { NetworkId } from '@iroha/iroha-js/browser';
-        export { generateKeyPair, sign } from '@iroha/iroha-js/crypto';
-        export {
-          browserTransactionPayloadHashHex, buildBrowserExecutableBatchPayload, buildBrowserTransferPayload,
-          finalizeBrowserSignedTransaction, validateBrowserExecutableBatchSignable, validateBrowserTransferSignable
-        } from '@iroha/iroha-js/transaction-codec';
-      `,
-    },
-    nodePaths: [path.join(rootDir, 'node_modules')],
-    platform: 'browser',
-    bundle: true,
-    write: false,
-    format: 'esm',
-    metafile: true,
-  });
-  assert.equal(Object.values(linked.metafile.outputs)[0].exports.length, 9);
-  // Do not let a fallback through nodePaths cover up a broken archive.
-  const { exports: entrypoints } = JSON.parse(archiveFiles.get('package.json'));
-  for (const name of ['./browser', './crypto', './transaction-codec']) {
-    const entry = path.posix.join('node_modules/@iroha/iroha-js', entrypoints[name].browser);
-    assert.ok(Object.hasOwn(linked.metafile.inputs, entry), `Expected packaged browser entry ${entry}`);
+  for (const [name, files] of [['@iroha/iroha-js', archiveFiles], [dm5, dm5Files]]) {
+    const linked = await build({
+      absWorkingDir: temporaryDirectory,
+      stdin: {
+        resolveDir: temporaryDirectory,
+        contents: `
+          export { NetworkId } from '${name}/browser';
+          export { generateKeyPair, sign } from '${name}/crypto';
+          export {
+            browserTransactionPayloadHashHex, buildBrowserExecutableBatchPayload, buildBrowserTransferPayload,
+            finalizeBrowserSignedTransaction, validateBrowserExecutableBatchSignable, validateBrowserTransferSignable
+          } from '${name}/transaction-codec';
+        `,
+      },
+      // The data model 5 SDK needs newer @noble packages than the wallet; yarn installs them beside it.
+      nodePaths: [path.join(rootDir, 'node_modules', name, 'node_modules'), path.join(rootDir, 'node_modules')],
+      platform: 'browser',
+      bundle: true,
+      write: false,
+      format: 'esm',
+      metafile: true,
+    });
+    assert.equal(Object.values(linked.metafile.outputs)[0].exports.length, 9);
+    // Do not let a fallback through nodePaths cover up a broken archive.
+    const { exports: entrypoints } = JSON.parse(files.get('package.json'));
+    for (const entrypoint of ['./browser', './crypto', './transaction-codec']) {
+      const entry = path.posix.join('node_modules', name, entrypoints[entrypoint].browser);
+      assert.ok(Object.hasOwn(linked.metafile.inputs, entry), `Expected packaged browser entry ${entry}`);
+    }
   }
+
+  const dm5Manifest = path.join(installedDm5, 'package.json');
+  await fs.appendFile(dm5Manifest, '\n');
+  await assert.rejects(audit, /iroha-js-dm5: installed package differs from the reviewed vendored archive/u);
+  await fs.writeFile(dm5Manifest, dm5Files.get('package.json'));
+  assert.equal(result.dataModel5.installedFileCount, 304);
+  for (const pin of [null, VENDORED_IROHA_DEPENDENCY]) {
+    await writePackageJson(undefined, undefined, {}, pin);
+    await assert.rejects(audit, /must pin @iroha\/iroha-js-dm5/u);
+  }
+  await writePackageJson();
 
   const peerManifest = path.join(installedPeer, 'package.json');
   await fs.appendFile(peerManifest, '\n');
@@ -131,7 +150,7 @@ try {
   await fs.writeFile(fixtureArchive, tamperedArchive);
   await assert.rejects(auditVendoredIrohaJsSdk({ auditRoot: temporaryDirectory }), /vendored archive SHA-256/u);
 
-  console.log('Vendored Iroha JS SDK audit self-test passed for the wallet and its test peer');
+  console.log('Vendored Iroha JS SDK audit self-test passed for both wallet SDKs and the test peer');
 } finally {
   await fs.rm(temporaryDirectory, { recursive: true, force: true });
 }

@@ -4,13 +4,19 @@ import { x25519 } from '@noble/curves/ed25519';
 import { blake2b } from '@noble/hashes/blake2b';
 import { hkdf } from '@noble/hashes/hkdf';
 import { sha256 } from '@noble/hashes/sha256';
+import { ml_kem768 } from '@noble/post-quantum/ml-kem.js';
 
+import type { IrohaKeyAlgorithm } from '@/util/iroha';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
-// Wallet side of the current Iroha Connect v1 protocol: the one Torii relays on Taira (Torii build of
-// 2026-11-17) and that `@iroha/iroha-js/connect-browser` and `@iroha/connect-widget` speak on the app side.
-// Reference: hyperledger-iroha `javascript/iroha_js/src/connect.browser.js` and
-// `crates/iroha_torii_shared/examples/connect_wallet.rs`.
+// Wallet side of the current Iroha Connect v1 protocol: the one Torii relays and that `@iroha/iroha-js/connect-browser`
+// and `@iroha/connect-widget` speak on the app side. Reference: hyperledger-iroha
+// `javascript/iroha_js/src/connect.browser.js` and `crates/iroha_torii_shared/examples/connect_wallet.rs`.
+//
+// The ledger's data model fixes the key agreement, so the link's network picks it and nothing in a frame can change it:
+// - data model 4 (SORA Nexus): X25519, and the approval names the account, whose address holds its key;
+// - data model 5 (Taira): ML-KEM-768, and the approval also carries the account's key, because the address no longer
+//   holds it (specs/account_id_commitment.md, section 6.4).
 
 export type IrohaConnectNetwork = 'taira' | 'nexus';
 export type IrohaConnectBinaryInput = Uint8Array | ArrayBuffer | ArrayBufferView;
@@ -34,8 +40,12 @@ export class IrohaConnectError extends Error {
   }
 }
 
+export type IrohaConnectKem = 'x25519' | 'ml-kem-768';
+
 export interface IrohaConnectProfile {
   network: IrohaConnectNetwork;
+  /** The key agreement of the network's data model. */
+  kem: IrohaConnectKem;
   chainId: string;
   toriiBaseUrl: string;
   /** Exact checksummed NetworkId literal, or null while the network has no pinned genesis hash. */
@@ -45,12 +55,15 @@ export interface IrohaConnectProfile {
 
 const tairaNetwork = UNIVERSAL_WALLET_IROHA_NETWORKS.taira;
 const nexusNetwork = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+const kemOf = ({ transactionWire }: { transactionWire: { dataModelVersion: number } }): IrohaConnectKem =>
+  transactionWire.dataModelVersion === 5 ? 'ml-kem-768' : 'x25519';
 
 // A dApp's link names the network by its NetworkId; the wallet accepts only these pinned profiles and only their
 // own Torii.
 export const IROHA_CONNECT_PROFILES: Readonly<Record<IrohaConnectNetwork, IrohaConnectProfile>> = Object.freeze({
   taira: {
     network: 'taira',
+    kem: kemOf(tairaNetwork),
     chainId: tairaNetwork.chainId,
     toriiBaseUrl: tairaNetwork.toriiBaseUrl,
     networkId: tairaNetwork.networkId,
@@ -58,6 +71,7 @@ export const IROHA_CONNECT_PROFILES: Readonly<Record<IrohaConnectNetwork, IrohaC
   },
   nexus: {
     network: 'nexus',
+    kem: kemOf(nexusNetwork),
     chainId: nexusNetwork.chainId,
     toriiBaseUrl: nexusNetwork.toriiBaseUrl,
     networkId: nexusNetwork.networkId,
@@ -85,8 +99,21 @@ export const IROHA_CONNECT_LIMITS = Object.freeze({
 const textEncoder = new TextEncoder();
 const strictTextDecoder = new TextDecoder('utf-8', { fatal: true });
 
-const SID_PREFIX = textEncoder.encode('iroha-connect|sid|');
-const SALT_PREFIX = textEncoder.encode('iroha-connect|salt|');
+/** What each key agreement binds into the session ID and the key schedule, and the size of its public values. */
+const KEMS = Object.freeze({
+  x25519: {
+    appKeyBytes: 32,
+    walletShareBytes: 32,
+    sidPrefix: textEncoder.encode('iroha-connect|sid|'),
+    saltPrefix: textEncoder.encode('iroha-connect|salt|'),
+  },
+  'ml-kem-768': {
+    appKeyBytes: 1184,
+    walletShareBytes: 1088,
+    sidPrefix: textEncoder.encode('iroha-connect|sid|ml-kem-768|'),
+    saltPrefix: textEncoder.encode('iroha-connect|salt|ml-kem-768|'),
+  },
+});
 const AAD_PREFIX = textEncoder.encode('connect:v1');
 const K_APP = textEncoder.encode('iroha-connect|k_app');
 const K_WALLET = textEncoder.encode('iroha-connect|k_wallet');
@@ -95,6 +122,8 @@ const X25519_HKDF_INFO = textEncoder.encode('iroha:x25519:session-key');
 const APPROVE_DOMAIN = textEncoder.encode('iroha-connect|approve|v1');
 const RELAY_AUTH_DOMAIN = textEncoder.encode('iroha-connect|relay-auth|v1');
 const ENVELOPE_TYPE_NAME = 'iroha_torii_shared::connect::EnvelopeV1';
+const PUBLIC_KEY_TYPE_NAME = 'iroha_crypto::PublicKey';
+const NORITO_COMPACT_LENGTHS = 0x02;
 const NORITO_MAGIC = textEncoder.encode('NRT0');
 const NORITO_HEADER_BYTES = 40;
 
@@ -125,10 +154,16 @@ const PAYLOAD_SIGN_RESULT_OK = 3;
 const PAYLOAD_SIGN_RESULT_ERR = 4;
 const CONTROL_AFTER_KEY_CLOSE = 0;
 const CONTROL_AFTER_KEY_REJECT = 1;
-const ALGORITHM_ED25519 = 0;
 const FIXED_BYTES = 32;
 const ELEMENT_FRAME_BYTES = 9;
-const ED25519_SIGNATURE_BYTES = 64;
+/** Wire tags and sizes of the suites the wallet has keys for. The tags differ from the curve IDs of an address. */
+const SIGNATURE_SUITES: Readonly<Record<IrohaKeyAlgorithm, { tag: number; signatureBytes: number; publicKeyBytes: number }>> =
+  Object.freeze({
+    ed25519: { tag: 0, signatureBytes: 64, publicKeyBytes: 32 },
+    secp256k1: { tag: 1, signatureBytes: 64, publicKeyBytes: 33 },
+    'ml-dsa': { tag: 4, signatureBytes: 3309, publicKeyBytes: 1952 },
+    'ml-dsa-87': { tag: 11, signatureBytes: 4627, publicKeyBytes: 2592 },
+  });
 
 export type IrohaConnectDirection = 'app-to-wallet' | 'wallet-to-app';
 export type IrohaConnectRole = 'app' | 'wallet';
@@ -136,6 +171,7 @@ export type IrohaConnectRole = 'app' | 'wallet';
 export interface ParsedIrohaConnectUri {
   scheme: 'iroha' | 'irohaconnect';
   network: IrohaConnectNetwork;
+  kem: IrohaConnectKem;
   chainId: string;
   networkId: string;
   networkIdBytes: Uint8Array;
@@ -187,8 +223,11 @@ export type IrohaConnectAppPayload =
   | { type: 'control_reject'; code: number; codeId: string; reason: string }
   | { type: 'unknown'; tag: number };
 
+/** A signature with the suite that made it. */
+export type IrohaConnectSignature = { algorithm: IrohaKeyAlgorithm; bytes: Uint8Array };
+
 export type IrohaConnectWalletPayload =
-  | { type: 'sign_result_ok'; signature: Uint8Array }
+  | { type: 'sign_result_ok'; signature: IrohaConnectSignature }
   | { type: 'sign_result_err'; code: string; message: string }
   | { type: 'control_close'; code: number; reason: string; retryable?: boolean };
 
@@ -307,12 +346,25 @@ const decodeCanonicalBase64Url = (value: string, label: string, length: number):
 
 const sanitizeNode = (value: string): string => value.replace(/\/+$/u, '');
 
-/** blake2b-256("iroha-connect|sid|" || NetworkId || app_pk || nonce): the sid binds the network and app key. */
+/** blake2b-256(sid prefix || NetworkId || app_pk || nonce): the sid binds the key agreement, network and app key. */
 export const deriveIrohaConnectSessionId = (
+  kem: IrohaConnectKem,
   networkIdBytes: Uint8Array,
   appPublicKey: Uint8Array,
   nonce: Uint8Array
-): Uint8Array => blake2b(concatBytes(SID_PREFIX, networkIdBytes, appPublicKey, nonce), { dkLen: 32 });
+): Uint8Array => blake2b(concatBytes(KEMS[kem].sidPrefix, networkIdBytes, appPublicKey, nonce), { dkLen: 32 });
+
+/** Whether the app's key can be used at all: an ML-KEM key must be the canonical encoding of its coefficients. */
+const isUsableAppPublicKey = (kem: IrohaConnectKem, publicKey: Uint8Array): boolean => {
+  if (publicKey.length !== KEMS[kem].appKeyBytes || publicKey.every((byte) => byte === 0)) return false;
+  if (kem === 'x25519') return true;
+  try {
+    ml_kem768.prepare(publicKey).clean();
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 const profileForNetworkId = (networkIdLiteral: string): IrohaConnectProfile | undefined =>
   Object.values(IROHA_CONNECT_PROFILES).find((profile) => profile.networkId === networkIdLiteral);
@@ -370,19 +422,22 @@ export const parseIrohaConnectUri = (input: string): ParsedIrohaConnectUri => {
   const networkIdBytes = networkId.toBytes();
   const sid = values.get('sid')!;
   const sidBytes = decodeCanonicalBase64Url(sid, 'sid', 32);
-  const appPublicKey = decodeCanonicalBase64Url(values.get('app_pk')!, 'app_pk', 32);
+  const { kem } = profile;
+  const appPublicKey = decodeCanonicalBase64Url(values.get('app_pk')!, 'app_pk', KEMS[kem].appKeyBytes);
+  if (!isUsableAppPublicKey(kem, appPublicKey)) return invalidLink('app_pk is not a public key of the network');
   const nonce = decodeCanonicalBase64Url(values.get('nonce')!, 'nonce', 16);
   const token = values.get('token')!;
   const relayToken = values.get('relay')!;
   decodeCanonicalBase64Url(token, 'token', 32);
   decodeCanonicalBase64Url(relayToken, 'relay', 32);
-  if (!bytesEqual(deriveIrohaConnectSessionId(networkIdBytes, appPublicKey, nonce), sidBytes)) {
+  if (!bytesEqual(deriveIrohaConnectSessionId(kem, networkIdBytes, appPublicKey, nonce), sidBytes)) {
     return invalidLink('sid is not bound to network_id, app_pk, and nonce');
   }
 
   return {
     scheme: schemeMatch[1] as 'iroha' | 'irohaconnect',
     network: profile.network,
+    kem,
     chainId: profile.chainId,
     networkId: networkId.literal,
     networkIdBytes,
@@ -600,7 +655,16 @@ const decodeNonce = (body: Uint8Array, label: string): bigint => {
   return nonce;
 };
 
-const decodeControl = (bytes: Uint8Array): DecodedIrohaConnectControl => {
+const decodeAppPublicKey = (reader: Reader, kem: IrohaConnectKem): Uint8Array => {
+  if (kem === 'x25519') return decodeFixed32(reader.readField('app_pk', FIXED_BYTES * ELEMENT_FRAME_BYTES), 'app_pk');
+  const { appKeyBytes } = KEMS[kem];
+  // An ML-KEM value is one length-prefixed string, not a sequence of framed bytes.
+  const publicKey = reader.readField('app_pk', appKeyBytes).slice();
+  if (!isUsableAppPublicKey(kem, publicKey)) return invalidFrame('app_pk is not a public key of the network');
+  return publicKey;
+};
+
+const decodeControl = (bytes: Uint8Array, kem: IrohaConnectKem): DecodedIrohaConnectControl => {
   const outer = new Reader(bytes, 'control');
   const tag = outer.readU32('tag');
   const body = outer.readField('body');
@@ -608,7 +672,7 @@ const decodeControl = (bytes: Uint8Array): DecodedIrohaConnectControl => {
   const reader = new Reader(body, 'control.body');
 
   if (tag === CONTROL_OPEN) {
-    const appPublicKey = decodeFixed32(reader.readField('app_pk', FIXED_BYTES * ELEMENT_FRAME_BYTES), 'app_pk');
+    const appPublicKey = decodeAppPublicKey(reader, kem);
     const appMeta = decodeAppMeta(reader.readField('app_meta', 8192));
     const constraints = new Reader(reader.readField('constraints', 64), 'constraints');
     const networkIdBytes = constraints.readField('network_id', FIXED_BYTES);
@@ -658,7 +722,7 @@ const decodeDirection = (bytes: Uint8Array, label: string): IrohaConnectDirectio
 
 export const decodeIrohaConnectFrame = (
   input: IrohaConnectBinaryInput,
-  { sidBytes }: { sidBytes: Uint8Array }
+  { sidBytes, kem }: { sidBytes: Uint8Array; kem: IrohaConnectKem }
 ): DecodedIrohaConnectFrame => {
   const bytes = copyBytes(input);
   if (bytes.length === 0 || bytes.length > IROHA_CONNECT_LIMITS.frameBytes) invalidFrame('frame size is invalid');
@@ -675,7 +739,7 @@ export const decodeIrohaConnectFrame = (
   kind.done();
 
   if (kindTag === FRAME_KIND_CONTROL) {
-    return { kind: 'control', direction, sequence, control: decodeControl(body) };
+    return { kind: 'control', direction, sequence, control: decodeControl(body, kem) };
   }
   if (kindTag !== FRAME_KIND_CIPHERTEXT) return invalidFrame(`unsupported frame kind ${kindTag}`);
 
@@ -698,16 +762,43 @@ const encodeFrame = (sidBytes: Uint8Array, sequence: number, kind: Uint8Array): 
 const controlFrame = (sidBytes: Uint8Array, sequence: number, controlTag: number, body: Uint8Array): Uint8Array =>
   encodeFrame(sidBytes, sequence, tagged(FRAME_KIND_CONTROL, tagged(controlTag, body)));
 
+export interface IrohaConnectAccountKey {
+  algorithm: IrohaKeyAlgorithm;
+  publicKey: Uint8Array;
+}
+
 export interface IrohaConnectApprovalInput {
+  kem: IrohaConnectKem;
   sidBytes: Uint8Array;
   networkIdBytes: Uint8Array;
   appPublicKey: Uint8Array;
-  walletPublicKey: Uint8Array;
+  /** What the wallet adds to the key agreement: its X25519 public key or its ML-KEM ciphertext. */
+  walletShare: Uint8Array;
   accountId: string;
+  /** The account's key. Data model 5 signs and sends it; the address of data model 4 holds it. */
+  accountKey: IrohaConnectAccountKey;
   /** The Open frame's exact `Option<Permissions>` field. */
   permissionsField: Uint8Array;
   relayToken: string;
 }
+
+const requireAccountKey = ({ algorithm, publicKey }: IrohaConnectAccountKey): Uint8Array => {
+  const suite = SIGNATURE_SUITES[algorithm];
+  if (!suite || publicKey.length !== suite.publicKeyBytes) throw new Error('account key does not match its algorithm');
+  return Uint8Array.of(suite.tag, ...publicKey);
+};
+
+const requireWalletShare = (kem: IrohaConnectKem, share: Uint8Array): Uint8Array => {
+  if (share.length !== KEMS[kem].walletShareBytes) throw new Error('wallet share does not match the key agreement');
+  return share;
+};
+
+/** `WalletSignatureV1` as Torii relays it: a u32 algorithm and a counted, element-framed byte sequence. */
+const relaySignature = ({ algorithm, bytes }: IrohaConnectSignature): Uint8Array => {
+  const suite = SIGNATURE_SUITES[algorithm];
+  if (!suite || bytes.length !== suite.signatureBytes) throw new Error('signature length does not match its algorithm');
+  return struct([u32(suite.tag), concatBytes(u64(bytes.length), elementFramed(bytes))]);
+};
 
 const taggedApprovalField = (tag: string, value: Uint8Array): Uint8Array => {
   const tagBytes = textEncoder.encode(tag);
@@ -731,14 +822,17 @@ export const buildIrohaConnectApprovalPreimage = (input: IrohaConnectApprovalInp
   if (input.networkIdBytes.length !== FIXED_BYTES) throw new Error('networkId must be 32 bytes');
   noritoString(input.accountId, 'accountId', IROHA_CONNECT_LIMITS.accountIdBytes);
   const permissions = unwrapOption(input.permissionsField, 'permissions');
+  const withKem = input.kem !== 'x25519';
   const fields = [
     taggedApprovalField('domain', APPROVE_DOMAIN),
+    ...(withKem ? [taggedApprovalField('kem', textEncoder.encode(input.kem))] : []),
     taggedApprovalField('network_id', input.networkIdBytes),
     taggedApprovalField('constraints', blake2b(struct([input.networkIdBytes]), { dkLen: 32 })),
     taggedApprovalField('sid', input.sidBytes),
     taggedApprovalField('app_pk', input.appPublicKey),
-    taggedApprovalField('wallet_pk', input.walletPublicKey),
+    taggedApprovalField(withKem ? 'wallet_ct' : 'wallet_pk', requireWalletShare(input.kem, input.walletShare)),
     taggedApprovalField('account_id', textEncoder.encode(input.accountId)),
+    ...(withKem ? [taggedApprovalField('account_public_key', framePublicKey(input.accountKey))] : []),
   ];
   if (permissions !== null) fields.push(taggedApprovalField('permissions', blake2b(permissions, { dkLen: 32 })));
   fields.push(taggedApprovalField('relay_auth', irohaConnectRelayAuthHash(input.sidBytes, input.relayToken)));
@@ -746,27 +840,32 @@ export const buildIrohaConnectApprovalPreimage = (input: IrohaConnectApprovalInp
 };
 
 export const encodeIrohaConnectApproveFrame = (input: {
+  kem: IrohaConnectKem;
   sidBytes: Uint8Array;
   sequence: number;
-  walletPublicKey: Uint8Array;
+  walletShare: Uint8Array;
   accountId: string;
+  accountKey: IrohaConnectAccountKey;
   permissionsField: Uint8Array;
-  signature: Uint8Array;
+  signature: IrohaConnectSignature;
 }): Uint8Array => {
-  if (input.signature.length !== ED25519_SIGNATURE_BYTES) throw new Error('approval signature must be 64 bytes');
+  if (input.signature.algorithm !== input.accountKey.algorithm) throw new Error('the account key must sign the approval');
+  if (input.kem === 'x25519' && input.accountKey.algorithm !== 'ed25519') {
+    throw new Error('this network approves only with Ed25519');
+  }
   unwrapOption(input.permissionsField, 'permissions');
-  // Plain frames use the layout Torii decodes and re-encodes: `[u8; 32]` element-framed, and the wallet signature
-  // as a u32 algorithm plus a counted, element-framed byte sequence.
-  const signature = struct([
-    u32(ALGORITHM_ED25519),
-    concatBytes(u64(input.signature.length), elementFramed(input.signature)),
-  ]);
+  // Plain frames use the layout Torii decodes and re-encodes: `[u8; 32]` and a `PublicKey` element-framed, an ML-KEM
+  // ciphertext as one string.
+  const share = requireWalletShare(input.kem, input.walletShare);
+  const key = requireAccountKey(input.accountKey);
+  const account = noritoString(input.accountId, 'accountId', IROHA_CONNECT_LIMITS.accountIdBytes);
   const body = struct([
-    fixed32(input.walletPublicKey, 'walletPublicKey'),
-    noritoString(input.accountId, 'accountId', IROHA_CONNECT_LIMITS.accountIdBytes),
+    ...(input.kem === 'x25519'
+      ? [fixed32(share, 'walletShare'), account]
+      : [share, account, concatBytes(u64(key.length), elementFramed(key))]),
     input.permissionsField,
     Uint8Array.of(0),
-    signature,
+    relaySignature(input.signature),
   ]);
   return controlFrame(input.sidBytes, input.sequence, CONTROL_APPROVE, body);
 };
@@ -800,27 +899,43 @@ export const encodeIrohaConnectPongFrame = (input: { sidBytes: Uint8Array; seque
 // ---------------------------------------------------------------------------------------------------------------
 // Session keys and encrypted envelopes
 
-export const generateIrohaConnectWalletKeyPair = (): { privateKey: Uint8Array; publicKey: Uint8Array } => {
-  const privateKey = x25519.utils.randomPrivateKey();
-  return { privateKey, publicKey: x25519.getPublicKey(privateKey) };
+export interface IrohaConnectAgreement {
+  walletShare: Uint8Array;
+  keys: IrohaConnectDirectionKeys;
+}
+
+const directionKeys = (kem: IrohaConnectKem, secret: Uint8Array, sidBytes: Uint8Array): IrohaConnectDirectionKeys => {
+  const salt = blake2b(concatBytes(KEMS[kem].saltPrefix, sidBytes), { dkLen: 32 });
+  return { appKey: hkdf(sha256, secret, salt, K_APP, 32), walletKey: hkdf(sha256, secret, salt, K_WALLET, 32) };
 };
 
-export const deriveIrohaConnectDirectionKeys = (
-  walletPrivateKey: Uint8Array,
-  appPublicKey: Uint8Array,
-  sidBytes: Uint8Array
-): IrohaConnectDirectionKeys => {
-  const shared = x25519.getSharedSecret(walletPrivateKey, appPublicKey);
-  const sessionKey = hkdf(sha256, shared, X25519_HKDF_SALT, X25519_HKDF_INFO, 32);
+/**
+ * Agrees the session's two direction keys with the app's public key. `entropy` is for the protocol vectors only: the
+ * X25519 private key, or the ML-KEM encapsulation coins. The wallet passes none and draws fresh ones for each session.
+ */
+export const agreeIrohaConnectKeys = (
+  { kem, appPublicKey, sidBytes }: Pick<ParsedIrohaConnectUri, 'kem' | 'appPublicKey' | 'sidBytes'>,
+  entropy?: Uint8Array
+): IrohaConnectAgreement => {
+  if (kem === 'ml-kem-768') {
+    const { cipherText, sharedSecret } = ml_kem768.encapsulate(appPublicKey, entropy);
+    try {
+      return { walletShare: cipherText, keys: directionKeys(kem, sharedSecret, sidBytes) };
+    } finally {
+      sharedSecret.fill(0);
+    }
+  }
+  const privateKey = entropy?.slice() ?? x25519.utils.randomPrivateKey();
+  let shared: Uint8Array | undefined;
+  let sessionKey: Uint8Array | undefined;
   try {
-    const salt = blake2b(concatBytes(SALT_PREFIX, sidBytes), { dkLen: 32 });
-    return {
-      appKey: hkdf(sha256, sessionKey, salt, K_APP, 32),
-      walletKey: hkdf(sha256, sessionKey, salt, K_WALLET, 32),
-    };
+    shared = x25519.getSharedSecret(privateKey, appPublicKey);
+    sessionKey = hkdf(sha256, shared, X25519_HKDF_SALT, X25519_HKDF_INFO, 32);
+    return { walletShare: x25519.getPublicKey(privateKey), keys: directionKeys(kem, sessionKey, sidBytes) };
   } finally {
-    shared.fill(0);
-    sessionKey.fill(0);
+    privateKey.fill(0);
+    shared?.fill(0);
+    sessionKey?.fill(0);
   }
 };
 
@@ -859,21 +974,29 @@ export const crc64Xz = (bytes: Uint8Array): bigint => {
   return (BigInt((crcHi ^ 0xffffffff) >>> 0) << 32n) | BigInt((crcLo ^ 0xffffffff) >>> 0);
 };
 
-const ENVELOPE_SCHEMA_HASH = sha256(
-  concatBytes(textEncoder.encode('norito:v1:type-name\0'), textEncoder.encode(ENVELOPE_TYPE_NAME))
-).slice(0, 16);
+const noritoSchemaHash = (typeName: string): Uint8Array =>
+  sha256(concatBytes(textEncoder.encode('norito:v1:type-name\0'), textEncoder.encode(typeName))).slice(0, 16);
+const ENVELOPE_SCHEMA_HASH = noritoSchemaHash(ENVELOPE_TYPE_NAME);
+const PUBLIC_KEY_SCHEMA_HASH = noritoSchemaHash(PUBLIC_KEY_TYPE_NAME);
 
-const frameNorito = (payload: Uint8Array): Uint8Array =>
+const frameNorito = (payload: Uint8Array, schemaHash = ENVELOPE_SCHEMA_HASH, flags = 0): Uint8Array =>
   concatBytes(
     NORITO_MAGIC,
     Uint8Array.of(0, 0),
-    ENVELOPE_SCHEMA_HASH,
+    schemaHash,
     Uint8Array.of(0),
     u64(payload.length),
     u64(crc64Xz(payload)),
-    Uint8Array.of(0),
+    Uint8Array.of(flags),
     payload
   );
+
+/** The canonical frame of the account's `PublicKey`, which the approval signs: each byte follows its length, 1. */
+function framePublicKey(accountKey: IrohaConnectAccountKey): Uint8Array {
+  const key = requireAccountKey(accountKey);
+  const elements = Uint8Array.from({ length: 2 * key.length }, (_, index) => (index % 2 === 0 ? 1 : key[(index - 1) / 2]));
+  return frameNorito(concatBytes(u64(key.length), elements), PUBLIC_KEY_SCHEMA_HASH, NORITO_COMPACT_LENGTHS);
+}
 
 const unframeNorito = (bytes: Uint8Array): Uint8Array => {
   if (bytes.length < NORITO_HEADER_BYTES || !bytesEqual(bytes.subarray(0, 4), NORITO_MAGIC)) {
@@ -977,12 +1100,16 @@ export const openIrohaConnectEnvelope = (
   }
 };
 
-const encodeWalletPayload = (payload: IrohaConnectWalletPayload): Uint8Array => {
+const encodeWalletPayload = (kem: IrohaConnectKem, payload: IrohaConnectWalletPayload): Uint8Array => {
   if (payload.type === 'sign_result_ok') {
-    if (payload.signature.length !== ED25519_SIGNATURE_BYTES) throw new Error('signature must be 64 bytes');
+    const { signature } = payload;
+    const relayed = relaySignature(signature);
+    if (kem !== 'x25519') return concatBytes(u32(PAYLOAD_SIGN_RESULT_OK), field(relayed));
+    if (signature.algorithm !== 'ed25519') throw new Error('this network signs only with Ed25519');
+    // Before data model 5 the envelope kept the signature packed: a one-byte algorithm and one string.
     return concatBytes(
       u32(PAYLOAD_SIGN_RESULT_OK),
-      field(struct([Uint8Array.of(ALGORITHM_ED25519), field(payload.signature)]))
+      field(struct([Uint8Array.of(SIGNATURE_SUITES.ed25519.tag), field(signature.bytes)]))
     );
   }
   if (payload.type === 'sign_result_err') {
@@ -1007,12 +1134,13 @@ const encodeWalletPayload = (payload: IrohaConnectWalletPayload): Uint8Array => 
 };
 
 export const sealIrohaConnectEnvelope = (input: {
+  kem: IrohaConnectKem;
   walletKey: Uint8Array;
   sidBytes: Uint8Array;
   sequence: number;
   payload: IrohaConnectWalletPayload;
 }): Uint8Array => {
-  const plaintext = frameNorito(struct([u64(input.sequence), encodeWalletPayload(input.payload)]));
+  const plaintext = frameNorito(struct([u64(input.sequence), encodeWalletPayload(input.kem, input.payload)]));
   try {
     const aead = chacha20poly1305(
       input.walletKey,

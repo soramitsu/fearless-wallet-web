@@ -57,15 +57,24 @@ const UNIVERSAL_WALLET_DERIVATION_PATHS = {
   irohaDefault: "m/44'/617'/0'/0'",
 } as const;
 
+// How a ledger writes account IDs and signed transactions, by data model. In 4 an account ID holds the public key. In 5
+// it is a commitment to the key, and a signed transaction carries the key beside the signature. Both report the same
+// schema hash, so a node's format is known only from its data model together with the pinned genesis of its network.
+const IROHA_TRANSACTION_WIRES = {
+  4: { dataModelVersion: 4, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
+  5: { dataModelVersion: 5, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
+} as const;
+
 const UNIVERSAL_WALLET_IROHA_NETWORKS = {
   taira: {
     id: 'taira-testnet',
     chainId: 'fc56984b-2be7-431d-840e-21514d1883f0',
     chainDiscriminant: 369,
     toriiBaseUrl: 'https://taira.sora.org',
-    // Genesis hash of the deployed Taira ledger (2026-10-22 reset). Transfers are signed for this
+    // Genesis hash of the deployed Taira ledger (2026-12-22 reset). Transfers are signed for this
     // exact network and refused when the node reports another genesis; update it after a reset.
-    networkId: 'hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774',
+    networkId: 'hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5',
+    transactionWire: IROHA_TRANSACTION_WIRES[5],
     enabledByDefault: true,
     nativeAsset: {
       id: '6TEAJqbb8oEPmLncoNiMRbLEK6tw',
@@ -80,6 +89,7 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
     chainDiscriminant: 753,
     toriiBaseUrl: 'https://minamoto.sora.org',
     networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
+    transactionWire: IROHA_TRANSACTION_WIRES[4],
     // Minamoto is enrolled for reads. The transfer profile remains off.
     enabledByDefault: false,
     nativeAsset: {
@@ -89,13 +99,6 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
       name: 'XOR',
     },
   },
-} as const;
-
-// Transaction wire format encoded by the vendored @iroha/iroha-js transaction codec. Transfers are
-// refused when the node advertises a different data model or signed-transaction schema.
-const IROHA_TRANSACTION_WIRE = {
-  dataModelVersion: 4,
-  signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5',
 } as const;
 
 const UNIVERSAL_WALLET_BITCOIN_NETWORKS = {
@@ -369,7 +372,7 @@ const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
 };
 
 export {
-  IROHA_TRANSACTION_WIRE,
+  IROHA_TRANSACTION_WIRES,
   UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS,
   UNIVERSAL_WALLET_CHAIN_REGISTRY,
   UNIVERSAL_WALLET_INDEXERS,

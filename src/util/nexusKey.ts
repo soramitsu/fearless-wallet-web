@@ -1,4 +1,4 @@
-import { irohaKeyAlgorithm, irohaKeyCurves, parseIrohaI105Address, type IrohaKeyAlgorithm } from '@/util/iroha';
+import { irohaKeyCurves, parseIrohaI105Address, type IrohaKeyAlgorithm } from '@/util/iroha';
 
 // Curve IDs are from the I105 registry. Torii uses the unqualified "ml-dsa" for ML-DSA-65.
 export const nexusKeys = {
@@ -8,9 +8,10 @@ export const nexusKeys = {
   'ml-dsa-87': { name: 'ML-DSA-87', signatureBytes: 4627, postQuantum: true },
 } as const satisfies Record<IrohaKeyAlgorithm, { name: string; signatureBytes: number; postQuantum: boolean }>;
 
+/** The key suite of a single-key address. Undefined for a shared account, a suite the wallet lacks, and other text. */
 export function nexusAddressAlgorithm(address: string): IrohaKeyAlgorithm | undefined {
   try {
-    return irohaKeyAlgorithm(parseIrohaI105Address(address).publicKeyHex);
+    return parseIrohaI105Address(address).algorithm;
   } catch {
     return undefined;
   }

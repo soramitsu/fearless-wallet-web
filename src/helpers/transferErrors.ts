@@ -12,6 +12,9 @@ export function lostTransferConfirmation(): BasicTxResponse {
 export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.freeze({
   iroha_signing_algorithm_unavailable: 'nexusKey.signingUnavailable',
   iroha_recipient_algorithm_unavailable: 'nexusKey.recipientUnavailable',
+  // The network changed its address format. Nothing was signed.
+  iroha_recipient_address_retired: 'nexusKey.recipientRetired',
+  iroha_recipient_address_newer: 'nexusKey.recipientNewer',
   bitcoin_amount_below_dust: 'assets.bitcoinAmountBelowDust',
   bitcoin_broadcast_ambiguous: 'assets.bitcoinBroadcastUnconfirmed',
   bitcoin_broadcast_rejected: 'assets.bitcoinBroadcastRejected',
@@ -68,6 +71,12 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   // The earlier TON message has expired, as far as the network tells. Nothing was signed; the next send goes.
   ton_previous_send_unverified: 'assets.evmPreviousSendUnverified',
   ton_send_record_unavailable: 'assets.tonSendRecordUnavailable',
+});
+
+// What the Send screen says for a recipient address in another format of the network, before any quote.
+export const IROHA_RECIPIENT_FORMAT_KEYS: Readonly<Record<string, string>> = Object.freeze({
+  retired: SEND_ERROR_LOCALE_KEYS.iroha_recipient_address_retired,
+  newer: SEND_ERROR_LOCALE_KEYS.iroha_recipient_address_newer,
 });
 
 // The account is in the wallet but its key waits for a password or phrase (Account access). Every screen

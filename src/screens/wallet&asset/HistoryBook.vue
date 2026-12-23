@@ -88,7 +88,7 @@ import { toSvg } from 'jdenticon';
 import type { SoraHistoryElement, TonEvent } from '@/interfaces/history';
 import { usesEthereumAddress } from '@/helpers/addressNetwork';
 import { cut, isSameString, isSora, isTonNetwork } from '@/helpers/';
-import { addressKey, contactAddress } from '@/helpers/recipientAddress';
+import { addressKey, contactAddress, listedContactAddress } from '@/helpers/recipientAddress';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { TON_ICON } from '@/consts/networks';
@@ -142,7 +142,7 @@ export default defineComponent({ name: 'HistoryBook' ,
         if (!Array.isArray(entries)) continue;
         for (const entry of entries) {
           if (typeof entry?.name !== 'string' || !entry.name.trim()) continue;
-          const address = contactAddress(entry.address, network, this.isTonWallet, this.addressPrefix);
+          const address = listedContactAddress(entry.address, network, this.isTonWallet, this.addressPrefix);
           if (!address) continue;
           const name = entry.name.trim();
           const id = JSON.stringify([name, addressKey(address)]);

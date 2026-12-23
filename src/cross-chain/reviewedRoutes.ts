@@ -603,7 +603,7 @@ export function buildBundledReviewedRoutes(definitions: readonly RouteDefinition
     if (count > 1) errors.push(`route ${id}: duplicate id`);
   });
 
-  if (errors.length) console.error('Bundled cross-chain routes left out', errors);
+  if (errors.length) console.error('Bundled cross-chain routes left out');
 
   return {
     routes: Object.freeze(routes.filter(({ id }) => counts.get(id) === 1)),

@@ -53,27 +53,30 @@ describe('Polkaswap final execution guard', () => {
       resolve(__dirname, '../../src/extension/background/extension-base/src/background/handlers/Extension.ts'),
       'utf8'
     );
-    const start = source.indexOf('private async makeSwap(options: RequestSwap)');
+    const start = source.indexOf('private async makeSwap(');
     const end = source.indexOf('private createPolkamarktService()', start);
     const handler = source.slice(start, end);
     const disclaimer = handler.indexOf('!this.state.soraDisclaimerService.isAccepted()');
     const runtime = handler.indexOf('if (!runtimeReady)');
-    const rebuildQuote = handler.indexOf('await prepareSwapExecution(options, apiSora, this.state)');
+    const rebuildQuote = handler.indexOf('prepareSwapExecution(options, apiSora, this.state)');
     const balanceGuard = handler.indexOf('validatePolkaswapExecution({');
     const authoritativeGuard = handler.indexOf('validateAuthoritativePolkaswapExecution({');
     const accountBinding = handler.lastIndexOf('isCapturedSoraPairStillSelected(');
     const unlock = handler.indexOf('!this.state.keyringService.unlockPair(currentSelectedAddress)');
-    const execute = handler.indexOf('apiSora.swap.execute(');
+    const execute = handler.indexOf('apiSora.swap.submit(call,');
 
     expect(handler).toContain("isActionEnabled('polkaswap')");
     expect(handler).not.toContain('options.disclaimerAccepted');
-    expect(handler).toContain('networkFee: this.state.soraFees.value[Operation.Swap]');
+    const priced = handler.indexOf('await priceSwapCall(swapOptions)');
+    const feeCheck = handler.indexOf('new FPNumber(networkFee).gt(options.approvedMaxFee)');
     expect(disclaimer).toBeGreaterThan(-1);
     expect(runtime).toBeGreaterThan(disclaimer);
     expect(rebuildQuote).toBeGreaterThan(runtime);
-    expect(balanceGuard).toBeGreaterThan(rebuildQuote);
+    expect(priced).toBeGreaterThan(rebuildQuote);
+    expect(feeCheck).toBeGreaterThan(priced);
+    expect(balanceGuard).toBeGreaterThan(feeCheck);
     expect(authoritativeGuard).toBeGreaterThan(balanceGuard);
-    expect(handler).toContain('await apiSora.calcStaticNetworkFees()');
+    expect(handler).not.toContain('apiSora.calcStaticNetworkFees()');
     expect(handler).toContain('apiSora.assets.getAccountAsset(assetA.address)');
     expect(handler).toContain('request: { ...options, amountA: maximumSourceAmount }');
     expect(handler).toContain('sourceAmount: maximumSourceAmount');
@@ -182,5 +185,44 @@ describe('Polkaswap final execution guard', () => {
       .toBe('The selected SORA asset balance is insufficient.');
     expect(validatePolkaswapExecution({ balances: lowFee, networkFee: '0.01', request })?.message)
       .toBe('Add enough XOR to pay the current SORA network fee.');
+  });
+
+  // 0.0000000000000000011 is 11 units of a 19-decimal asset. Parsed at 18 places it became 10, which the balance covers.
+  it('checks a source asset with more than 18 decimals against every reviewed unit', () => {
+    const amountA = '0.0000000000000000011';
+    const authoritative = (transferable: string) => validateAuthoritativePolkaswapExecution({
+      source: { address: 'fine-address', decimals: 19, balance: { transferable } },
+      destination: { address: XOR, decimals: 18, balance: { transferable: '0' } },
+      xor: { address: XOR, decimals: 18, balance: { transferable: '100000000000000000' } },
+      sourceAddress: 'fine-address',
+      destinationAddress: XOR,
+      sourceAmount: amountA,
+      networkFee: '0.01',
+    });
+    expect(authoritative('10')?.message).toBe('The selected SORA asset balance is insufficient.');
+    expect(authoritative('11')).toBeNull();
+
+    const fine = (transferable: string) => {
+      const group = asset('kusd-group', 'exact-kusd-id', 'FINE', transferable);
+      group.balances[0].precision = 19;
+      return [group, asset('xor-group', SORA_XOR_ASSET_ID, 'XOR', '0.1')];
+    };
+    expect(validatePolkaswapExecution({ balances: fine('0.000000000000000001'), networkFee: '0.01', request: { ...request, amountA } })?.message)
+      .toBe('The selected SORA asset balance is insufficient.');
+    expect(validatePolkaswapExecution({ balances: fine('0.0000000000000000011'), networkFee: '0.01', request: { ...request, amountA } }))
+      .toBeNull();
+  });
+
+  it('refuses a source amount with more decimals than its asset', () => {
+    const result = validateAuthoritativePolkaswapExecution({
+      source: { address: 'six-address', decimals: 6, balance: { transferable: '5000000' } },
+      destination: { address: XOR, decimals: 18, balance: { transferable: '0' } },
+      xor: { address: XOR, decimals: 18, balance: { transferable: '100000000000000000' } },
+      sourceAddress: 'six-address',
+      destinationAddress: XOR,
+      sourceAmount: '1.0000001',
+      networkFee: '0.01',
+    });
+    expect(result?.message).toBe('Refresh the SORA quote and current network fee.');
   });
 });

@@ -198,7 +198,7 @@ export class WalletConnectClient {
       const topics = this.liveTopics();
 
       if (topics.length && !this.closed)
-        void this.relay.subscribe(topics).catch((error) => console.warn('WalletConnect relay is unavailable', error));
+        void this.relay.subscribe(topics).catch(() => console.warn('WalletConnect relay is unavailable'));
     }, delay);
   }
 
@@ -243,8 +243,8 @@ export class WalletConnectClient {
     for (const listener of [...(this.listeners.get(event) ?? [])]) {
       try {
         (listener as (value: WcEvents[E]) => void)(args);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('A WalletConnect listener failed');
       }
     }
   }
@@ -306,7 +306,7 @@ export class WalletConnectClient {
   }
 
   private respondTo(topic: string, response: JsonRpcResponse, options: PublishOptions): Promise<void> {
-    return this.publish(topic, response, options).catch((error) => console.warn('WalletConnect response was not sent', error));
+    return this.publish(topic, response, options).catch(() => console.warn('WalletConnect response was not sent'));
   }
 
   private waitFor(topic: string, id: number, timeoutMs: number): Promise<JsonRpcResponse> {
@@ -842,7 +842,7 @@ export class WalletConnectClient {
   private enqueue(message: RelayMessage): void {
     this.inbound = this.inbound
       .then(() => this.process(message))
-      .catch((error) => console.warn('WalletConnect message was not handled', error));
+      .catch(() => console.warn('WalletConnect message was not handled'));
   }
 
   private async process({ topic, message, attestation }: RelayMessage): Promise<void> {
@@ -995,7 +995,7 @@ export class WalletConnectClient {
 
     this.sweepTimer = this.timer(() => {
       this.sweepTimer = undefined;
-      this.inbound = this.inbound.then(() => this.sweep()).catch((error) => console.warn('WalletConnect expiry failed', error));
+      this.inbound = this.inbound.then(() => this.sweep()).catch(() => console.warn('WalletConnect expiry failed'));
     }, delay);
   }
 

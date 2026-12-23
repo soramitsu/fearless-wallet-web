@@ -51,7 +51,6 @@ import { defineComponent } from 'vue';
 
 import type { PoolsTab } from '@/interfaces';
 import type { PoolParams } from '@/stores';
-import { type AccountLiquidity } from '@/sora/types';
 import { CONTENT_FORM_HEIGHT } from '@/consts/global';
 import PoolsSettings from '@/screens/pools/PoolsSettings.vue';
 import PoolItem from '@/screens/pools/PoolItem.vue';
@@ -126,9 +125,7 @@ export default defineComponent({ name: 'PoolsPage',
   created() {
     this.fetchPoolInfo();
 
-        const callback = (accountLiquidity: AccountLiquidity[]) => {
-          console.info('Client accountLiquidity:', accountLiquidity);
-
+        const callback = () => {
           this.fetchPoolInfo();
         };
 

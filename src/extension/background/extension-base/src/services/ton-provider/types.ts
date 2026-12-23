@@ -58,8 +58,11 @@ type TonHistoryAction =
   | {
       type: 'jetton-swap';
       success: boolean;
-      amountIn: string;
-      amountOut: string;
+      amountIn?: string;
+      amountOut?: string;
+      /** Missing jetton metadata alone does not establish a native TON leg. */
+      nativeIn?: boolean;
+      nativeOut?: boolean;
       dex?: string;
       userWallet?: Address;
       jettonIn?: TonHistoryJetton;

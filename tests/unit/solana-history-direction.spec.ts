@@ -38,7 +38,7 @@ const translate = (key: string) => {
 };
 
 const mocks = {
-  $n: (value: number) => value.toFixed(4),
+  $n: (value: number) => value.toFixed(6),
   $route: { params: { selectedNetwork: SOLANA } },
   $t: translate,
 };
@@ -115,7 +115,8 @@ describe('Solana history direction', () => {
   ])('shows the wallet own SOL send as outgoing using the %s', (_source, element) => {
     const wrapper = mountItem(element);
 
-    expect(wrapper.get('[data-testid="valueHistory"]').text()).toBe('-1.5000 SOL');
+    // The indexer and RPC both report the net balance change, including any fee paid.
+    expect(wrapper.get('[data-testid="valueHistory"]').text()).toBe('-1.500000 SOL');
     expect(wrapper.get('[data-testid="tModule"]').text()).toBe('Outgoing transfer');
     wrapper.unmount();
   });
@@ -123,19 +124,50 @@ describe('Solana history direction', () => {
   it('shows a SOL receipt as incoming', () => {
     const wrapper = mountItem(transfer('incoming'));
 
-    expect(wrapper.get('[data-testid="valueHistory"]').text()).toBe('+1.5000 SOL');
+    expect(wrapper.get('[data-testid="valueHistory"]').text()).toBe('+1.500000 SOL');
     expect(wrapper.get('[data-testid="tModule"]').text()).toBe('Incoming transfer');
     wrapper.unmount();
   });
 
+  it('shows the signature once and hides the absent party for balance-only transactions', () => {
+    const details = mountDetails(transfer('outgoing'));
+    expect(details.text()).toContain('Extrinsic hash');
+    expect(details.text()).not.toContain('Block hash');
+    expect(details.text()).toContain('From');
+    expect(details.text()).not.toContain('To');
+    details.unmount();
+  });
+
+  it('shows an unavailable amount while the selected wallet has no matching balance', () => {
+    useAccountsStore().balances = [];
+    const item = mountItem(transfer('outgoing'));
+    const details = mountDetails(transfer('outgoing'));
+
+    expect(item.get('[data-testid="valueHistory"]').text()).toBe('— SOL');
+    expect(details.get('[data-testid="amountValue"]').text()).toBe('—');
+    expect(details.get('[data-testid="feeValue"]').text()).toBe('0.000005');
+    item.unmount();
+    details.unmount();
+  });
+
+  it('hides the fee if neither the registry nor this network has a fee precision', () => {
+    delete (useNetworksStore().allNetworks[0].assets[0] as { precision?: number }).precision;
+    useAccountsStore().balances[0].balances[0].name = 'Solana Devnet';
+    const details = mountDetails(transfer('outgoing'));
+
+    expect(details.find('[data-testid="feeLabel"]').exists()).toBe(false);
+    details.unmount();
+  });
+
   it.each([
-    ['outgoing', '-1.5000', true],
-    ['incoming', '+1.5000', false],
+    ['outgoing', '-1.500000', true],
+    ['incoming', '+1.500000', false],
   ] as const)('signs the %s SOL transfer in the details view and shows the fee only for a send', (direction, amount, fee) => {
     const wrapper = mountDetails(transfer(direction));
 
     expect(wrapper.get('[data-testid="amountValue"]').text()).toBe(amount);
     expect(wrapper.find('[data-testid="feeLabel"]').exists()).toBe(fee);
+    if (fee) expect(wrapper.get('[data-testid="feeValue"]').text()).toBe('0.000005');
     wrapper.unmount();
   });
 });

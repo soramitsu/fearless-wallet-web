@@ -5,9 +5,11 @@ import {
   type Port,
 } from '@extension-base/background/types/types';
 import { type u128 } from '@polkadot/types';
-import { BehaviorSubject } from 'rxjs';
+import { BehaviorSubject, firstValueFrom, from, type Observable, of, skip, switchMap, timeout } from 'rxjs';
+import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import type {
   GetShareOfPoolRequest,
+  PoolPosition,
   RequestAddLiquidity,
   PoolsParamsResponse,
   MakePoolsRequest,
@@ -32,7 +34,7 @@ import {
 } from '@/sora/types';
 import { type AccountLiquidity } from '@/sora/types';
 import { api as apiSora, type CodecString, FPNumber, Operation } from '@/sora';
-import { poolMarkerForAmount } from '@/sora/pools';
+import { poolMarkerForAmount, poolMarkerForPercent, poolWithdrawal, poolWithdrawalMinimum } from '@/sora/pools';
 import { getSoraAsset } from '@/extension/background/extension-base/src/api/substrate/sora';
 import { isSameString } from '@/helpers';
 import { SORA_NETWORK_NAME } from '@/consts/sora';
@@ -40,22 +42,30 @@ import { XOR } from '@/sora/runtime';
 import {
   isCapturedSoraPairStillSelected,
   isLocallySignableSelectedSoraPair,
+  sameSoraAddress,
   type SoraPairBinding,
 } from '@/defi/soraAccountBinding';
+import { validDemeterAmount, validDepositFee } from '@/defi/demeterAmounts';
+import { withTimeout } from '@/util/endpointFailover';
 import { createAssetKey } from '@/portfolio/assetIdentity';
 import { IS_EXTENSION } from '@/consts/global';
 import { assertWalletAllowsRecoveryAction, isRecoveryDemeterAction } from '@/util/walletRecoveryActions';
 
-const toReserve = (value: u128): string => new FPNumber(value).toString();
+const toReserve = (value: u128, precision: number): string =>
+  FPNumber.fromCodecValue(value.toString(), precision).toString();
 const toKey = (address: { code: { toString(): string } }) => address.code.toString();
-type SubscriptionLike = { unsubscribe(): void };
-type FirstValueObservable<T> = {
-  subscribe(next: (value: T) => void, error?: (reason: unknown) => void): SubscriptionLike;
-};
+type SubscriptionLike = { closed?: boolean; unsubscribe(): void };
+// Bound reads only. A timeout after submission would leave the outcome uncertain.
+const READ_TIMEOUT = 10_000;
+const boundedRead = <T>(read: Promise<T>) => withTimeout(read, READ_TIMEOUT, () => new Error('SORA read timed out'));
+const firstPoolValue = <T>(stream: Observable<T>) => firstValueFrom(stream.pipe(timeout({ first: READ_TIMEOUT })));
+const readCatalog = <T>(sources: Promise<Observable<T[]>>) =>
+  firstPoolValue(from(sources).pipe(switchMap(stream => stream ?? of([]))));
 type DemeterPoolLiquidity = { poolReserve: string; totalSupply: string };
 type SoraSigningContext = {
   pair: SoraPairBinding;
   selectedAddress: string;
+  assertWalletCurrent?: () => void;
 };
 type PreparedLiquidityMutation = {
   signingContext: SoraSigningContext;
@@ -100,12 +110,15 @@ export class PoolsService {
     AccountLiquidity[]
   >([]);
 
+  private liquidityReady = false;
+  private liquiditySource?: { api: typeof apiSora.api; address?: string };
   userPoolsSubscription: SubscriptionLike | null = null;
   liquidityUpdatedSubscription: SubscriptionLike | null = null;
   demeterFarmingSubscription: SubscriptionLike | null = null;
   ceresLiquidityLockerSubscription: SubscriptionLike | null = null;
 
   accountLiquidity: AccountLiquidity[] = [];
+  private demeterReadRevision = 0;
   demeterAccountPools: DemeterAccountPool[] = [];
   ceresLockedPools: AccountLockedPool[] = [];
 
@@ -136,6 +149,24 @@ export class PoolsService {
     return { pair, selectedAddress };
   }
 
+  private bindReviewedWallet(context: SoraSigningContext, walletAddress: string): boolean {
+    if (walletAddress !== context.selectedAddress) return false;
+    try {
+      const revision = this.state.keyringService.currentAccountRevision;
+      const api = apiSora.api;
+      const registry = api?.registry;
+      const assertCurrent = captureWalletResetGuard(this.state);
+      context.assertWalletCurrent = () => {
+        assertCurrent();
+        if (revision !== this.state.keyringService.currentAccountRevision || api !== apiSora.api || registry !== api?.registry)
+          throw new Error('Wallet or SORA connection changed');
+      };
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
   private isSigningContextCurrent(context: SoraSigningContext): boolean {
     const selectedAddress = (() => {
       try {
@@ -145,7 +176,12 @@ export class PoolsService {
       }
     })();
 
-    return isCapturedSoraPairStillSelected(context.pair, this.getSoraPair(), selectedAddress, formatSoraAddress);
+    try {
+      context.assertWalletCurrent?.();
+    } catch {
+      return false;
+    }
+    return selectedAddress === context.selectedAddress && isCapturedSoraPairStillSelected(context.pair, this.getSoraPair(), selectedAddress, formatSoraAddress);
   }
 
   public getLiquiditySigningCapability(): { available: boolean; reason?: string; address?: string } {
@@ -168,7 +204,7 @@ export class PoolsService {
       return Boolean(
         network?.active &&
           !network.disabled &&
-          (await apiProps?.api?.isReady) &&
+          (await boundedRead(Promise.resolve(apiProps?.api?.isReady))) &&
           apiSora.connected
       );
     } catch {
@@ -178,7 +214,7 @@ export class PoolsService {
 
   private async refreshSoraFee(operation: Operation): Promise<FPNumber | null> {
     try {
-      await apiSora.calcStaticNetworkFees();
+      await boundedRead(apiSora.calcStaticNetworkFees());
       const rawFee = apiSora.NetworkFee[operation];
       const fee = FPNumber.fromCodecValue(rawFee);
 
@@ -192,24 +228,30 @@ export class PoolsService {
   }
 
   public async getPoolsParams(params: PoolsParamsRequest): Promise<PoolsParamsResponse> {
-    const { networks } = params;
-
+    const { networks, requirePositions } = params;
+    const api = apiSora.api;
+    const owner = apiSora.account?.pair?.address;
+    if (requirePositions && (!apiSora.connected || !apiSora.dex.baseAssetsIds.length)) {
+      throw new Error('Pool positions unavailable');
+    }
+    if (this.userPoolsSubscription?.closed || (this.liquiditySource &&
+      (this.liquiditySource.api !== api || this.liquiditySource.address !== owner))) {
+      this.unsubscribePools();
+    }
     if (this.userPoolsSubscription === null) {
       this.userPoolsSubscription = apiSora.poolXyk.getUserPoolsSubscription();
+      this.liquiditySource = { api, address: owner };
 
       this.liquidityUpdatedSubscription = apiSora.poolXyk.updated.subscribe(() => {
+        this.liquidityReady = true;
         this.accountLiquidity = apiSora.poolXyk.accountLiquidity;
         this.accountLiquiditySubject.next(this.accountLiquidity);
-
-        console.info('accountLiquidity subscription: ', this.accountLiquidity);
       });
     }
 
     if (this.demeterFarmingSubscription === null) {
       this.demeterFarmingSubscription = apiSora.demeterFarming.getAccountPoolsObservable().subscribe((accountPools) => {
         this.demeterAccountPools = accountPools;
-
-        console.info('demeterAccountPools subscription: ', this.demeterAccountPools);
       });
     }
 
@@ -218,20 +260,34 @@ export class PoolsService {
         .getLockerDataObservable()
         .subscribe((data) => {
           this.ceresLockedPools = data;
-
-          console.info('ceresLockedPools subscription: ', this.ceresLockedPools);
         });
     }
 
+    const subscription = this.userPoolsSubscription;
+    const assertCurrent = (address: string) => {
+      if (subscription !== this.userPoolsSubscription || subscription.closed ||
+          api !== apiSora.api || owner !== apiSora.account?.pair?.address ||
+          !apiSora.connected || !sameSoraAddress(apiSora.address, address, formatSoraAddress)) {
+        throw new Error('Pool positions unavailable');
+      }
+    };
     const promises: Promise<DefaultPoolsParams[]>[] = networks.map(async (network) => {
       const apiProps = this.state.getSubstrateApiMap[network.toLowerCase()];
       const isReady = await apiProps?.api?.isReady;
 
+      if (!isReady && requirePositions) throw new Error('Pool positions unavailable');
       if (!isReady) return [];
 
       const address = this.state.getCurrentAddress(network);
-      const allReserves = await this.getAllReserves(network, address);
-
+      if (requirePositions) {
+        assertCurrent(address);
+        // The initial BehaviorSubject value is only a placeholder. Wait for the
+        // account query to finish before treating an empty list as authoritative.
+        if (!this.liquidityReady) await firstPoolValue(this.accountLiquiditySubject.pipe(skip(1)));
+        assertCurrent(address);
+      }
+      const allReserves = await this.getAllReserves(network, address, requirePositions);
+      if (requirePositions) assertCurrent(this.state.getCurrentAddress(network));
       return allReserves;
     });
 
@@ -259,6 +315,8 @@ export class PoolsService {
     this.ceresLiquidityLockerSubscription?.unsubscribe();
 
     this.userPoolsSubscription = null;
+    this.liquidityReady = false;
+    this.liquiditySource = undefined;
     this.liquidityUpdatedSubscription = null;
     this.demeterFarmingSubscription = null;
     this.ceresLiquidityLockerSubscription = null;
@@ -276,11 +334,7 @@ export class PoolsService {
     const actionsPaused = !this.state.actionCapabilityService?.isActionEnabled('demeter');
     const module = apiSora.demeterFarming;
 
-    if (
-      !module ||
-      typeof module.getPoolsObservable !== 'function' ||
-      typeof module.getTokenInfosObservable !== 'function'
-    ) {
+    if (typeof module?.getPoolsObservable !== 'function') {
       return {
         available: false,
         reason: 'Demeter farming is not available in the connected SORA runtime.',
@@ -293,30 +347,23 @@ export class PoolsService {
     }
 
     try {
-      const [poolsObservable, tokensObservable] = await Promise.all([
-        module.getPoolsObservable(),
-        module.getTokenInfosObservable(),
-      ]);
-      const [pools, tokens] = await Promise.all([
-        poolsObservable
-          ? this.getFirstObservableValue(poolsObservable as unknown as FirstValueObservable<DemeterPool[]>)
-          : Promise.resolve([] as DemeterPool[]),
-        tokensObservable
-          ? this.getFirstObservableValue(tokensObservable as unknown as FirstValueObservable<DemeterRewardToken[]>)
-          : Promise.resolve([] as DemeterRewardToken[]),
-      ]);
-      let accountPools: DemeterAccountPool[] = [];
+      const address = this.state.getAccountAddress();
+      const revision = this.state.keyringService?.currentAccountRevision;
+      const pair = this.getSoraPair();
+      const api = apiSora.api;
+      const readRevision = ++this.demeterReadRevision;
+      const previousPositions = this.demeterAccountPools;
+      // An external pair can read its own positions even though it cannot sign here.
+      if (address && pair?.address && !sameSoraAddress(pair.address, address, formatSoraAddress))
+        throw new Error('The selected SORA account changed');
 
-      if (signing.available) {
-        try {
-          accountPools = await this.getFirstObservableValue(
-            module.getAccountPoolsObservable() as unknown as FirstValueObservable<DemeterAccountPool[]>
-          );
-          this.demeterAccountPools = accountPools;
-        } catch (error) {
-          console.warn('Unable to load Demeter positions', error);
-        }
-      }
+      const [pools, tokens, accountPools, refreshedFees] = await Promise.all([
+        readCatalog(module.getPoolsObservable()),
+        this.readDemeterRewardTokens(),
+        address && pair?.address ? this.getAuthoritativeDemeterPositions() : Promise.resolve([]),
+        !actionsPaused && signing.available && Object.values(fees).some(fee => !validDemeterAmount(fee, 18))
+          ? this.refreshDemeterFees() : undefined,
+      ]);
 
       const tokenByAsset = new Map(tokens.map((token) => [token.assetId, token]));
       const positionsByPool = new Map(
@@ -341,17 +388,24 @@ export class PoolsService {
           return positionDiff || left.poolAsset.symbol.localeCompare(right.poolAsset.symbol) || left.key.localeCompare(right.key);
         });
 
+      if (address !== this.state.getAccountAddress() || revision !== this.state.keyringService?.currentAccountRevision ||
+          pair !== this.getSoraPair() || api !== apiSora.api) {
+        throw new Error('SORA account or connection changed during the catalog read');
+      }
+      // A slow catalog must never overwrite a newer live update or repopulate a cleared cache.
+      if (address && pair?.address && readRevision === this.demeterReadRevision && previousPositions === this.demeterAccountPools)
+        this.demeterAccountPools = accountPools;
+
+      const currentSigning = this.getDemeterSigningCapability();
       return {
         available: true,
-        canSign: signing.available,
-        signReason: signing.reason,
-        actionsPaused,
-        fees,
+        canSign: currentSigning.available,
+        signReason: currentSigning.reason,
+        actionsPaused: !this.state.actionCapabilityService?.isActionEnabled('demeter'),
+        fees: refreshedFees ?? this.getDemeterFees(),
         pools: result,
       };
-    } catch (error) {
-      console.warn('Unable to load Demeter farming catalog', error);
-
+    } catch {
       return {
         available: false,
         reason: 'The Demeter catalog is temporarily unavailable. Existing positions are preserved on-chain.',
@@ -387,6 +441,12 @@ export class PoolsService {
         errors: [{ code: TransferErrorCode.UNSUPPORTED, message: 'A locally signable SORA account is required.' }],
       };
     }
+    if (!this.bindReviewedWallet(signingContext, request.walletAddress)) {
+      return {
+        status: false,
+        errors: [{ code: TransferErrorCode.UNSUPPORTED, message: 'Unlock the selected wallet and review the action again.' }],
+      };
+    }
     if (!(await this.isSoraRuntimeReady())) {
       return {
         status: false,
@@ -399,17 +459,10 @@ export class PoolsService {
         errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'Unsupported Demeter action.' }],
       };
     }
-    if (request.operation !== 'claim' && !this.isPositiveDecimal(request.amount)) {
-      return {
-        status: false,
-        errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'Enter a positive decimal amount.' }],
-      };
-    }
-
     try {
       const operation = {
-        deposit: Operation.DemeterFarmingDepositLiquidity,
-        withdraw: Operation.DemeterFarmingWithdrawLiquidity,
+        deposit: request.pool.isFarm ? Operation.DemeterFarmingDepositLiquidity : Operation.DemeterFarmingStakeToken,
+        withdraw: request.pool.isFarm ? Operation.DemeterFarmingWithdrawLiquidity : Operation.DemeterFarmingUnstakeToken,
         claim: Operation.DemeterFarmingGetRewards,
       }[request.operation];
       const fee = await this.refreshSoraFee(operation);
@@ -427,40 +480,63 @@ export class PoolsService {
           errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The selected Demeter pool is not available.' }],
         };
       }
-      const positions = await this.getAuthoritativeDemeterPositions();
-      const position = positions.find((item) => this.getDemeterPoolKey(item) === request.pool.key);
-
       if (request.operation === 'deposit' && pool.isRemoved) {
         return {
           status: false,
           errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'This Demeter pool is closed for deposits.' }],
         };
       }
-      if (request.operation === 'withdraw') {
-        if (!position || position.pooledTokens.isZero()) {
-          return {
-            status: false,
-            errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'There is no position to withdraw.' }],
-          };
-        }
-        if (new FPNumber(request.amount!).isGreaterThan(position.pooledTokens)) {
-          return {
-            status: false,
-            errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The amount exceeds the deposited position.' }],
-          };
-        }
-      }
-      if (request.operation === 'claim' && (!position || position.rewards.isZero())) {
+      if (request.operation === 'deposit' && (
+        !validDepositFee(pool.depositFee) || request.expectedDepositFee !== pool.depositFee
+      )) {
         return {
           status: false,
-          errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'There are no rewards to claim.' }],
+          errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The pool deposit fee changed. Review the action again.' }],
         };
       }
 
       const baseAsset = this.getDemeterAsset(request.pool.baseAssetId);
       const poolAsset = this.getDemeterAsset(request.pool.poolAssetId);
       const rewardAsset = this.getDemeterAsset(request.pool.rewardAssetId);
-      const xorAsset = await apiSora.assets.getAccountAsset(XOR);
+      const precision = request.pool.isFarm ? 18 : poolAsset.decimals;
+      if (request.operation !== 'claim' && !validDemeterAmount(request.amount, precision)) {
+        return {
+          status: false,
+          errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'Enter an amount that fits the asset precision and range.' }],
+        };
+      }
+      const amount = request.operation === 'claim' ? undefined : new FPNumber(request.amount!, precision);
+      const positions = request.operation === 'deposit' ? [] : await this.getAuthoritativeDemeterPositions();
+      const position = positions.find((item) => this.getDemeterPoolKey(item) === request.pool.key);
+
+      if (request.operation === 'withdraw') {
+        if (!position || !position.pooledTokens.gt(0)) {
+          return {
+            status: false,
+            errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'There is no position to withdraw.' }],
+          };
+        }
+        if (position.pooledTokens.precision !== precision) {
+          return {
+            status: false,
+            errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The staking asset precision changed. Refresh the position.' }],
+          };
+        }
+        if (amount!.isGreaterThan(position.pooledTokens)) {
+          return {
+            status: false,
+            errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The amount exceeds the deposited position.' }],
+          };
+        }
+      }
+      if (request.operation === 'claim' && (!position || !position.rewards.gt(0))) {
+        return {
+          status: false,
+          errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'There are no rewards to claim.' }],
+        };
+      }
+
+      const xorAsset = await boundedRead(apiSora.assets.getAccountAsset(XOR));
 
       if (!isSameString(xorAsset.address, XOR)) {
         throw new Error('The authoritative XOR balance could not be verified.');
@@ -468,31 +544,29 @@ export class PoolsService {
       const xorAvailable = FPNumber.fromCodecValue(xorAsset.balance.transferable, xorAsset.decimals);
       let xorRequired = fee;
 
-      if (request.operation === 'deposit') {
-        const amount = new FPNumber(request.amount!);
-
+      if (request.operation === 'deposit' && amount) {
         if (request.pool.isFarm) {
-          const poolBalance = await this.getFirstObservableValue(
-            apiSora.poolXyk.getAccountPoolBalanceObservable(baseAsset.address, poolAsset.address) as unknown as FirstValueObservable<string | null>
+          const poolBalance = await firstPoolValue(
+            apiSora.poolXyk.getAccountPoolBalanceObservable(baseAsset.address, poolAsset.address)
           );
           const available = FPNumber.fromCodecValue(poolBalance ?? '0');
 
-          if (amount.isGreaterThan(available)) {
+          if (!available.gte(amount)) {
             return {
               status: false,
               errors: [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message: 'The available pool-token balance is insufficient.' }],
             };
           }
         } else {
-          const accountAsset = await apiSora.assets.getAccountAsset(poolAsset.address);
+          const accountAsset = await boundedRead(apiSora.assets.getAccountAsset(poolAsset.address));
 
-          if (!isSameString(accountAsset.address, poolAsset.address)) {
+          if (!isSameString(accountAsset.address, poolAsset.address) || accountAsset.decimals !== poolAsset.decimals) {
             throw new Error('The selected staking asset could not be verified.');
           }
           const available = FPNumber.fromCodecValue(accountAsset.balance.transferable, accountAsset.decimals);
 
           if (isSameString(poolAsset.address, XOR)) xorRequired = xorRequired.add(amount);
-          else if (amount.isGreaterThan(available)) {
+          else if (!available.gte(amount)) {
             return {
               status: false,
               errors: [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message: 'The selected asset balance is insufficient.' }],
@@ -501,7 +575,7 @@ export class PoolsService {
         }
       }
 
-      if (xorAvailable.lt(xorRequired)) {
+      if (!xorAvailable.gte(xorRequired)) {
         return {
           status: false,
           errors: [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message: 'Add enough XOR to cover the action and current SORA fee.' }],
@@ -539,13 +613,13 @@ export class PoolsService {
         if (request.pool.isFarm) {
           await apiSora.demeterFarming.depositLiquidity(request.amount!, poolAsset, rewardAsset, baseAsset);
         } else {
-          await apiSora.demeterFarming.stake(poolAsset, rewardAsset, request.amount!);
+          await apiSora.demeterFarming.stake(poolAsset, rewardAsset, request.amount!, baseAsset);
         }
       } else if (request.operation === 'withdraw') {
         if (request.pool.isFarm) {
           await apiSora.demeterFarming.withdrawLiquidity(request.amount!, poolAsset, rewardAsset, baseAsset);
         } else {
-          await apiSora.demeterFarming.unstake(poolAsset, rewardAsset, request.amount!);
+          await apiSora.demeterFarming.unstake(poolAsset, rewardAsset, request.amount!, baseAsset);
         }
       } else {
         await apiSora.demeterFarming.getRewards(
@@ -563,7 +637,7 @@ export class PoolsService {
       if (unknown) return unknown;
       return {
         status: false,
-        errors: [{ message: `[DEMETER] ${String(error)}`, code: TransferErrorCode.TRANSFER_ERROR }],
+        errors: [{ message: 'Unable to complete the farming action.', code: TransferErrorCode.TRANSFER_ERROR }],
       };
     }
   }
@@ -577,21 +651,36 @@ export class PoolsService {
     ].join(':');
 
     if (request.pool.key !== expectedKey) return undefined;
-    const observable = await apiSora.demeterFarming.getPoolsObservable();
-    if (!observable) return undefined;
-    const pools = await this.getFirstObservableValue(
-      observable as unknown as FirstValueObservable<DemeterPool[]>
-    );
-
+    const pools = await readCatalog(apiSora.demeterFarming.getPoolsObservable());
     return pools.find((pool) => this.getDemeterPoolKey(pool) === expectedKey);
   }
 
-  private async getAuthoritativeDemeterPositions(): Promise<DemeterAccountPool[]> {
-    const positions = await this.getFirstObservableValue(
-      apiSora.demeterFarming.getAccountPoolsObservable() as unknown as FirstValueObservable<DemeterAccountPool[]>
-    );
-    this.demeterAccountPools = positions;
-    return positions;
+  private async readDemeterRewardTokens(): Promise<DemeterRewardToken[]> {
+    try {
+      return await readCatalog(apiSora.demeterFarming.getTokenInfosObservable());
+    } catch {
+      // Emission metadata affects APR only. Keep balances and earned rewards visible.
+      return [];
+    }
+  }
+
+  private getAuthoritativeDemeterPositions(): Promise<DemeterAccountPool[]> {
+    return firstPoolValue(apiSora.demeterFarming.getAccountPoolsObservable());
+  }
+
+  private async refreshDemeterFees(): Promise<Record<DemeterOperation, string> | undefined> {
+    try {
+      await boundedRead(apiSora.calcStaticNetworkFees());
+      const fee = (operation: Operation) => FPNumber.fromCodecValue(apiSora.NetworkFee[operation] ?? '0').toString();
+      return {
+        deposit: fee(Operation.DemeterFarmingDepositLiquidity),
+        withdraw: fee(Operation.DemeterFarmingWithdrawLiquidity),
+        claim: fee(Operation.DemeterFarmingGetRewards),
+      };
+    } catch {
+      // Keep the catalog readable even when a network fee cannot be estimated.
+      return undefined;
+    }
   }
 
   private getDemeterFees(): Record<DemeterOperation, string> {
@@ -602,22 +691,6 @@ export class PoolsService {
       withdraw: fees[Operation.DemeterFarmingWithdrawLiquidity] ?? '0',
       claim: fees[Operation.DemeterFarmingGetRewards] ?? '0',
     };
-  }
-
-  private getFirstObservableValue<T>(observable: FirstValueObservable<T>): Promise<T> {
-    return new Promise<T>((resolve, reject) => {
-      // It must exist before subscribing because some observable implementations
-      // synchronously invoke the callback during subscribe().
-      let subscription: SubscriptionLike | undefined;
-      // eslint-disable-next-line prefer-const
-      subscription = observable.subscribe(
-        (value) => {
-          resolve(value);
-          Promise.resolve().then(() => subscription?.unsubscribe());
-        },
-        reject
-      );
-    });
   }
 
   public getDemeterSigningCapability(): { available: boolean; reason?: string } {
@@ -694,13 +767,16 @@ export class PoolsService {
 
   private async getDemeterPoolLiquidity(pool: DemeterPool): Promise<DemeterPoolLiquidity | null> {
     if (!pool.isFarm) return null;
-    const [reserves, totalSupply] = await Promise.all([
-      this.getReserves(pool.baseAsset, pool.poolAsset),
-      this.getTotalSupply(pool.baseAsset, pool.poolAsset),
-    ]);
-
-    if (!reserves?.[1] || totalSupply === '0') return null;
-    return { poolReserve: reserves[1], totalSupply };
+    try {
+      const [reserves, totalSupply] = await withTimeout(Promise.all([
+        apiSora.poolXyk.getReserves(pool.baseAsset, pool.poolAsset),
+        apiSora.poolXyk.getTotalSupply(pool.baseAsset, pool.poolAsset),
+      ]), 8_000, () => new Error('Pool valuation timed out'));
+      if (!reserves?.[1] || !totalSupply || totalSupply === '0') return null;
+      return { poolReserve: reserves[1], totalSupply };
+    } catch {
+      return null;
+    }
   }
 
   private getDemeterTvl(
@@ -717,15 +793,11 @@ export class PoolsService {
       const supply = FPNumber.fromCodecValue(liquidity.totalSupply);
       if (supply.isZero()) return null;
 
-      // Ratios and fiat values may be fractional even when the token is indivisible.
-      return new FPNumber(FPNumber.fromCodecValue(liquidity.poolReserve, asset.precision))
-        .div(supply)
-        .mul(pool.totalTokensInPool)
-        .mul(new FPNumber(price))
-        .mul(FPNumber.TWO)
-        .toString();
+      // Round only the final fiat value. One LP token can represent less than one reserve atom.
+      const reserve = FPNumber.fromCodecValue(liquidity.poolReserve, asset.precision);
+      return new FPNumber(reserve.value.times(pool.totalTokensInPool.value).times(price).times(2).div(supply.value)).toString();
     }
-    return new FPNumber(pool.totalTokensInPool).mul(new FPNumber(price)).toString();
+    return new FPNumber(pool.totalTokensInPool.value.times(price)).toString();
   }
 
   private getDemeterApr(
@@ -740,22 +812,21 @@ export class PoolsService {
     const totalMultiplier = new FPNumber(pool.isFarm ? token.farmsTotalMultiplier : token.stakingTotalMultiplier);
     if (totalMultiplier.isZero()) return null;
     const allocation = pool.isFarm ? token.farmsAllocation : token.stakingAllocation;
-    const emission = allocation
-      .mul(token.tokenPerBlock)
-      .mul(new FPNumber(pool.multiplier).div(totalMultiplier));
-
-    return emission
-      .mul(new FPNumber('5256000'))
-      .mul(new FPNumber(rewardPrice))
-      .div(new FPNumber(tvl))
-      .mul(FPNumber.HUNDRED)
-      .toString();
+    // Annualize before rounding. A fractional reward per block can still have a nonzero APR.
+    const yearlyPercent = allocation.value
+      .times(token.tokenPerBlock.value)
+      .times(pool.multiplier)
+      .times(5_256_000)
+      .times(rewardPrice)
+      .times(100)
+      .div(totalMultiplier.value.times(tvl));
+    return new FPNumber(yearlyPercent).toString();
   }
 
   private getDemeterPrice(assetId: string): string | null {
     const network = this.state.networkService.networkValues.find(({ name }) => isSameString(name, SORA_NETWORK_NAME));
     const asset = network?.assets.find(({ currencyId, id }) => currencyId === assetId || id === assetId);
-    const price = asset?.priceId ? this.state.pricesService.prices.json.tokenPriceMap[asset.priceId] : undefined;
+    const price = asset?.priceId ? this.state.pricesService.prices?.json?.tokenPriceMap?.[asset.priceId] : undefined;
 
     return Number.isFinite(price) && Number(price) > 0 ? String(price) : null;
   }
@@ -764,11 +835,14 @@ export class PoolsService {
     return Boolean(value && /^(?:0|[1-9]\d*)(?:\.\d+)?$/u.test(value) && new FPNumber(value).isGreaterThan(FPNumber.ZERO));
   }
 
-  public async getAllReserves(network: NetworkName, address: string): Promise<DefaultPoolsParams[]> {
+  public async getAllReserves(network: NetworkName, address: string, requirePositions = false): Promise<DefaultPoolsParams[]> {
     const baseAssetIds = apiSora.dex.baseAssetsIds;
     const allReservesArray = baseAssetIds.map((baseAssetId) => apiSora.api.query.poolXYK.reserves.entries(baseAssetId));
     const allReserves = (await Promise.all(allReservesArray)).flat(1);
 
+    // A missing registry entry or wallet balance can hide an owned pair from
+    // the catalog. Earn must not present that filtered list as complete.
+    const missing = new Set(requirePositions ? this.accountLiquidity.filter(({ balance }) => BigInt(balance) > 0n) : []);
     const result = allReserves.map((item) => {
       if (item[1]?.length !== 2) return;
 
@@ -788,12 +862,17 @@ export class PoolsService {
 
       const price1 = this.state.pricesService.getTokenPrice(asset1.name);
 
-      const groupId1 = this.state.balanceService.getTokenBalance(address, asset1.id, network).groupId; // SORA uses its network name as the relay-chain key.
-      const groupId2 = this.state.balanceService.getTokenBalance(address, asset2.id, network).groupId; // SORA uses its network name as the relay-chain key.
+      const group1 = this.state.balanceService.getTokenBalance(address, asset1.id, network, network);
+      const group2 = this.state.balanceService.getTokenBalance(address, asset2.id, network, network);
+      if (!group1?.balances.some(item => item.id === asset1.id && isSameString(item.name, network)) ||
+          !group2?.balances.some(item => item.id === asset2.id && isSameString(item.name, network))) return;
 
       const accountLiquidityPool = this.getAccountLiquidityPool(asset1.currencyId!, asset2.currencyId!);
 
-      const { firstTokenBalance, secondTokenBalance } = this.getTokensBalance({
+      if (accountLiquidityPool) missing.delete(accountLiquidityPool);
+      const reserve1 = toReserve(value1, asset1.precision);
+      const reserve2 = toReserve(value2, asset2.precision);
+      const { firstTokenBalance, secondTokenBalance, liquidityBalance } = this.getTokensBalance({
         amount1: '',
         amount2: '',
         assetId1: asset1.id,
@@ -805,7 +884,13 @@ export class PoolsService {
       return {
         network,
         rewardAsset: 'PSWAP',
-        tvl: new FPNumber(value1).mul(FPNumber.TWO).mul(price1).toString(),
+        position: accountLiquidityPool ? {
+          reserveA: accountLiquidityPool.reserveA,
+          reserveB: accountLiquidityPool.reserveB,
+          supply: accountLiquidityPool.totalSupply,
+          available: new FPNumber(liquidityBalance).toCodecString(),
+        } : undefined,
+        tvl: new FPNumber(reserve1).mul(FPNumber.TWO).mul(price1).toString(),
         yourShare: accountLiquidityPool?.poolShare,
         isMyPool: accountLiquidityPool !== undefined,
         asset1: {
@@ -814,9 +899,11 @@ export class PoolsService {
             chainId: String(networkJson?.chainId ?? network),
             assetId: currencyId1,
           }),
+          pooledBalance: FPNumber.fromCodecValue(accountLiquidityPool?.firstBalance ?? '0', asset1.precision).toString(),
           tokenBalance: firstTokenBalance.toString(),
-          id: groupId1,
-          reserve: toReserve(value1),
+          id: group1.groupId,
+          registryId: asset1.id,
+          reserve: reserve1,
           icon: getSvgUrl(asset1.symbol),
           name: asset1.symbol!,
         },
@@ -826,15 +913,18 @@ export class PoolsService {
             chainId: String(networkJson?.chainId ?? network),
             assetId: currencyId2,
           }),
+          pooledBalance: FPNumber.fromCodecValue(accountLiquidityPool?.secondBalance ?? '0', asset2.precision).toString(),
           tokenBalance: secondTokenBalance.toString(),
-          id: groupId2,
-          reserve: toReserve(value2),
+          id: group2.groupId,
+          registryId: asset2.id,
+          reserve: reserve2,
           icon: getSvgUrl(asset2.symbol),
           name: asset2.symbol!,
         },
       };
     });
 
+    if (missing.size) throw new Error('Incomplete pool catalog');
     return result.filter((item) => item) as DefaultPoolsParams[];
   }
 
@@ -849,8 +939,8 @@ export class PoolsService {
 
     const address = this.state.getCurrentAddress(networkName);
 
-    const tokenBalance1 = this.state.balanceService.getTokenBalance(address, assetId1);
-    const tokenBalance2 = this.state.balanceService.getTokenBalance(address, assetId2);
+    const tokenBalance1 = this.state.balanceService.getTokenBalance(address, assetId1, undefined, networkName);
+    const tokenBalance2 = this.state.balanceService.getTokenBalance(address, assetId2, undefined, networkName);
 
     const asset1 = getSoraAsset({ assetId: assetId1, tokenBalance: tokenBalance1, network: networkName });
     const asset2 = getSoraAsset({ assetId: assetId2, tokenBalance: tokenBalance2, network: networkName });
@@ -943,7 +1033,9 @@ export class PoolsService {
   public async getMinted(params: LiquidityInfo, totalSupply: string): Promise<FPNumber> {
     const { asset1, asset2, amount1, amount2 } = params;
 
-    const [reserve1, reserve2] = await this.getReserves(asset1.address, asset2.address);
+    const reserves = await apiSora.poolXyk.getReserves(asset1.address, asset2.address);
+    if (!reserves) throw new Error('Pool reserves unavailable');
+    const [reserve1, reserve2] = reserves;
 
     const [minted] = apiSora.poolXyk.estimatePoolTokensMinted(
       asset1,
@@ -961,84 +1053,92 @@ export class PoolsService {
   public async getShareOfPoolByAddLiquidity(params: GetShareOfPoolRequest): Promise<string> {
     const poolInfo = this.getPoolInfo(params);
     const { balance, asset1, asset2 } = poolInfo;
-    const totalSupply = await this.getTotalSupply(asset1.address, asset2.address);
-
-    if (totalSupply === '0') {
-      if (+poolInfo.amount1 === 0) return '0';
-
-      return '100';
-    }
+    if (!this.isPositiveDecimal(params.amount1) || !this.isPositiveDecimal(params.amount2)) return '0';
+    const totalSupply = await apiSora.poolXyk.getTotalSupply(asset1.address, asset2.address);
+    if (totalSupply == null) throw new Error('Pool supply unavailable');
+    if (totalSupply === '0') return '100';
 
     const minted = await this.getMinted(poolInfo, totalSupply);
     const total = FPNumber.fromCodecValue(totalSupply);
     const existed = FPNumber.fromCodecValue(balance);
 
-    if (total.isZero() && minted.isZero()) return FPNumber.HUNDRED.toLocaleString();
-
     return minted.add(existed).div(total.add(minted)).mul(FPNumber.HUNDRED).toLocaleString() || '0';
   }
 
-  public getPart(liquidityInfo: LiquidityInfo, isExchangeB: boolean): FPNumber {
-    const balance = isExchangeB ? liquidityInfo.secondBalance.valueFP : liquidityInfo.firstBalance.valueFP;
-    if (!balance.isFinity() || !balance.isGreaterThan(FPNumber.ZERO)) return FPNumber.ZERO;
-    const amount = new FPNumber(isExchangeB ? liquidityInfo.amount2 : liquidityInfo.amount1);
-    if (!amount.isFinity() || !amount.isGreaterThan(FPNumber.ZERO)) return FPNumber.ZERO;
-    return amount.div(balance);
+  private withdrawalMarker(
+    position: PoolPosition,
+    amount1: string,
+    amount2: string,
+    reverse: boolean,
+    percent?: number
+  ): string {
+    const { available, reserveA, reserveB, supply } = position;
+    if (percent !== undefined) {
+      const marker = poolMarkerForPercent(available, percent);
+      if (poolWithdrawal(marker, reserveA, supply) !== amount1 || poolWithdrawal(marker, reserveB, supply) !== amount2)
+        throw new Error('The selected percentage no longer matches the withdrawal');
+      return marker;
+    }
+    // A full exit must burn the whole unlocked position even if a coarse token rounds down.
+    if (amount1 === poolWithdrawal(available, reserveA, supply) &&
+        amount2 === poolWithdrawal(available, reserveB, supply)) return available;
+    return poolMarkerForAmount(reverse ? amount2 : amount1, reverse ? reserveB : reserveA, supply, available);
+  }
+
+  private quoteWithdrawal(params: DefaultParams) {
+    const { asset1, asset2, reserveA, reserveB, supply } = this.getPoolInfo(params);
+    const available = this.getLiquidityBalance(params).toCodecString();
+    const { isExchangeB, amount1, amount2 } = params;
+    const source = new FPNumber(isExchangeB ? amount2 : amount1, isExchangeB ? asset2.decimals : asset1.decimals);
+    if (!source.isFinity() || !source.gt(0) || !source.eq(isExchangeB ? amount2 : amount1)) return;
+    try {
+      const marker = this.withdrawalMarker(
+        { available, reserveA, reserveB, supply },
+        amount1 ? new FPNumber(amount1, asset1.decimals).toCodecString() : '',
+        amount2 ? new FPNumber(amount2, asset2.decimals).toCodecString() : '',
+        isExchangeB,
+        params.withdrawalPercent
+      );
+      const other = poolWithdrawal(marker, isExchangeB ? reserveA : reserveB, supply);
+      return {
+        marker: FPNumber.fromCodecValue(marker),
+        other: FPNumber.fromCodecValue(other, isExchangeB ? asset1.decimals : asset2.decimals),
+      };
+    } catch {
+      // The requested amount cannot be represented by the available pool tokens.
+      return;
+    }
   }
 
   public getPoolAmountValue(params: DefaultParams): string {
-    const { isExchangeB } = params;
-
-    const poolInfo = this.getPoolInfo(params);
-    const part = this.getPart(poolInfo, isExchangeB);
-
-    const result = isExchangeB ? part.mul(poolInfo.firstBalance.valueFP) : part.mul(poolInfo.secondBalance.valueFP);
-
-    return result.toString();
+    return this.quoteWithdrawal(params)?.other.toString() ?? '0';
   }
 
   public getRemoved(params: DefaultParams): string {
-    const poolInfo = this.getPoolInfo(params);
-    const part = this.getPart(poolInfo, params.isExchangeB);
-    // The part is measured against the full underlying balance, so apply it to the full pool-token balance.
-    return part.mul(FPNumber.fromCodecValue(poolInfo.balance)).toString();
+    return this.quoteWithdrawal(params)?.marker.toString() ?? '0';
   }
 
   public getShareOfPoolByRemoveLiquidity(params: GetShareOfPoolRequest): string {
     const { balance, supply } = this.getPoolInfo(params);
-
-    const existed = FPNumber.fromCodecValue(balance);
-    const removed = this.getRemoved(params);
-    const totalSupply = FPNumber.fromCodecValue(supply);
-    const totalSupplyAfter = totalSupply.sub(removed);
-
-    if (existed.isZero() || totalSupply.isZero() || totalSupplyAfter.isZero()) return '0';
-
-    const result = existed.sub(removed).div(totalSupplyAfter).mul(FPNumber.HUNDRED);
-
-    return FPNumber.lte(result, FPNumber.ZERO) || FPNumber.gte(result, FPNumber.HUNDRED)
-      ? '0'
-      : result.toString() || '0';
+    const removed = this.quoteWithdrawal(params)?.marker;
+    if (!removed) return '0';
+    const remaining = FPNumber.fromCodecValue(balance).sub(removed);
+    const total = FPNumber.fromCodecValue(supply).sub(removed);
+    if (!remaining.gt(0) || !total.gt(0) || remaining.gt(total)) return '0';
+    return remaining.div(total).mul(FPNumber.HUNDRED).toString();
   }
 
   public getTokensBalance(params: DefaultParams) {
-    const { asset1, asset2, firstBalance, secondBalance, balance } = this.getPoolInfo(params);
-
-    const liquidityBalance = this.getLiquidityBalance(params).toString();
-    const balanceFP = FPNumber.fromCodecValue(balance);
-    if (!balanceFP.isFinity() || !balanceFP.isGreaterThan(FPNumber.ZERO))
+    const { asset1, asset2, reserveA, reserveB, supply } = this.getPoolInfo(params);
+    const available = this.getLiquidityBalance(params);
+    if (!available.isFinity() || !available.gt(0) || !FPNumber.fromCodecValue(supply).gte(available))
       return { firstTokenBalance: FPNumber.ZERO, secondTokenBalance: FPNumber.ZERO, liquidityBalance: '0' };
 
-    const tokenBalance1 = FPNumber.fromCodecValue(firstBalance.value, asset1.decimals);
-    const tokenBalance2 = FPNumber.fromCodecValue(secondBalance.value, asset2.decimals);
-
-    const firstTokenBalance = tokenBalance1.mul(liquidityBalance).div(balanceFP);
-    const secondTokenBalance = tokenBalance2.mul(liquidityBalance).div(balanceFP);
-
+    const marker = available.toCodecString();
     return {
-      firstTokenBalance,
-      secondTokenBalance,
-      liquidityBalance,
+      firstTokenBalance: FPNumber.fromCodecValue(poolWithdrawal(marker, reserveA, supply), asset1.decimals),
+      secondTokenBalance: FPNumber.fromCodecValue(poolWithdrawal(marker, reserveB, supply), asset2.decimals),
+      liquidityBalance: available.toString(),
     };
   }
 
@@ -1086,7 +1186,7 @@ export class PoolsService {
       !this.isPositiveDecimal(params.amount2) ||
       !Number.isFinite(params.slippage) ||
       params.slippage < 0 ||
-      params.slippage > 100
+      params.slippage >= 100
     ) {
       return this.liquidityError('Refresh the liquidity amounts and slippage before confirming.');
     }
@@ -1094,6 +1194,9 @@ export class PoolsService {
     const signingContext = this.captureSoraSigningContext();
     if (!signingContext) {
       return this.liquidityError('A locally signable SORA account is required.', TransferErrorCode.UNSUPPORTED);
+    }
+    if (!this.bindReviewedWallet(signingContext, params.walletAddress)) {
+      return this.liquidityError('Unlock the selected wallet and review the action again.');
     }
     if (!(await this.isSoraRuntimeReady(params.networkName))) {
       return this.liquidityError('The SORA runtime is unavailable.', TransferErrorCode.UNSUPPORTED);
@@ -1114,11 +1217,11 @@ export class PoolsService {
         apiSora.assets.getAccountAsset(cachedIdentity.asset2.address),
         apiSora.poolXyk.getReserves(cachedIdentity.asset1.address, cachedIdentity.asset2.address),
         apiSora.poolXyk.getTotalSupply(cachedIdentity.asset1.address, cachedIdentity.asset2.address),
-        this.getFirstObservableValue(
+        firstPoolValue(
           apiSora.poolXyk.getAccountPoolBalanceObservable(
             cachedIdentity.asset1.address,
             cachedIdentity.asset2.address
-          ) as unknown as FirstValueObservable<string | null>
+          )
         ),
         this.refreshSoraFee(operation),
       ]);
@@ -1128,6 +1231,14 @@ export class PoolsService {
         !isSameString(asset2.address, cachedIdentity.asset2.address)
       ) {
         return this.liquidityError('The selected SORA asset identity changed. Review the action again.');
+      }
+      if (
+        asset1.decimals !== cachedIdentity.asset1.decimals ||
+        asset2.decimals !== cachedIdentity.asset2.decimals ||
+        !new FPNumber(params.amount1, asset1.decimals).eq(params.amount1) ||
+        !new FPNumber(params.amount2, asset2.decimals).eq(params.amount2)
+      ) {
+        return this.liquidityError('Review the amounts using the current asset precision.');
       }
       if (!reserves || reserves.length !== 2 || totalSupply === null || !fee) {
         return this.liquidityError('Refresh the current pool state and SORA network fee.');
@@ -1243,9 +1354,7 @@ export class PoolsService {
     } catch (ex) {
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
-      const message = `[POOLS] Add Liquidity failed: ${ex}`;
-
-      console.info(message);
+      const message = 'Unable to add liquidity.';
 
       return {
         status: false,
@@ -1288,15 +1397,23 @@ export class PoolsService {
     }
 
     let desiredMarker: FPNumber;
+    const outputs: [string, string] = [
+      new FPNumber(amount1, asset1.decimals).toCodecString(),
+      new FPNumber(amount2, asset2.decimals).toCodecString(),
+    ];
     try {
-      const requested = new FPNumber(isExchangeB ? amount2 : amount1, isExchangeB ? asset2.decimals : asset1.decimals);
-      desiredMarker = FPNumber.fromCodecValue(poolMarkerForAmount(
-        requested.toCodecString(), reserves[isExchangeB ? 1 : 0], totalSupply, poolBalance
-      ));
+      // Fix the burn at the reviewed position. Repricing the burn from fresh reserves could spend more LP.
+      const marker = this.withdrawalMarker(params.position, outputs[0], outputs[1], isExchangeB, params.withdrawalPercent);
+      desiredMarker = FPNumber.fromCodecValue(marker);
+      if (!desiredMarker.gt(0) || desiredMarker.gt(liquidity) ||
+          outputs.some((output, index) => BigInt(poolWithdrawal(marker, reserves[index], totalSupply)) <
+            poolWithdrawalMinimum(output, slippage))) {
+        throw new Error('Withdrawal changed');
+      }
     } catch {
       return {
         status: false,
-        errors: [{ code: BasicTxErrorCode.BALANCE_TO_LOW, message: 'The requested withdrawal exceeds the available pool position.' }],
+        errors: [{ code: BasicTxErrorCode.INVALID_PARAM, message: 'The withdrawal no longer matches the pool position. Review both amounts again.' }],
       };
     }
     if (!(await this.isLiquidityBoundaryCurrent(signingContext))) {
@@ -1327,14 +1444,13 @@ export class PoolsService {
         reserves[0],
         reserves[1],
         totalSupply,
-        slippage
+        slippage,
+        outputs
       );
     } catch (ex) {
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
-      const message = `[POOLS] Remove Liquidity failed: ${ex}`;
-
-      console.info(message);
+      const message = 'Unable to remove liquidity.';
 
       return {
         status: false,

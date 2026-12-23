@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { bytesToHex } from '@noble/hashes/utils';
 import { ApiPromise } from '@polkadot/api';
 import polkadotMetadata, { rpc, version } from '@polkadot/types-support/metadata/static-polkadot';
 import type { ProviderInterface, ProviderInterfaceCallback, ProviderInterfaceEmitted } from '@polkadot/rpc-provider/types';
@@ -74,6 +75,7 @@ describe('@polkadot/api and a saved runtime supplied as the socket opens', () =>
     expect(api.genesisHash.toHex()).toBe(GENESIS);
     expect(api.runtimeVersion.specVersion.toNumber()).toBe(version.specVersion);
     expect(api.runtimeMetadata.toHex()).toBe(polkadotMetadata);
+    expect(`0x${bytesToHex(api.runtimeMetadata.toU8a())}`).toBe(polkadotMetadata);
   }, 30_000);
 
   it('downloads the runtime when the saved one is for another spec or arrives too late', async () => {

@@ -7,15 +7,18 @@ import SolanaRequestHandler from '@extension-base/services/request-service/handl
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 import Extension from '@extension-base/background/handlers/Extension';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
+import { getSolanaTransactionId } from '@/util/solanaTransaction';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 
 const mocks = vi.hoisted(() => ({ capability: vi.fn(), solanaBroadcast: vi.fn() }));
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -26,7 +29,10 @@ vi.mock('@extension-base/services/send-kill-switch-service', async (importOrigin
 }));
 vi.mock('@extension-base/services/solana-rpc-service', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@extension-base/services/solana-rpc-service')>()),
-  createClusterBoundSolanaRpcClient: () => ({ sendRawTransaction: mocks.solanaBroadcast }),
+  createClusterBoundSolanaRpcClient: () => ({
+    getLatestBlockhash: async () => ({ context: { slot: 1 }, value: { blockhash: 'public', lastValidBlockHeight: 150 } }),
+    sendRawTransaction: mocks.solanaBroadcast,
+  }),
 }));
 
 // Public, unfunded test keys. Every network call is a stub.
@@ -93,6 +99,7 @@ function queueSolana(method: 'signAndSendTransaction' | 'signTransaction', page?
 }
 
 beforeEach(() => {
+  storedItems.clear();
   vi.mocked(checkIfDenied).mockResolvedValue(false);
   mocks.capability.mockReset().mockResolvedValue(undefined);
   mocks.solanaBroadcast.mockReset().mockResolvedValue('public-signature');
@@ -180,9 +187,10 @@ describe('cancelling a request whose transaction an approval is submitting', () 
     expect(extension.signingCancel({ id: 'first', kind: 'solana' })).toBe(false);
     expect(solana.getSolanaSignRequest('first')).toBeDefined();
 
-    broadcast.resolve('landed-signature');
+    const signature = getSolanaTransactionId(mocks.solanaBroadcast.mock.calls[0][0])!;
+    broadcast.resolve(signature);
     expect(await approving).toBe(true);
-    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature: 'landed-signature' } });
+    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature } });
   });
 
   it('still cancels a transaction no approval has started', async () => {
@@ -270,9 +278,10 @@ describe('closing the page whose request an approval is submitting', () => {
     page.abort();
     expect(solana.getSolanaSignRequest('first')).toBeDefined();
 
-    broadcast.resolve('landed-signature');
+    const signature = getSolanaTransactionId(mocks.solanaBroadcast.mock.calls[0][0])!;
+    broadcast.resolve(signature);
     expect(await approving).toBe(true);
-    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature: 'landed-signature' } });
+    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature } });
   });
 
   it('cancels a request no approval holds, and a sign-only one under approval, so nothing is signed', async () => {
@@ -351,9 +360,10 @@ describe('locking the wallet while an approval submits a transaction', () => {
     lock();
     expect(solana.getSolanaSignRequest('first')).toBeDefined();
 
-    broadcast.resolve('landed-signature');
+    const signature = getSolanaTransactionId(mocks.solanaBroadcast.mock.calls[0][0])!;
+    broadcast.resolve(signature);
     expect(await approving).toBe(true);
-    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature: 'landed-signature' } });
+    expect(await dapp).toMatchObject({ value: { publicKey: solanaAddress, signature } });
   });
 
   it('still cancels requests no approval holds, and a sign-only one under approval, so nothing is signed', async () => {

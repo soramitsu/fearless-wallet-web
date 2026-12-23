@@ -31,7 +31,7 @@ describe('Solana keyring derivation and message signing', () => {
       expect(account.derivationPath).toBe(SOLANA_DEFAULT_DERIVATION_PATH);
       expect(account.publicKeyHex).toBe(vector.expected.solana.publicKeyHex);
       expect(account.address).toBe(vector.expected.solana.address);
-      expect(account.privateSeedHex).toMatch(/^[0-9a-f]{64}$/);
+      expect(Reflect.ownKeys(account).sort()).toEqual(['address', 'derivationPath', 'publicKey', 'publicKeyHex']);
       expect(deriveSolanaAddress({ mnemonic: vector.mnemonic })).toBe(vector.expected.solana.address);
     }
   });

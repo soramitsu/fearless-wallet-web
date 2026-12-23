@@ -382,17 +382,27 @@ def i105(canonical: bytes, sentinel: str) -> str:
     return sentinel + ''.join(I105_ALPHABET[d] for d in digits + checksum)
 
 
+def account_id(public: bytes) -> bytes:
+    # Data model 5 (specs/account_id_commitment.md): the ID commits to the key. The preimage is the ID of data
+    # model 4, which holds the key, with the new header.
+    digest = hashlib.blake2b(bytes([0x04, 0x00, 0x01, 0x20]) + public, digest_size=48, person=b'iroha:acct:id:v1')
+    return bytes([0x04, 0x01]) + digest.digest()
+
+
 def iroha(seed: bytes):
     path = "m/44'/617'/0'/0'"
     public = ed_public_key(slip10_ed25519(seed, path))
-    canonical = bytes([0x02, 0x00, 0x01, 0x20]) + public
-    entry = lambda sentinel, discriminant: {
+    embedded = bytes([0x02, 0x00, 0x01, 0x20]) + public
+    entry = lambda canonical, sentinel, discriminant: {
         'publicKeyHex': public.hex(),
         'canonicalHex': '0x' + canonical.hex(),
         'i105': i105(canonical, sentinel),
         'chainDiscriminant': discriminant,
     }
-    return {'derivationPath': path, 'taira': entry('test', 369), 'nexus': entry('sora', 753)}
+    # Taira runs data model 5 since its restart on 22 December 2026. 'retired' is the same key's address before it.
+    taira = entry(account_id(public), 'test', 369)
+    taira['retired'] = {'canonicalHex': '0x' + embedded.hex(), 'i105': i105(embedded, 'test')}
+    return {'derivationPath': path, 'taira': taira, 'nexus': entry(embedded, 'sora', 753)}
 
 
 def solana(seed: bytes):
@@ -456,7 +466,7 @@ PASSPHRASE_SOURCES = [
 def document():
     return {
         'version': 1,
-        'generatedAt': '2026-10-31',
+        'generatedAt': '2026-12-23',
         'derivationSpec': 'Fearless Universal Wallet V2 with the wallet password as the BIP39 passphrase',
         'passphraseRule': (
             "The BIP39 passphrase is the password after '///' in the wallet's Substrate derivation path, "

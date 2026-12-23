@@ -9,37 +9,42 @@
   },
   "warningFiles": {
     "chunks/background-vendor/assert-CYQ49uO2.js": 8,
-    "chunks/background-vendor/bcryptjs-R9iWXEb1.js": 9,
+    "chunks/background-vendor/bcryptjs-BNW3erIj.js": 9,
     "chunks/background-vendor/core-js-pure-CPQEBsNf.js": 1,
-    "chunks/background-vendor/subwallet-keyring-BDV_5sZ2.js": 1,
+    "chunks/background-vendor/subwallet-keyring-UXTKObJ_.js": 1,
+    "chunks/dist.js": 15,
     "chunks/mountApp.js": 1,
-    "chunks/SendForm.js": 16
+    "chunks/nfts.js": 1
   },
-  "warningSetSha256": "ddecd04503eb47691b0cebe5fc7c38853e713447cad94cf892d630d3bc90be22",
+  "warningSetSha256": "d1366cdf732c2f73f85b2cbd10aece394ed70d2a4fa7db63075ba5bec409f30b",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
       "sha256": "6c5c9d718695c3be4a87116a63f8e7eac5a84b0f63063c023a3b539e5b836d52"
     },
     {
-      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
-      "sha256": "b1b7ae900c6beacb02b971d22bfa4bf041a21924f2755b22dce78fbefa298e0c"
+      "file": "chunks/background-vendor/bcryptjs-BNW3erIj.js",
+      "sha256": "b33f0a505050e10cba7954ff62be7473698d0157427bfb5f6a9bf79047fbcac1"
     },
     {
       "file": "chunks/background-vendor/core-js-pure-CPQEBsNf.js",
       "sha256": "9a03815812d43f280c6678a7c27a6f65dc90e598b389e04ffc0d520eb16934bf"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-BDV_5sZ2.js",
-      "sha256": "f6213c5476dac8ad32789ccfc69fa7983bd1a7907becb1bb1ca9c3464a39467b"
+      "file": "chunks/background-vendor/subwallet-keyring-UXTKObJ_.js",
+      "sha256": "5ff2a75ccdef150ad56acfd49d4da9c0fbc37221457c37bdb80d6fe1b13db9cb"
+    },
+    {
+      "file": "chunks/dist.js",
+      "sha256": "e7923c598bc7526e98a3ef688919b9ef2e22c90a9efe63104edc15abc57d6acc"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "986269b924e07dace172a517a45301f20f0e02eecb3896984b0d428f7dda7f2d"
+      "sha256": "e571cc26d49dfaf4b1144830eea6397ae6c2b8ffc2031dea26cd9a9da5eaa0af"
     },
     {
-      "file": "chunks/SendForm.js",
-      "sha256": "60fb6b8b3bfb153f7d2f488761f238f41684f85756f72ea5e7392544eb7277a8"
+      "file": "chunks/nfts.js",
+      "sha256": "3542248e7919fa30a18b28aae8e133586a47997bde0d90b2c3ef9d92de28fbb3"
     }
   ]
 }

@@ -5,12 +5,14 @@ import {
   computeIrohaTransferFee,
   estimateIrohaTransferFee,
   getIrohaNetworkKey,
+  irohaKeyRecordGas,
   isIrohaTransferEnabled,
   makeIrohaTransfer,
   normalizeIrohaAssetDefinitionId,
   normalizeIrohaToriiBaseUrl,
   normalizeIrohaTransferAmount,
   prepareIrohaTransfer,
+  quoteIrohaTransfer,
   type IrohaTransferCodec,
   type IrohaTransferCodecInput,
   type IrohaTransferFrameSizer,
@@ -24,10 +26,16 @@ import {
   IrohaToriiWalletClient,
   IrohaTransactionRejectedError,
 } from '@extension-base/services/iroha-torii-service';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
-import { IROHA_TRANSACTION_WIRE, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { encodeIrohaI105CanonicalHex, retiredIrohaAddress } from '@/util/iroha';
+import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { WalletEcosystem } from '@/interfaces';
+
+// Each test sends from an account with no earlier send; iroha-send-in-doubt.spec.ts tests the journal.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: async () => ({}), set: async () => undefined } }));
 
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
   vectors: Array<{
@@ -35,7 +43,7 @@ const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal
     expected: {
       iroha: {
         nexus: { i105: string; publicKeyHex: string };
-        taira: { i105: string; publicKeyHex: string };
+        taira: { i105: string; publicKeyHex: string; retired?: { i105: string } };
       };
     };
   }>;
@@ -62,10 +70,14 @@ const TAIRA_FEES = {
 
 type ToriiScript = {
   balances?: ReadonlyArray<{ asset: string; quantity: string }>;
+  /** Account asset pages in order; every page but the last returns a cursor to the next one. */
+  balancePages?: ReadonlyArray<ReadonlyArray<{ asset: string; quantity: string; scope?: string }>>;
   capabilities?: Record<string, unknown>;
   definitions?: Record<string, number>;
   fees?: Record<string, unknown>;
   genesis?: string;
+  /** What the account route says: the key is on the ledger unless a test says otherwise. */
+  keyRecord?: 'recorded' | 'absent' | 'no account';
   statuses?: Array<Record<string, unknown> | 'missing'>;
   submit?: (body: Uint8Array) => Response;
 };
@@ -135,7 +147,10 @@ function createState({
 
 function jsonResponse(body: unknown, status = 200): Response {
   return new Response(JSON.stringify(body), {
-    headers: { 'content-type': 'application/json; charset=utf-8' },
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      ...(body && typeof body === 'object' && 'items' in body ? PUBLIC_ROUTE : {}),
+    },
     status,
   });
 }
@@ -153,11 +168,7 @@ function scriptedTorii(script: ToriiScript = {}) {
     }
     if (path === '/v1/node/capabilities') {
       return jsonResponse(
-        script.capabilities ?? {
-          abi_version: 1,
-          data_model_version: IROHA_TRANSACTION_WIRE.dataModelVersion,
-          signed_transaction_schema_hash_hex: IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash,
-        }
+        script.capabilities ?? irohaNodeCapabilities()
       );
     }
     if (path === '/v1/parameters') {
@@ -171,12 +182,24 @@ function scriptedTorii(script: ToriiScript = {}) {
         ? jsonResponse({ code: 'not_found', message: 'unknown asset' }, 404)
         : jsonResponse({ id, spec: { scale } });
     }
+    if (path === `/v1/accounts/${TAIRA_ACCOUNT_ID}`) {
+      return script.keyRecord === 'no account'
+        ? jsonResponse({ code: 'account_not_found', message: 'none' }, 404)
+        : jsonResponse({ account_id: TAIRA_ACCOUNT_ID, controller: { status: script.keyRecord ?? 'recorded' } });
+    }
     if (path === `/v1/accounts/${TAIRA_ACCOUNT_ID}/assets`) {
-      const balances = script.balances ?? [{ asset: TAIRA_XOR_ASSET_ID, quantity: '100' }];
+      const pages = script.balancePages ?? [script.balances ?? [{ asset: TAIRA_XOR_ASSET_ID, quantity: '100' }]];
+      const cursor = url.searchParams.get('cursor');
+      const index = cursor === null ? 0 : Number(cursor.slice('page'.length));
 
       return jsonResponse({
-        items: balances.map(({ asset, quantity }) => ({ account_id: TAIRA_ACCOUNT_ID, asset, quantity, scope: 'global' })),
-        next_cursor: null,
+        items: pages[index].map(({ asset, quantity, scope = 'global' }) => ({
+          account_id: TAIRA_ACCOUNT_ID,
+          asset,
+          quantity,
+          scope,
+        })),
+        next_cursor: index + 1 < pages.length ? `page${index + 1}` : null,
       });
     }
     if (path === '/v1/pipeline/transactions' && init.method === 'POST') {
@@ -231,6 +254,65 @@ describe('background Iroha transfer', () => {
     else process.env.VUE_APP_ENABLE_IROHA_TRANSFERS = originalEnableIrohaTransfers;
   });
 
+  it.each(['ml-dsa', 'ml-dsa-87'] as const)('refuses unsupported %s senders and recipients before signing', async (algorithm) => {
+    const { client, submitted } = scriptedTorii();
+    const codec = { buildAndSignTransfer: vi.fn() };
+    const key = deriveIrohaAddress({ mnemonic: MNEMONIC, algorithm });
+    await expect(makeIrohaTransfer(transferParams(createState({ publicKeyHex: key.publicKeyHex })),
+      codec, getIrohaTransferFrameBytes, client)).rejects.toThrow('iroha_signing_algorithm_unavailable');
+    await expect(makeIrohaTransfer(transferParams(createState(), { to: key.address }),
+      codec, getIrohaTransferFrameBytes, client)).rejects.toThrow('iroha_recipient_algorithm_unavailable');
+    expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('refuses a recipient address in another format of the network, before the phrase is read', async () => {
+    const digest = 'ab'.repeat(48);
+    const retired = retiredIrohaAddress(OTHER_PUBLIC_KEY, 'taira')!;
+    const nexus = (hex: string) => encodeIrohaI105CanonicalHex(hex, 'nexus');
+
+    expect(retired).toBe(fixture.vectors[1].expected.iroha.taira.retired!.i105);
+    for (const [networkKey, assetId, to, code] of [
+      ['Taira', TAIRA_XOR_ASSET_ID, retired, 'iroha_recipient_address_retired'],
+      // SORA Nexus has not changed its format: an address of the next one is not a mistyped address.
+      ['Nexus', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id, nexus(`0x0401${digest}`), 'iroha_recipient_address_newer'],
+      // Multisig and protocol accounts exist, but the wallet has no reviewed way to pay them.
+      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x0c00${digest}`, 'taira'), 'iroha_recipient_algorithm_unavailable'],
+      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x1400${digest}`, 'taira'), 'iroha_recipient_algorithm_unavailable'],
+    ] as const) {
+      const state = createState();
+
+      expect(() => prepareIrohaTransfer(transferParams(state, { networkKey, assetId, to }))).toThrow(code);
+      expect(state.keyringService.exportMnemonic).not.toHaveBeenCalled();
+    }
+  });
+
+  it('refuses a recipient whose key suite it does not know before it signs', async () => {
+    const { client, submitted } = scriptedTorii();
+    const codec = { buildAndSignTransfer: vi.fn() };
+    const to = encodeIrohaI105CanonicalHex(`0x0463${'ab'.repeat(48)}`, 'taira');
+
+    await expect(makeIrohaTransfer(transferParams(createState(), { to }), codec, getIrohaTransferFrameBytes, client))
+      .rejects.toThrow('iroha_recipient_algorithm_unavailable');
+    expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
+    expect(submitted).toHaveLength(0);
+  });
+
+  it('signs with the new address of a wallet that stored only its address from before the reset', async () => {
+    const retired = retiredIrohaAddress(IROHA_PUBLIC_KEY, 'taira')!;
+    const state = createState();
+
+    vi.mocked(state.keyringService.getAllAccounts).mockReturnValue([
+      { address: STORED_ACCOUNT, meta: { irohaAddress: retired, walletEcosystem: WalletEcosystem.Iroha } },
+    ] as never);
+    for (const from of [TAIRA_ACCOUNT_ID, STORED_ACCOUNT]) {
+      expect(prepareIrohaTransfer(transferParams(state, { from }))).toMatchObject({
+        source: { irohaAddress: TAIRA_ACCOUNT_ID, publicKeyHex: IROHA_PUBLIC_KEY },
+        sourceAssetId: `${TAIRA_XOR_ASSET_ID}#${TAIRA_ACCOUNT_ID}`,
+      });
+    }
+  });
+
   it('rejects an increased or missing approved fee before signing or submitting', async () => {
     for (const approvedMaxFee of ['0.009', undefined]) {
       const { client, submitted } = scriptedTorii();
@@ -242,6 +324,47 @@ describe('background Iroha transfer', () => {
       expect(codec.buildAndSignTransfer).not.toHaveBeenCalled();
       expect(submitted).toHaveLength(0);
     }
+  });
+
+  it('rejects malformed SDK transaction bytes and hash before submission', async () => {
+    const hash = 'a'.repeat(63) + '1';
+
+    for (const malformed of [
+      { signedTransaction: new Uint8Array(), signedTransactionHashHex: hash },
+      { signedTransaction: [1, 2, 3], signedTransactionHashHex: hash },
+      { signedTransaction: new Uint8Array([1]), signedTransactionHashHex: 'f'.repeat(63) },
+      { signedTransaction: new Uint8Array([1]), signedTransactionHashHex: '0'.repeat(64) },
+    ]) {
+      const { client, submitted } = scriptedTorii();
+      const codec = { buildAndSignTransfer: vi.fn().mockResolvedValue(malformed) };
+
+      await expect(makeIrohaTransfer(transferParams(), codec, getIrohaTransferFrameBytes, client)).rejects.toThrow(
+        malformed.signedTransactionHashHex === hash ? 'invalid_iroha_signed_transaction' : 'invalid_iroha_transaction_hash'
+      );
+      expect(codec.buildAndSignTransfer).toHaveBeenCalledTimes(1);
+      expect(submitted).toHaveLength(0);
+    }
+  });
+
+  it('rejects Nexus SDK signing when the stored mnemonic does not match the account public key', async () => {
+    const nexus = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    const sender = fixture.vectors[0].expected.iroha.nexus;
+
+    await expect(browserIrohaTransferCodec.buildAndSignTransfer({
+      amount: '1',
+      authority: sender.i105,
+      creationTimeMs: 1_792_674_000_000,
+      derivationPath: "m/44'/617'/0'/0'",
+      destinationAccountId: NEXUS_COUNTERPARTY,
+      feeAssetDefinitionId: nexus.nativeAsset.id,
+      maxFee: '0.01',
+      mnemonicOrSeed: fixture.vectors[1].mnemonic,
+      networkId: nexus.networkId,
+      networkPrefix: nexus.chainDiscriminant,
+      signingPublicKeyHex: sender.publicKeyHex,
+      sourceAssetId: nexus.nativeAsset.id + '#' + sender.i105,
+      ttlMs: 60_000,
+    })).rejects.toThrow('iroha_signing_key_mismatch');
   });
 
   it('stays disabled without the release flag and makes no request', async () => {
@@ -281,6 +404,33 @@ describe('background Iroha transfer', () => {
     });
     expect(() => prepareIrohaTransfer(transferParams(state, { to: NEXUS_COUNTERPARTY }))).toThrow();
     expect(() => prepareIrohaTransfer(transferParams(state, { assetId: 'xor#sora' }))).toThrow('invalid_iroha_asset_id');
+  });
+
+  it('checks the recipient, amount, asset and node before it reads the phrase', () => {
+    const state = createState();
+    const exported = vi.mocked(state.keyringService.exportMnemonic);
+
+    expect(() => prepareIrohaTransfer(transferParams(state, { to: NEXUS_COUNTERPARTY }))).toThrow();
+    expect(() => prepareIrohaTransfer(transferParams(state, { amount: '0' }))).toThrow('invalid_iroha_amount');
+    expect(() => prepareIrohaTransfer(transferParams(state, { assetId: 'xor#sora' }))).toThrow('invalid_iroha_asset_id');
+    const insecure = createState({
+      networks: { Taira: irohaNetwork('Taira', TAIRA_CHAIN_ID, { chainDiscriminant: 369, currentProvider: 'torii', providers: { torii: 'http://taira.sora.org' } }) },
+    });
+    expect(() => prepareIrohaTransfer(transferParams(insecure, {}))).toThrow('invalid_iroha_torii_url');
+    expect(exported).not.toHaveBeenCalled();
+    expect(insecure.keyringService.exportMnemonic).not.toHaveBeenCalled();
+
+    prepareIrohaTransfer(transferParams(state, {}));
+    expect(exported).toHaveBeenCalledOnce();
+  });
+
+  it('reads the phrase once for a fee estimate, including a placeholder recipient', async () => {
+    const { client } = scriptedTorii();
+    const state = createState();
+
+    await expect(estimateIrohaTransferFee(transferParams(state, { amount: '0', to: '' }), getIrohaTransferFrameBytes, client))
+      .resolves.toBe('0.01');
+    expect(state.keyringService.exportMnemonic).toHaveBeenCalledOnce();
   });
 
   it.each(['0', '0.000', '-1', ' 1', '1e3', '01', '1.', '.5', '1.12345678901234567890123456789'])(
@@ -325,6 +475,69 @@ describe('background Iroha transfer', () => {
         600
       )
     ).toBe('0.5106');
+  });
+
+  // On data model 5 the first transaction of an account also pays for writing its key to the ledger. A cap without that
+  // gas is refused before the key is written, so the account could never pay.
+  it.each(['absent', 'no account'] as const)('prices the key record of an account that never signed: %s', async (keyRecord) => {
+    const { client } = scriptedTorii({ keyRecord });
+
+    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client)).resolves.toBe('0.01715');
+  });
+
+  it('signs a fee cap that covers the key record of a first payment', async () => {
+    const { client } = scriptedTorii({ keyRecord: 'absent' });
+    const buildAndSignTransfer = vi.fn(browserIrohaTransferCodec.buildAndSignTransfer);
+    const send = (approvedMaxFee: string) => makeIrohaTransfer(
+      transferParams(createState(), { approvedMaxFee }), { buildAndSignTransfer }, getIrohaTransferFrameBytes, client
+    );
+
+    await expect(send('0.01')).rejects.toThrow('transfer_fee_changed');
+    expect(buildAndSignTransfer).not.toHaveBeenCalled();
+    await send('0.01715');
+    expect(buildAndSignTransfer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxFee: '0.01715' }));
+  });
+
+  it('does not price an account whose state the node could not read', async () => {
+    const { client, fetchFn } = scriptedTorii();
+    const answer = fetchFn.getMockImplementation()!;
+    fetchFn.mockImplementation(async (input, init) =>
+      decodeURIComponent(new URL(input.toString()).pathname) === `/v1/accounts/${TAIRA_ACCOUNT_ID}`
+        ? jsonResponse({ code: 'internal_error', message: 'state unavailable' }, 500)
+        : answer(input, init));
+
+    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client)).rejects.toThrow('state unavailable');
+  });
+
+  it('counts the key record as Iroha encodes it', () => {
+    // Iroha's own controller of one Ed25519 key: `controller/single` in base_model_wire_identity_frames.json.
+    const controller =
+      '000000004a2100000000000000010001c1016801290120012601fb014301c10147011001b101d10196014f017501b4014d01d3015c01db01ef' +
+      '010f018601540198015b01ad01a7017801fc01bc01e8';
+    expect(irohaKeyRecordGas(IROHA_PUBLIC_KEY)).toBe(64 + controller.length / 2);
+    // Ed25519, secp256k1, ML-DSA-65 and ML-DSA-87. Its policy_bound_tests.rs pins members of 79, 81, 3,921 and 5,201 bytes.
+    expect([32, 33, 1952, 2592].map((bytes) => irohaKeyRecordGas('00'.repeat(bytes)))).toEqual([143, 145, 3984, 5264]);
+  });
+
+  it('quotes Minamoto fees only for its own genesis and XOR definition', async () => {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS.nexus;
+    const params = transferParams(createState(), {
+      networkKey: 'Nexus', assetId: profile.nativeAsset.id, from: STORED_ACCOUNT, to: NEXUS_COUNTERPARTY,
+    });
+    const script = {
+      capabilities: irohaNodeCapabilities('nexus'), genesis: profile.networkId, definitions: { [profile.nativeAsset.id]: 9 },
+      fees: { ...TAIRA_FEES, fee_asset_id: profile.nativeAsset.id },
+    };
+    await expect(estimateIrohaTransferFee(params, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    await expect(makeIrohaTransfer(params, undefined, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled');
+    const quote = (overrides: ToriiScript) =>
+      quoteIrohaTransfer(scriptedTorii({ ...script, ...overrides }).client, prepareIrohaTransfer(params), getIrohaTransferFrameBytes, Date.now());
+    await expect(quote({})).resolves.toMatchObject({ fee: '0.01' });
+    await expect(quote({ genesis: NETWORK_ID })).rejects.toThrow('iroha_network_reset');
+    // Its own genesis with Taira's data model: SORA Nexus has migrated and needs a wallet update.
+    await expect(quote({ capabilities: irohaNodeCapabilities('taira') })).rejects.toThrow('iroha_node_protocol_unsupported');
+    await expect(quote({ fees: TAIRA_FEES })).rejects.toThrow('iroha_fee_estimation_unavailable');
+    expect(() => prepareIrohaTransfer({ ...params, to: TAIRA_COUNTERPARTY })).toThrow();
   });
 
   it('prices an incomplete send form as a placeholder transfer', async () => {
@@ -379,8 +592,18 @@ describe('background Iroha transfer', () => {
   it.each([
     ['a reset Taira genesis', { genesis: 'hash:0000000000000000000000000000000000000000000000000000000000000001#2E2B' }, 'iroha_network_reset'],
     [
-      'an upgraded transaction schema',
-      { capabilities: { data_model_version: 5, signed_transaction_schema_hash_hex: IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash } },
+      'a newer data model',
+      { capabilities: { ...irohaNodeCapabilities(), data_model_version: 6 } },
+      'iroha_node_protocol_unsupported',
+    ],
+    [
+      'a new transaction schema under the same data model',
+      { capabilities: { ...irohaNodeCapabilities(), signed_transaction_schema_hash_hex: '00'.repeat(16) } },
+      'iroha_node_protocol_unsupported',
+    ],
+    [
+      'the pinned genesis under the data model of the other network',
+      { capabilities: { ...irohaNodeCapabilities(), data_model_version: irohaNodeCapabilities('nexus').data_model_version } },
       'iroha_node_protocol_unsupported',
     ],
     ['a missing fee schedule', { fees: { fee_asset_id: TAIRA_XOR_ASSET_ID } }, 'iroha_fee_estimation_unavailable'],
@@ -420,6 +643,64 @@ describe('background Iroha transfer', () => {
     expect(submitted).toHaveLength(0);
   });
 
+  const countingCodec = () => {
+    const signed: IrohaTransferCodecInput[] = [];
+    const codec: IrohaTransferCodec = {
+      async buildAndSignTransfer(input) {
+        signed.push(input);
+
+        return browserIrohaTransferCodec.buildAndSignTransfer(input);
+      },
+    };
+
+    return { codec, signed };
+  };
+  const xor = (quantity: string, scope?: string) => ({ asset: TAIRA_XOR_ASSET_ID, quantity, scope });
+
+  it.each([
+    ['a repeated asset row', { balances: [xor('60'), xor('60')] }, 'iroha_duplicate_account_asset_scope'],
+    ['an asset row repeated on the next page', { balancePages: [[xor('60')], [xor('60')]] }, 'iroha_duplicate_account_asset_scope'],
+    [
+      'a cursor past the tenth page',
+      { balancePages: [[xor('1000')], ...Array.from({ length: 10 }, () => [])] },
+      'iroha_incomplete_account_asset_snapshot',
+    ],
+  ] as const)('refuses to sign from a balance walk with %s', async (_label, script, message) => {
+    const { client, submitted } = scriptedTorii(script);
+    const { codec, signed } = countingCodec();
+    const params = transferParams(createState(), { amount: '100' });
+    const outcome = await makeIrohaTransfer(params, codec, getIrohaTransferFrameBytes, client).then(
+      () => 'sent',
+      (error: Error) => error.message
+    );
+
+    expect(signed).toHaveLength(0);
+    expect(submitted).toHaveLength(0);
+    expect(outcome).toBe(message);
+  });
+
+  it.each([
+    ['sends from a walk that ends on the tenth page', '50', 'sent'],
+    ['pays only from the global row, not a row of another scope', '100', 'iroha_insufficient_balance'],
+  ])('%s', async (_label, amount, expected) => {
+    const { client, submitted } = scriptedTorii({
+      balancePages: [
+        ...Array.from({ length: 9 }, () => []),
+        [xor('60'), xor('60', 'dataspace:1'), { asset: KINA_ASSET_ID, quantity: '60' }],
+      ],
+    });
+    const { codec, signed } = countingCodec();
+    const params = transferParams(createState(), { amount });
+    const outcome = await makeIrohaTransfer(params, codec, getIrohaTransferFrameBytes, client).then(
+      () => 'sent',
+      (error: Error) => error.message
+    );
+
+    expect(outcome).toBe(expected);
+    expect(signed).toHaveLength(expected === 'sent' ? 1 : 0);
+    expect(submitted).toHaveLength(expected === 'sent' ? 1 : 0);
+  });
+
   it('signs with the bundled browser codec and submits the exact bytes to Torii', async () => {
     const { client, statusHashes, submitted } = scriptedTorii({ statuses: ['missing', { kind: 'Queued' }] });
     const inputs: IrohaTransferCodecInput[] = [];
@@ -455,6 +736,26 @@ describe('background Iroha transfer', () => {
     expect(params.state.balanceService.fetchBalance).toHaveBeenCalledWith(
       expect.objectContaining({ irohaAddress: TAIRA_ACCOUNT_ID, irohaNetworks: ['Taira'] })
     );
+  });
+
+  // balance-privacy supplement: the console gets fixed messages, never the hash, the account or a raw error.
+  it('logs no transaction hash, account or raw error after a send', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    try {
+      const { client, statusHashes } = scriptedTorii({ statuses: ['missing', { kind: 'Queued' }] });
+      const params = transferParams();
+      vi.mocked(params.state.balanceService.fetchBalance).mockRejectedValue(new Error(`node refused ${TAIRA_ACCOUNT_ID}`));
+
+      await makeIrohaTransfer(params, browserIrohaTransferCodec, getIrohaTransferFrameBytes, client);
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('Failed to refresh Iroha balance after transfer'));
+
+      const printed = logs.flatMap(log => log.mock.calls).flat().map(String).join('\n');
+      expect(printed).not.toContain(statusHashes[0]);
+      expect(printed).not.toContain(TAIRA_ACCOUNT_ID);
+      expect(printed).not.toContain('node refused');
+    } finally {
+      logs.forEach(log => log.mockRestore());
+    }
   });
 
   it('surfaces a ledger rejection without reporting success', async () => {

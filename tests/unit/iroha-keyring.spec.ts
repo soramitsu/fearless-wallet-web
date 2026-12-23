@@ -13,6 +13,7 @@ type Vector = {
         publicKeyHex: string;
         canonicalHex: string;
         i105: string;
+        retired: { canonicalHex: string; i105: string };
       };
       nexus: {
         publicKeyHex: string;
@@ -40,12 +41,15 @@ describe('Iroha SLIP-0010 key derivation', () => {
       expect(account).toEqual({
         derivationPath: iroha.derivationPath,
         publicKeyHex: iroha.taira.publicKeyHex,
-        canonicalHex: iroha.taira.canonicalHex,
       });
-      expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network: 'taira' }).address).toBe(iroha.taira.i105);
-      expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network: 'nexus' }).address).toBe(iroha.nexus.i105);
+      for (const network of ['taira', 'nexus'] as const) {
+        expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network })).toMatchObject({
+          address: iroha[network].i105, canonicalHex: iroha[network].canonicalHex,
+        });
+      }
       expect(iroha.taira.publicKeyHex).toBe(iroha.nexus.publicKeyHex);
-      expect(iroha.taira.canonicalHex).toBe(iroha.nexus.canonicalHex);
+      // One key: SORA Nexus still names the account by it, Taira by its commitment.
+      expect(iroha.taira.retired.canonicalHex).toBe(iroha.nexus.canonicalHex);
     }
   });
 

@@ -28,6 +28,13 @@ export default class WalletConnectStorage {
     return values[key] as T | undefined;
   }
 
+  async getItems(keys: readonly string[]): Promise<unknown[]> {
+    if (!IS_EXTENSION) return this.webStore.getManyAndWait(keys);
+    const names = [...keys];
+    const values = await chrome.storage.local.get(names);
+    return names.map(name => Object.hasOwn(values, name) ? values[name] : undefined);
+  }
+
   setItem<T = unknown>(key: string, value: T): Promise<void> {
     if (!IS_EXTENSION) return this.webStore.setAndWait(key, value);
     return chrome.storage.local.set({ [key]: value });

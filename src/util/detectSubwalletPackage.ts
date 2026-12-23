@@ -13,8 +13,10 @@ export function detectSubwalletPackage(info: Descriptor): void {
   }
   const registry = (registryHost[registryKey] ??= new Map());
   const entries = registry.get(info.name) ?? [];
+  // Fixed lines: a descriptor carries the package's install path.
   if (entries.some((entry) => entry.version !== info.version)) {
-    console.warn(`${info.name} has multiple versions; install matching versions.`, [...entries, info]);
+    if (info.name === '@subwallet/keyring') console.warn('@subwallet/keyring has multiple versions; install matching versions.');
+    else console.warn('@subwallet/ui-keyring has multiple versions; install matching versions.');
   }
   entries.push(info);
   registry.set(info.name, entries);

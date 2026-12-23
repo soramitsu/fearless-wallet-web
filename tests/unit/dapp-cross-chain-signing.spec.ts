@@ -3,6 +3,7 @@ import { resolve } from 'node:path';
 import { gunzipSync } from 'node:zlib';
 import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keyring } from '@polkadot/keyring';
+import { hexToU8a } from '@polkadot/util';
 import { Metadata, TypeRegistry, expandMetadata } from '@polkadot/types';
 import { cryptoWaitReady, encodeAddress } from '@polkadot/util-crypto';
 import Extension from '@extension-base/background/handlers/Extension';
@@ -226,5 +227,123 @@ describe('dApp cross-chain transfers in the signing popup', () => {
     await admit(calls.reserve());
 
     expect(signingReview(handler.signSubject.value[0]).refused).toBe(true);
+  });
+});
+
+describe('SORA Polkaswap and bridge requests with FRAME AuthorizeCall', () => {
+  const sora = '7e4e32d0feafd4f9c9414b0be86373f9a1efa904809b683453a9af6856d38ad5';
+  const genesis = `0x${sora}` as const;
+  const xor = `0x0200${'00'.repeat(30)}`;
+  const val = `0x020004${'00'.repeat(29)}`;
+  const runtime = new TypeRegistry();
+  const snapshot = new Metadata(runtime, gunzipSync(readFileSync(resolve(__dirname, '../fixtures/metadata/sora-142.scale.gz'))));
+  runtime.setMetadata(snapshot, undefined, undefined, true);
+  const soraTx = expandMetadata(runtime, snapshot).tx;
+  const methods = {
+    swap: soraTx.liquidityProxy.swap(0, xor, val, {
+      WithDesiredInput: { desiredAmountIn: '100000000000000000000', minAmountOut: '50000000000000000000000' },
+    }, [], 'Disabled').toHex(),
+    bridge: soraTx.ethBridge.transferToSidechain(xor, `0x${'11'.repeat(20)}`, '10000000000000000000', 0).toHex(),
+  };
+  const prepare = (method: string) => {
+    const api = {
+      genesisHash: { toHex: () => genesis as string },
+      runtimeVersion: { specVersion: 142, transactionVersion: 134 },
+      runtimeMetadata: snapshot,
+      isReadyOrError: Promise.resolve(),
+      registry: runtime,
+    };
+    Object.assign(state.networkService.networkMap, {
+      sora: { name: 'SORA Mainnet', chainId: sora, genesisHash: genesis, ecosystem: 'substrate' },
+    });
+    Object.assign(state, { getSubstrateApiMap: { 'sora mainnet': { api } } });
+    const value = {
+      ...payload(method), genesisHash: genesis, blockHash: genesis, specVersion: '0x0000008e' as const,
+      transactionVersion: '0x00000086' as const, signedExtensions: [...runtime.signedExtensions],
+    };
+    return { api, value };
+  };
+
+  it.each(['swap', 'bridge'] as const)('admits a %s and signs the runtime payload bytes', async (kind) => {
+    const { value } = prepare(methods[kind]);
+    const result = handler.sign(url, new RequestExtrinsicSign(value), { address: pair.address } as AccountJson, kind);
+    void result.catch(() => undefined);
+    await vi.waitFor(() => expect(handler.getSignRequest(kind)).toBeDefined());
+    const review = handler.signSubject.value[0].callReview;
+    expect(review).toMatchObject({
+      status: 'decoded',
+      crossChain: kind === 'swap' ? [] : [{ call: 'ethBridge.transferToSidechain', destination: { network: 'Ethereum' } }],
+    });
+    expect(await extension.signingApprove({ id: kind })).toBe(true);
+    const bytes = runtime.createType('ExtrinsicPayload', value, { version: 4 }).toU8a(true);
+    expect(pair.verify(bytes, hexToU8a((await result).payload), pair.publicKey)).toBe(true);
+  });
+
+  it.each(['genesis', 'spec', 'tx version', 'order', 'extra', 'unavailable'])('refuses mismatched %s', async (change) => {
+    const { api, value } = prepare(methods.swap);
+    if (change === 'genesis') api.genesisHash.toHex = () => genesisHash;
+    if (change === 'spec') api.runtimeVersion.specVersion++;
+    if (change === 'tx version') api.runtimeVersion.transactionVersion++;
+    if (change === 'order') value.signedExtensions.reverse();
+    if (change === 'extra') value.signedExtensions.push('UnknownExtension');
+    if (change === 'unavailable') api.isReadyOrError = Promise.reject(new Error('Runtime not ready'));
+    await expect(handler.sign(url, new RequestExtrinsicSign(value), { address: pair.address } as AccountJson)).rejects.toThrow();
+    expect(handler.numSubstrateRequests).toBe(0);
+  });
+
+  it('waits for the waking wallet and reads the v16 default transaction extension order', async () => {
+    const { api, value } = prepare(methods.bridge);
+    const extensions = snapshot.asV14.extrinsic.signedExtensions.map(({ identifier, type, additionalSigned }) =>
+      runtime.createType('TransactionExtensionMetadataV16', { identifier, type, implicit: additionalSigned })
+    );
+    const indices = extensions.map((_, i) => runtime.createType('Compact<u32>', extensions.length - 1 - i));
+    Object.assign(api, {
+      runtimeMetadata: {
+        version: 16,
+        asV16: { extrinsic: {
+          transactionExtensions: extensions.reverse(),
+          transactionExtensionsByVersion: new Map([[runtime.createType('u8', 0), indices]]),
+        } },
+      },
+    });
+    let ready!: () => void;
+    api.isReadyOrError = new Promise<void>((resolve) => { ready = resolve; });
+    connect(false);
+    state.activateDappNetwork = vi.fn(async () => {
+      Object.assign(state.getSubstrateApiMap, { 'sora mainnet': { api } });
+    });
+    const result = handler.sign(url, new RequestExtrinsicSign(value), { address: pair.address } as AccountJson, 'cold');
+    void result.catch(() => undefined);
+    await vi.waitFor(() => expect(state.activateDappNetwork).toHaveBeenCalledWith('SORA Mainnet'));
+    expect(handler.numSubstrateRequests).toBe(0);
+    ready();
+    await vi.waitFor(() => expect(handler.getSignRequest('cold')).toBeDefined());
+    expect(await extension.signingApprove({ id: 'cold' })).toBe(true);
+    await result;
+  });
+
+  it.each(['type', 'additionalSigned'])('refuses a data-bearing AuthorizeCall %s', async (field) => {
+    const { api, value } = prepare(methods.swap);
+    const extensions = [...snapshot.asV14.extrinsic.signedExtensions];
+    const payment = extensions[extensions.length - 1];
+    const { identifier, type, additionalSigned } = extensions[0];
+    Object.assign(api, {
+      runtimeMetadata: { version: 14, asV14: { extrinsic: {
+        signedExtensions: [{ identifier, type, additionalSigned, [field]: payment.type }, ...extensions.slice(1)],
+      } } },
+    });
+    await expect(handler.sign(url, new RequestExtrinsicSign(value), { address: pair.address } as AccountJson))
+      .rejects.toThrow('Unsupported AuthorizeCall encoding');
+  });
+
+  it('rechecks runtime compatibility before obtaining the key', async () => {
+    const { api, value } = prepare(methods.bridge);
+    const result = handler.sign(url, new RequestExtrinsicSign(value), { address: pair.address } as AccountJson, 'bridge');
+    void result.catch(() => undefined);
+    await vi.waitFor(() => expect(handler.getSignRequest('bridge')).toBeDefined());
+    vi.mocked(state.keyringService.getPair).mockClear();
+    api.runtimeVersion.specVersion++;
+    expect(await extension.signingApprove({ id: 'bridge' })).toBe(false);
+    expect(state.keyringService.getPair).not.toHaveBeenCalled();
   });
 });

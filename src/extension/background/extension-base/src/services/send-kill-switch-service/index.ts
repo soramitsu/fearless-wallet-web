@@ -44,7 +44,7 @@ export class SendKillSwitchService {
     }
 
     this.state = applyRemoteSendFlags(this.state, raw);
-    await this.storage.write(this.state).catch((error) => console.warn('Failed to remember send kill switch', error));
+    await this.storage.write(this.state).catch(() => console.warn('Failed to remember send kill switch'));
 
     return this.state;
   }

@@ -25,10 +25,10 @@ export default class Accounts implements InjectedAccounts {
       .then((subId): void => {
         id = subId;
       })
-      .catch(console.error);
+      .catch(() => console.error('Could not subscribe to the wallet accounts'));
 
     return (): void => {
-      if (id) sendRequest('pub(accounts.unsubscribe)', { id }).catch(console.error);
+      if (id) sendRequest('pub(accounts.unsubscribe)', { id }).catch(() => console.error('Could not unsubscribe from the wallet accounts'));
     };
   }
 }

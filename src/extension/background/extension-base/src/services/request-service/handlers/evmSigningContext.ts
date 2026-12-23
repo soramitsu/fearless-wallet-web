@@ -3,6 +3,7 @@ import { isEthereumAddress } from '@polkadot/util-crypto';
 import type State from '@extension-base/background/handlers/State';
 import type { EvmRequestPayload, EvmSigningContext } from '@extension-base/services/request-service/types';
 import { evmMessageBytes } from '@/util/evmMessageBytes';
+import { MobileTransactionUnconfirmedError } from '@/util/evmTransaction';
 import { evmTypedData } from '@/util/evmTypedData';
 
 // RPC methods define parameter positions. An address-shaped message must never
@@ -109,17 +110,25 @@ function captureCurrentEvmSigningContext(
   };
 }
 
-export function validateEvmSigningContext(state: State, request: EvmRequestPayload): void {
+export function validateEvmSigningContext(state: State, request: EvmRequestPayload, reportedHash?: string): void {
   const current = captureCurrentEvmSigningContext(state, request.url, request.method, request.data);
+  const providerChanged = current.network.provider !== request.network.provider;
   if (
-    JSON.stringify(current) !==
+    JSON.stringify({ ...current, network: { ...current.network, provider: undefined } }) !==
     JSON.stringify({
       authorizationRevision: request.authorizationRevision,
       ...(request.mobileSession ? { mobileSession: request.mobileSession } : {}),
       account: request.account,
-      network: request.network,
+      network: { ...request.network, provider: undefined },
     })
   ) {
+    throw new Error('EVM signing context changed; request approval again');
+  }
+  // Only expose a reported hash if the site, account, network and mobile
+  // session still match. A changed provider can no longer prove submission.
+  if (providerChanged) {
+    if (reportedHash && request.mobileSession && request.method === 'eth_sendTransaction')
+      throw new MobileTransactionUnconfirmedError(reportedHash);
     throw new Error('EVM signing context changed; request approval again');
   }
 }

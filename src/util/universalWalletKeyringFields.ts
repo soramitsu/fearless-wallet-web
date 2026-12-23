@@ -1,4 +1,5 @@
 import type { UniversalWalletKeyringLegacyFields } from '@/util/universalWalletKeyringMeta';
+import type { IrohaKeyAlgorithm } from '@/util/iroha';
 import { deriveBitcoinReceiveAddress } from '@/util/bitcoinKeyring';
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { deriveSolanaAddress } from '@/util/solanaKeyring';
@@ -22,7 +23,7 @@ type UniversalWalletNetworkFields = Partial<UniversalWalletDerivedKeyringFields>
 
 const networkFields: Record<
   UniversalWalletPasswordNetwork,
-  { keys: (keyof UniversalWalletDerivedKeyringFields)[]; derive: (mnemonic: string, passphrase: string) => UniversalWalletNetworkFields }
+  { keys: (keyof UniversalWalletDerivedKeyringFields)[]; derive: (mnemonic: string, passphrase: string, algorithm: IrohaKeyAlgorithm) => UniversalWalletNetworkFields }
 > = {
   bitcoin: {
     keys: ['bitcoinAddress'],
@@ -48,8 +49,8 @@ const networkFields: Record<
   },
   iroha: {
     keys: ['irohaAddress', 'irohaPublicKeyHex'],
-    derive: (mnemonic, passphrase) => {
-      const iroha = deriveIrohaAddress({ mnemonic, network: 'taira', passphrase });
+    derive: (mnemonic, passphrase, algorithm) => {
+      const iroha = deriveIrohaAddress({ mnemonic, network: 'taira', passphrase, algorithm });
 
       return { irohaAddress: iroha.address, irohaPublicKeyHex: iroha.publicKeyHex };
     },
@@ -60,9 +61,10 @@ const networkFields: Record<
 function deriveUniversalWalletNetworkFields(
   network: UniversalWalletPasswordNetwork,
   mnemonic: string,
-  passphrase = ''
+  passphrase = '',
+  irohaAlgorithm: IrohaKeyAlgorithm = 'ed25519'
 ): UniversalWalletNetworkFields {
-  return networkFields[network].derive(mnemonic, passphrase);
+  return networkFields[network].derive(mnemonic, passphrase, irohaAlgorithm);
 }
 
 function universalWalletNetworkKeys(network: UniversalWalletPasswordNetwork): (keyof UniversalWalletDerivedKeyringFields)[] {
@@ -76,12 +78,13 @@ function universalWalletNetworkKeys(network: UniversalWalletPasswordNetwork): (k
 function deriveUniversalWalletKeyringFields(
   mnemonic: string,
   passphrase = '',
-  legacyNetworks: readonly UniversalWalletPasswordNetwork[] = []
+  legacyNetworks: readonly UniversalWalletPasswordNetwork[] = [],
+  irohaAlgorithm: IrohaKeyAlgorithm = 'ed25519'
 ): UniversalWalletDerivedKeyringFields {
   return Object.assign(
     {},
     ...UNIVERSAL_WALLET_PASSWORD_NETWORKS.map((network) =>
-      deriveUniversalWalletNetworkFields(network, mnemonic, legacyNetworks.includes(network) ? '' : passphrase)
+      deriveUniversalWalletNetworkFields(network, mnemonic, legacyNetworks.includes(network) ? '' : passphrase, irohaAlgorithm)
     )
   ) as UniversalWalletDerivedKeyringFields;
 }

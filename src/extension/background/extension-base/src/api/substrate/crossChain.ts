@@ -1,7 +1,10 @@
+import { previousSendResponse, type ReportTransfer } from '@extension-base/api/previousSend';
 import { signExtrinsic } from '@extension-base/api/substrate/shared/signExtrinsic';
+import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { getPrecisionValue } from '@extension-base/api/substrate';
 import { BasicTxErrorCode, TransferErrorCode, type BasicTxResponse } from '@extension-base/background/types/types';
-import { storage } from '@extension-base/stores/Storage';
+import { sendsInDoubtLedger } from '@extension-base/api/substrate/shared/sendsInDoubt';
+import { forgetOnceShown, NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import type { CrossChainProps, MakeCrossChainProps } from '@extension-base/api/substrate/types';
 import type State from '@extension-base/background/handlers/State';
 import type { KeyringPair } from '@subwallet/keyring/types';
@@ -18,18 +21,16 @@ import { assertOriginExecutes, type DryRunApi } from '@/cross-chain/originDryRun
 import { validateReviewedCrossChainRequest } from '@/cross-chain/requestValidation';
 import { createCrossChainQuoteFingerprint } from '@/cross-chain/quoteFingerprint';
 import { connectedSubstrateApi } from '@/cross-chain/runtimeConnection';
+import { sendAndTrackExtrinsic, type TrackableExtrinsic, type TrackedSendOutcome } from '@/cross-chain/trackedSend';
 import {
-  CROSS_CHAIN_EXTRINSIC_INVALID,
-  normalizeExtrinsicHash,
-  sendAndTrackExtrinsic,
-  type TrackableExtrinsic,
-  type TrackedSendOutcome,
-} from '@/cross-chain/trackedSend';
-import {
-  CrossChainPreviousSendUnresolvedError,
-  CrossChainSendLedger,
-  type CrossChainSendRecord,
+  assertNoUnresolvedSend,
+  assertSendAvailable,
+  sendOriginKey,
+  settlesSendRecord,
+  signedSendRecord,
+  type CrossChainSendLedger,
   type CrossChainSendResolutionApi,
+  type SendOrigin,
 } from '@/cross-chain/sendLedger';
 
 export type CrossChainQuote = {
@@ -42,10 +43,7 @@ export type CrossChainQuote = {
 };
 
 /** Cross-chain sends whose outcome is not known yet, kept in wallet storage across background restarts. */
-export const crossChainSendLedger = new CrossChainSendLedger({
-  load: async () => (await storage.get(['crossChainSendsInDoubt'])).crossChainSendsInDoubt,
-  save: (records) => storage.set({ crossChainSendsInDoubt: records }),
-});
+export const crossChainSendLedger = sendsInDoubtLedger;
 
 function maximum(left: FPNumber, right: FPNumber): FPNumber {
   return left.gte(right) ? left : right;
@@ -229,87 +227,47 @@ export async function estimateCrossChainFee(props: CrossChainProps, state: State
 }
 
 /**
- * Refuses a send while an earlier send of the same route from the same account may still be included. A previous send
- * whose nonce was used is reported once, with its hash, and then forgotten: it is final, and the user must check it
- * before sending again.
+ * Refuses a send while an earlier send from the same account on the origin chain, by any route (another cross-chain
+ * route, a direct transfer, a SORA operation), may still be included. It would take the next nonce, and both could be
+ * included. A previous send whose nonce was used is reported once, with its hash, and then forgotten: it is final, and
+ * the user must check it before sending again.
  */
 export async function assertNoUnresolvedCrossChainSend(
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: unknown,
-  ledger: CrossChainSendLedger = crossChainSendLedger
+  ledger: CrossChainSendLedger = crossChainSendLedger,
+  report?: ReportTransfer
 ): Promise<void> {
-  const previous = await ledger.inspect(address, routeId, api as CrossChainSendResolutionApi);
-  if (previous.state === 'none') return;
-  if (previous.state === 'consumed') await ledger.clear(address, routeId, previous.record.hash);
-
-  throw new CrossChainPreviousSendUnresolvedError(previous.record.hash);
+  await assertNoUnresolvedSend(
+    ledger,
+    origin,
+    api as CrossChainSendResolutionApi,
+    'cross_chain_previous_send_unresolved',
+    (error) => report?.(previousSendResponse(error, TransferErrorCode.CROSSCHAIN_ERROR))
+  );
 }
 
 /**
- * What the transfer form checks before it offers to send: no send of this account is running and no earlier send of
- * this route may still be included. A previous send that is already final is reported by the send itself.
+ * What the transfer form checks before it offers to send: no send of this account on the origin chain is running and
+ * no earlier send from it there, by any route, may still be included. A previous send that is already final is
+ * reported by the send itself.
  */
 export async function assertCrossChainSendAvailable(
-  { address, routeId }: { address: string; routeId: string },
+  origin: SendOrigin,
   api: unknown,
   ledger: CrossChainSendLedger = crossChainSendLedger
 ): Promise<void> {
-  if (ledger.isSending(address)) throw new Error('cross_chain_send_in_progress');
-
-  const previous = await ledger.inspect(address, routeId, api as CrossChainSendResolutionApi);
-  if (previous.state === 'pending') throw new Error('cross_chain_previous_send_unresolved');
+  await assertSendAvailable(
+    ledger,
+    origin,
+    api as CrossChainSendResolutionApi,
+    'cross_chain_send_in_progress',
+    'cross_chain_previous_send_unresolved'
+  );
 }
 
-type SignedExtrinsic = CrossChainQuote['extrinsic'];
-
-/** The current head of the origin chain, read twice at most. */
-async function originHead(api: CrossChainSendResolutionApi): Promise<number> {
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    try {
-      const head = (await api.rpc.chain.getHeader()).number.toNumber();
-      if (Number.isSafeInteger(head) && head >= 0) return head;
-    } catch {
-      // Read it once more below.
-    }
-  }
-
-  // Recorded without its expiry, a mortal extrinsic that never lands would keep the route blocked until the account
-  // sends something else on this chain. Nothing has been sent yet, so the send stops here instead.
-  throw new Error('cross_chain_send_record_unavailable');
-}
-
-async function sendRecordFor(
-  props: MakeCrossChainProps,
-  address: string,
-  extrinsic: SignedExtrinsic,
-  api: CrossChainSendResolutionApi
-): Promise<CrossChainSendRecord> {
-  let expiresAtBlock: number | null = null;
-
-  if (extrinsic.era.isMortalEra) {
-    // The signing header is at or before this head, so the extrinsic dies no later than one period after it.
-    expiresAtBlock = (await originHead(api)) + extrinsic.era.asMortalEra.period.toNumber();
-  }
-
-  return {
-    address,
-    routeId: props.routeId,
-    originNet: props.originNet,
-    nonce: extrinsic.nonce.toNumber(),
-    hash: normalizeExtrinsicHash(extrinsic.hash.toHex()),
-    expiresAtBlock,
-    recordedAt: Date.now(),
-  };
-}
-
-/**
- * Whether an outcome settles the journal record: the extrinsic reached a block, or the node refused it outright. An
- * unknown outcome does not, and neither does a pool `Invalid` (CROSS_CHAIN_EXTRINSIC_INVALID): the record stays until
- * the nonce moves or the mortality passes, at most one mortal period.
- */
-export function settlesCrossChainSendRecord(outcome: TrackedSendOutcome): boolean {
-  return outcome.kind === 'included' || (outcome.kind === 'failed' && outcome.reason !== CROSS_CHAIN_EXTRINSIC_INVALID);
-}
+/** Whether an outcome settles the journal record; see `settlesSendRecord`. */
+export const settlesCrossChainSendRecord: (outcome: TrackedSendOutcome) => boolean = settlesSendRecord;
 
 export function crossChainSendResponse(outcome: TrackedSendOutcome): BasicTxResponse {
   if (outcome.kind === 'included') return { status: true, transactionHash: outcome.hash };
@@ -338,10 +296,19 @@ export function crossChainSendResponse(outcome: TrackedSendOutcome): BasicTxResp
   };
 }
 
+/** The account on the origin chain, as the send gate sees it. */
+export function crossChainSendOrigin(
+  address: string,
+  { execution, originNet }: Pick<CrossChainProps, 'execution' | 'originNet'>
+): SendOrigin {
+  return { address, genesis: execution.originChainId, network: originNet };
+}
+
 /**
  * Signs and sends one reviewed cross-chain transfer and resolves with its outcome, which is also passed to the
  * callback: included (with the hash), failed, or unknown (with the hash) when it may still be included. One send runs
- * per account at a time, and a route whose previous send is unresolved is refused.
+ * per account and origin chain at a time, and a send is refused while an earlier one from the account on that chain,
+ * by any route, is unresolved.
  */
 export async function makeCrossChain(
   props: MakeCrossChainProps,
@@ -349,7 +316,7 @@ export async function makeCrossChain(
   ledger: CrossChainSendLedger = crossChainSendLedger
 ): Promise<BasicTxResponse> {
   const address = state.keyringService.getSubstrateAddress(props.from);
-  const release = ledger.beginSend(address);
+  const release = ledger.beginSend(sendOriginKey(crossChainSendOrigin(address, props)));
 
   try {
     return await signAndTrackCrossChain(props, state, address, ledger);
@@ -365,11 +332,13 @@ async function signAndTrackCrossChain(
   ledger: CrossChainSendLedger
 ): Promise<BasicTxResponse> {
   const { isMobile, callback } = props;
+  // Captured before the first await: a reset, lock or new authentication from here on stops the send.
+  const sessionGuard = captureWalletResetGuard(state);
 
   await refreshCrossChainOriginBalance(props, state);
   const initial = assertReviewedRouteAndAccount(props, state);
   await initial.apiProps.api?.isReady;
-  await assertNoUnresolvedCrossChainSend({ address, routeId: props.routeId }, initial.apiProps.api, ledger);
+  await assertNoUnresolvedCrossChainSend(crossChainSendOrigin(address, props), initial.apiProps.api, ledger, callback);
   const initialQuote = await estimateCrossChainQuote(props, state);
   assertConfirmedQuote(props, initialQuote, state);
   let guardedQuote = initialQuote;
@@ -411,19 +380,35 @@ async function signAndTrackCrossChain(
   );
 
   // Written before the extrinsic leaves the wallet; without it the send does not happen.
-  const record = await sendRecordFor(props, address, extrinsic, initial.apiProps.api as unknown as CrossChainSendResolutionApi);
+  const record = await signedSendRecord(
+    { address, routeId: props.routeId, originNet: props.originNet },
+    extrinsic,
+    initial.apiProps.api as unknown as CrossChainSendResolutionApi,
+    'cross_chain_send_record_unavailable'
+  );
   await ledger.record(record);
-
-  const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic);
-  if (settlesCrossChainSendRecord(outcome)) {
-    await ledger.clear(address, props.routeId, record.hash).catch((error: unknown) => {
-      // The record stays and is resolved from the chain on the next send of this route.
-      console.warn('Unable to clear a resolved cross-chain send record', error);
-    });
+  try {
+    // The journal write can outlast a lock or reset. The signed extrinsic leaves only from the session that signed it.
+    sessionGuard();
+  } catch (error) {
+    // It never left the wallet, so its record would only block this route until it expires.
+    await ledger.clear(address, props.routeId, record.hash).catch(() => undefined);
+    throw error;
   }
 
+  const outcome = await sendAndTrackExtrinsic(extrinsic as unknown as TrackableExtrinsic);
   const response = crossChainSendResponse(outcome);
-  callback?.(response);
+
+  // After a success the record stays until a page has shown it. Otherwise the next send says that this one was included.
+  const shown = callback?.(response);
+  if (settlesCrossChainSendRecord(outcome)) {
+    await forgetOnceShown(outcome.kind === 'included' ? shown : NOTHING_TO_TELL, () =>
+      ledger.clear(address, props.routeId, record.hash).catch(() => {
+        // The record stays and is resolved from the chain on the next send of this route.
+        console.warn('Unable to clear a resolved cross-chain send record');
+      })
+    );
+  }
 
   return response;
 }

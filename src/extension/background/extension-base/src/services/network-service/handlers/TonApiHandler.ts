@@ -27,8 +27,8 @@ export class TonApiHandler {
       };
 
       return true;
-    } catch (error) {
-      console.error('[TON] Failed to set up the TON provider:', error);
+    } catch {
+      console.error('[TON] Failed to set up the TON provider');
 
       return false;
     }

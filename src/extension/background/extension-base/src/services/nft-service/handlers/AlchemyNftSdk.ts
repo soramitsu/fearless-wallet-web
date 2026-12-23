@@ -11,9 +11,11 @@ import type {
 } from '@extension-base/services/nft-service/types';
 import type State from '@extension-base/background/handlers/State';
 import { isSameString } from '@/helpers';
+import { withRequestTimeout } from '@/util/endpointFailover';
 
 const DEFAULT_ALCHEMY_API_KEY = 'demo';
 const ALCHEMY_NFT_API_VERSION = 'v3';
+const ALCHEMY_REQUEST_TIMEOUT_MS = 20_000;
 const IPFS_GATEWAY_URL = 'https://ipfs.io';
 
 type FetchLike = (input: string | URL, init?: RequestInit) => Promise<Response>;
@@ -44,6 +46,23 @@ const sanitizeMediaUrl = (value?: string) => {
 
 const firstSafeMediaUrl = (...values: (string | undefined)[]) => values.map(sanitizeMediaUrl).find(Boolean);
 
+async function loadPages<Page extends { pageKey?: string }, Item>(
+  read: (pageKey?: string) => Promise<Page>,
+  items: (page: Page) => Item[]
+): Promise<Item[]> {
+  const result: Item[] = [];
+  const seen = new Set<string>();
+  let cursor: string | undefined;
+  do {
+    const page = await read(cursor);
+    result.push(...items(page));
+    cursor = page.pageKey;
+    if (cursor && seen.has(cursor)) throw new Error('Repeated NFT pagination cursor');
+    if (cursor) seen.add(cursor);
+  } while (cursor);
+  return result;
+}
+
 export default class AlchemyNftController {
   timespan: Record<string, number>;
   private readonly apiKey: string;
@@ -69,18 +88,20 @@ export default class AlchemyNftController {
     );
   }
 
-  getNfts(address: string) {
+  getNfts(address: string, pageKey?: string, excludeFilters = this.nftService.excludeFilters(address)) {
     return this.request<AlchemyOwnedNftsResponse>('getNFTsForOwner', {
       owner: address,
-      excludeFilters: this.nftService.excludeFilters(address),
+      pageKey,
+      excludeFilters,
       withMetadata: true,
     });
   }
 
-  getCollectionsForOwner(address: string) {
+  getCollectionsForOwner(address: string, pageKey?: string, excludeFilters = this.nftService.excludeFilters(address)) {
     return this.request<AlchemyContractsForOwnerResponse>('getContractsForOwner', {
       owner: address,
-      excludeFilters: this.nftService.excludeFilters(address),
+      pageKey,
+      excludeFilters,
     });
   }
 
@@ -102,33 +123,28 @@ export default class AlchemyNftController {
   }
 
   async getCollectionPage(contract: string, address: string, pageKey?: string): Promise<AvailableNftResponse> {
-    try {
-      const nfts = await this.request<AlchemyNftsForContractResponse>('getNFTsForContract', {
-        contractAddress: contract,
-        pageKey,
-        withMetadata: true,
-      });
-      const ids = this.nftService.nftMap[address]?.[this.chainId]?.[contract]?.ownedNfts.map((el) => el.id) ?? [];
-      const fearlessNft: FearlessNft[] = [];
+    const page = await this.request<AlchemyNftsForContractResponse>('getNFTsForContract', {
+      contractAddress: contract,
+      pageKey,
+      withMetadata: true,
+    });
+    const collections = Object.values(this.nftService.nftMap[address.toLowerCase()]?.[this.chainId] ?? {});
+    const owned = new Set(collections
+      .filter((collection) => isSameString(collection.address, contract))
+      .flatMap((collection) => collection.ownedNfts.map(({ id }) => id)));
 
-      for (const nft of nfts.nfts) {
-        if (ids.some((id) => id === nft.tokenId)) continue;
-
-        fearlessNft.push(this.convertNft(nft));
-      }
-
-      return { nfts: fearlessNft, pageKey: nfts.pageKey };
-    } catch (e) {
-      console.info(e);
-
-      return { nfts: [], pageKey: undefined };
-    }
+    return {
+      nfts: page.nfts.filter(({ tokenId }) => !owned.has(tokenId)).map((nft) => this.convertNft(nft)),
+      pageKey: page.pageKey,
+    };
   }
 
   async fetchNftsForWallet(ownerAddress: string): Promise<NftState> {
+    // Each pagination cursor belongs to the query that produced it.
+    const filters = [...this.nftService.excludeFilters(ownerAddress)];
     const [ownedNfts, collections] = await Promise.all([
-      this.getNfts(ownerAddress),
-      this.getCollectionsForOwner(ownerAddress),
+      loadPages((key) => this.getNfts(ownerAddress, key, filters), (page) => page.ownedNfts),
+      loadPages((key) => this.getCollectionsForOwner(ownerAddress, key, filters), (page) => page.contracts),
     ]);
 
     const network = Object.values(this.state.networkService.networkMap).find(({ chainId }) =>
@@ -137,9 +153,23 @@ export default class AlchemyNftController {
 
     const ownedCollections: NftState = {};
 
-    for (const nft of ownedNfts.ownedNfts) {
-      const contractAddress = nft.contract.address;
-      const collection = collections.contracts.find((contract) => isSameString(contract.address, contractAddress));
+    // Preserve a positive spam flag even if deduplication drops the record that supplied it.
+    const spamContracts = new Set<string>();
+    for (const item of collections) if (item.isSpam) spamContracts.add(item.address.toLowerCase());
+    for (const { contract } of ownedNfts) if (contract.isSpam) spamContracts.add(contract.address.toLowerCase());
+
+    const metadata = new Map(collections.map((item) => [item.address.toLowerCase(), item]));
+    const addresses = new Map<string, string>();
+    const seen = new Set<string>();
+
+    for (const nft of ownedNfts) {
+      const key = nft.contract.address.toLowerCase();
+      const token = `${key}:${nft.tokenId}`;
+      if (seen.has(token)) continue;
+      seen.add(token);
+      const contractAddress = addresses.get(key) ?? nft.contract.address;
+      addresses.set(key, contractAddress);
+      const collection = metadata.get(key);
 
       if (!ownedCollections[contractAddress]) {
         ownedCollections[contractAddress] = {
@@ -151,7 +181,7 @@ export default class AlchemyNftController {
             nft.contract.name ??
             '',
           address: collection?.address ?? contractAddress,
-          isSpam: collection?.isSpam ?? nft.contract.isSpam,
+          isSpam: spamContracts.has(key) || (collection?.isSpam ?? nft.contract.isSpam),
           image: firstSafeMediaUrl(
             collection?.image?.cachedUrl,
             collection?.openSeaMetadata?.imageUrl,
@@ -207,18 +237,21 @@ export default class AlchemyNftController {
       }
     }
 
-    const response = await this.fetchFn(url, {
-      headers: {
-        'Alchemy-Ethers-Sdk-Method': endpoint,
-      },
-    });
+    return withRequestTimeout(async (signal) => {
+      const response = await this.fetchFn(url, {
+        signal,
+        headers: {
+          'Alchemy-Ethers-Sdk-Method': endpoint,
+        },
+      });
 
-    if (!response.ok) {
-      const body = await response.text().catch(() => '');
+      if (!response.ok) {
+        const body = await response.text().catch(() => '');
 
-      throw new Error(`Alchemy NFT ${endpoint} failed with ${response.status}: ${body.slice(0, 200)}`);
-    }
+        throw new Error(`Alchemy NFT ${endpoint} failed with ${response.status}: ${body.slice(0, 200)}`);
+      }
 
-    return response.json() as Promise<T>;
+      return response.json() as Promise<T>;
+    }, ALCHEMY_REQUEST_TIMEOUT_MS, () => new Error(`Alchemy NFT ${endpoint} timed out`));
   }
 }

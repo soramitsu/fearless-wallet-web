@@ -1,4 +1,5 @@
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { PORT_EXTENSION } from '@extension-base/defaults';
 import type { Port } from '@extension-base/background/types/types';
 import type { LegacyExposureRecord } from '@extension-base/services/legacy-exposure-service';
 
@@ -191,7 +192,7 @@ async function startBackground() {
   };
   registerBackgroundListeners(api as unknown as typeof chrome, backgroundReady);
   const send = (id: string, message = 'pri(keyring.hasMasterPassword)') => {
-    const port = { onMessage: event(), onDisconnect: event(), postMessage: vi.fn((data) => answered.push(data)) };
+    const port = { name: PORT_EXTENSION, onMessage: event(), onDisconnect: event(), postMessage: vi.fn((data) => answered.push(data)) };
     api.runtime.onConnect.emit(port as unknown as Port);
     port.onMessage.emit({ id, message, request: null });
   };

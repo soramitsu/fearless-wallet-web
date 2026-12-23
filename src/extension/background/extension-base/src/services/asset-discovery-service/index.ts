@@ -230,8 +230,7 @@ export class AssetDiscoverySweepService implements AssetDiscoveryService {
     // discovery inputs. Testnets are included only by explicit caller opt-in.
     const registry = this.options
       .getRegistryNetworks()
-      // `disabled` is presentation/activation state, not a discovery veto. In
-      // particular, production Nexus starts disabled until a user pins it.
+      // Discovery includes disabled mainnets so previously hidden funds remain discoverable.
       .filter((network) => includeTestnets || !isTestnet(network))
       .sort((left, right) => `${left.ecosystem}:${left.chainId}`.localeCompare(`${right.ecosystem}:${right.chainId}`));
     const registrySignature = getAssetDiscoveryRegistrySignature(registry);

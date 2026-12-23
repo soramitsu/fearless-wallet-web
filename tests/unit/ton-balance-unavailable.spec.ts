@@ -112,6 +112,31 @@ describe('TON balance of a wallet updated from 3.0.5', () => {
     vi.spyOn(console, 'info').mockImplementation(() => undefined);
   });
 
+  it('keeps a failed jetton disabled across restarts until its next successful scan', async () => {
+    const { service } = await upgradedFrom305({ globalId: -239, getAccount: async () => ({ balance: 0n }) });
+    const master = new Address(0, Buffer.alloc(32, 3)).toString();
+    const other = new Address(0, Buffer.alloc(32, 4)).toString();
+    const update = (id: string, state: APIItemState) => service.setBalanceItem(tonMainnet.name, {
+      id, state, symbol: 'test', precision: 6, total: '7', transferable: '7',
+      walletAddress: new Address(0, Buffer.alloc(32, id === master ? 5 : 6)),
+    }, TON_ADDRESS);
+    const reload = async () => {
+      await service.deleteBalanceStore(tonMainnet.name, { id: 'never-cached' }, TON_ADDRESS);
+      service.balanceMap[TON_ADDRESS] = [];
+      await service.hydrateBalanceStorage([TON_ADDRESS]);
+      return service.balanceMap[TON_ADDRESS].flatMap(({ balances }) => balances);
+    };
+
+    update(master, APIItemState.READY);
+    update(master, APIItemState.ERROR);
+    update(other, APIItemState.READY);
+    const rows = await reload();
+    expect(rows.find(({ id }) => id === master)).toMatchObject({ state: APIItemState.ERROR, total: '7' });
+    expect(rows.find(({ id }) => id === other)).toMatchObject({ state: APIItemState.READY });
+    update(master, APIItemState.READY);
+    expect((await reload()).find(({ id }) => id === master)).toMatchObject({ state: APIItemState.READY });
+  });
+
   it('comes from the registry node, as in 3.0.5, while TI answers as testnet', async () => {
     const { refresh } = await upgradedFrom305({
       globalId: -239,

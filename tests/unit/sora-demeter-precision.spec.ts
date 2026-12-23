@@ -44,10 +44,17 @@ function fixture(poolPrecision = 6, rewardPrecision = 8) {
   vi.spyOn(client, 'submit').mockResolvedValue();
   const poolAsset = { address: POOL, decimals: poolPrecision, symbol: 'POOL', name: 'Pool token', isMintable: false };
   const rewardAsset = { ...poolAsset, address: REWARD, decimals: rewardPrecision };
-  return { client, poolAsset, rewardAsset };
+  return { client, poolAsset, rewardAsset, poolRows };
 }
 
 describe('Demeter amounts preserve their asset units', () => {
+  it('preserves a deposit rate smaller than the default display precision', async () => {
+    const { client, poolRows } = fixture();
+    poolRows[0].depositFee = '123456789';
+    const [pool] = await firstValueFrom(await client.demeterFarming.getPoolsObservable());
+    expect(String(pool.depositFee)).toBe('0.000000000123456789');
+  });
+
   it('rejects a position if the selected account changes while its asset precision loads', async () => {
     const { client } = fixture();
     const pending = firstValueFrom(client.demeterFarming.getAccountPoolsObservable());
@@ -79,7 +86,7 @@ describe('Demeter amounts preserve their asset units', () => {
       expect(pool.totalTokensInPool.toString()).toBe('2');
       expect(pool.rewards.toString()).toBe('3');
       expect(pool.rewardsToBeDistributed.toString()).toBe('4');
-      expect(pool.depositFee).toBe(0.01);
+      expect(pool.depositFee).toBe('0.01');
     }
   });
 

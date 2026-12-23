@@ -1,5 +1,6 @@
+import type { Raw } from 'vue';
 import type { AvailableNftState, ChainNftState } from '@extension-base/services/nft-service/types';
-import type { AccountJson, TokenGroup } from '@extension-base/background/types/types';
+import type { AccountJson, BalanceJson, TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkScanState } from '@extension-base/api/evm/types';
 import type { AssetDiscoveryProgress } from '@extension-base/services/asset-discovery-service';
 import type { SelectedWallet, SelectedNetworks, AutoSelectNode, HiddenAssets, AssetPreferences } from './types';
@@ -13,6 +14,7 @@ export type State = {
   selectedNetworks: SelectedNetworks;
   accounts: AccountJson[];
   balances: TokenGroup[];
+  pendingBalance: Raw<BalanceJson> | null;
   networkScanStates: Record<NetworkName, NetworkScanState>;
   /** How far the search of every network for the wallets' tokens is; unknown until the background has said. */
   discoveryProgress: AssetDiscoveryProgress | null;
@@ -39,6 +41,7 @@ export const state = (): State => {
     selectedFiat: 'usd',
     selectedNetworks: accountController.getNetworkFilters(),
     balances: [],
+    pendingBalance: null,
     networkScanStates: {},
     discoveryProgress: null,
     nfts: {},

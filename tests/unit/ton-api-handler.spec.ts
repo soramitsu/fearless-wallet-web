@@ -89,6 +89,37 @@ const requestedPaths = (fetchFn: ReturnType<typeof tiServer>) =>
   fetchFn.mock.calls.map(([input, init]) => `${init?.method ?? 'GET'} ${new URL(input).pathname}`);
 
 describe('TON provider selection', () => {
+  it('keeps custom network names, node credentials and account paths out of diagnostics', async () => {
+    const network = {
+      ...tonMainnet,
+      name: 'private-network-label',
+      nodes: [{ name: 'Custom', url: 'https://node.example/private-route?key=fixture' }],
+    } as NetworkJson;
+    const { logger, ton } = router({
+      ...mainnetTi(),
+      [`GET ${BALANCE_PATH}`]: { status: 200, body: null },
+    }, { network });
+
+    // An invalid response includes the account path in its provider error.
+    await expect(ton.getAccountBalance(ADDRESS)).resolves.toMatchObject({ balance: 42_000_000_000n });
+    expect(logger.info.mock.calls).toEqual([[`[TON] TON Mainnet: using ${TI} (verified ton:mainnet)`]]);
+    expect(logger.warn.mock.calls).toEqual([[
+      '[TON] TON Mainnet: using the registry node [custom endpoint] instead of TI (TI failed a request). ' +
+        'Fallback set by UNIVERSAL_WALLET_TON_PROVIDER.registryNodeFallback.',
+    ]]);
+  });
+
+  it('does not relay arbitrary service-info failures into the fallback message', async () => {
+    const { logger, ton } = router({}, {
+      fetchFn: async () => { throw new Error('HTTP 404 private details'); },
+    });
+    await expect(ton.getAccountBalance(ADDRESS)).resolves.toMatchObject({ balance: 42_000_000_000n });
+    expect(logger.warn.mock.calls).toEqual([[
+      `[TON] TON Mainnet: using the registry node ${TONAPI} instead of TI (TI verification failed). ` +
+        'Fallback set by UNIVERSAL_WALLET_TON_PROVIDER.registryNodeFallback.',
+    ]]);
+  });
+
   it('serves TON mainnet from the registry node, and says so, while TI is the testnet indexer deployed today', async () => {
     const { fetchFn, logger, node, ton } = router(deployedTi);
 

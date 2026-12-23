@@ -64,5 +64,5 @@ export function walletResetMutation(current: Record<string, unknown>, livePairs:
   const publicRecords = Object.keys(current).filter((key) => /^(address|contract):0x[0-9a-f]*/.test(key));
   // TON ciphertext, existing recovery entries and unrecognized inert records
   // remain intact. The new password can recover TON with the previous password.
-  return { entries, remove: [...consumed, ...publicRecords, ...(VAULT_KEY in current ? [VAULT_KEY] : []), 'keyring', 'legacyPasswordPrompt'] };
+  return { entries, remove: [...consumed, ...publicRecords, ...(VAULT_KEY in current ? [VAULT_KEY] : []), 'keyring', 'legacyPasswordPrompt', 'hashiTransfers'] };
 }

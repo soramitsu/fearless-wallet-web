@@ -6,7 +6,7 @@ import {
   type SolanaTokenBalance,
   type SolanaTokenMetadata,
 } from '@extension-base/services/solana-indexer-service';
-import { createClusterBoundSolanaRpcClient } from '@extension-base/services/solana-rpc-service';
+import { createSolanaPortfolioRpc } from '@extension-base/services/solana-rpc-service';
 import { getSolanaNetworkKind, getSolanaRpcUrls } from '@extension-base/api/solana/transfer';
 import { reconcileSuccessfulDynamicScan } from './reconcileSuccessfulScan';
 import { createSolanaRpcBalanceClient } from './solanaRpcBalances';
@@ -17,16 +17,24 @@ import type { FetchBalancePayload } from '@extension-base/background/types/types
 import type { NetworkJson } from '@extension-base/types';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { isSameString } from '@/helpers';
-import { withTimeout } from '@/util/endpointFailover';
+import { withRequestTimeout } from '@/util/endpointFailover';
+import { deriveAssociatedTokenAddress, SPL_TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS } from '@/util/solanaAddress';
 
 type SolanaBalanceClient = Pick<SolanaIndexerClient, 'getBalances'> &
-  Partial<Pick<SolanaIndexerClient, 'getTokenMetadataBatch' | 'verifyServiceInfo'>>;
+  Partial<Pick<SolanaIndexerClient, 'getTokenMetadataBatch' | 'verifyServiceInfo'>> & {
+    // Reads token accounts by address (solanaRpcBalances.ts). Null where an account is closed or not a token account.
+    getTokenAccounts?: (addresses: string[]) => Promise<Array<SolanaTokenBalance | null>>;
+  };
 type SolanaTokenMetadataByMint = Record<string, SolanaTokenMetadata | undefined>;
 
 const SOLANA_FALLBACK_NETWORK = 'Solana';
 const SOLANA_FALLBACK_ASSET_ID = 'SOL';
 const SOLANA_FALLBACK_ICON = 'solana';
-const SOLANA_FUNDS_PROBE_TIMEOUT_MS = 6_000;
+// The cold mainnet path can take over six seconds to verify both token programs.
+// A positive native balance still returns immediately, and expiry never means empty.
+const SOLANA_FUNDS_PROBE_TIMEOUT_MS = 12_000;
+// SPL and Token-2022 amounts are u64. A mint's supply is one too, so no total of a mint's accounts can be larger.
+const U64_MAX = (1n << 64n) - 1n;
 
 export default class SolanaBalanceService {
   private serviceInfoVerified = false;
@@ -45,7 +53,7 @@ export default class SolanaBalanceService {
     return (
       this.injectedClient ??
       createSolanaRpcBalanceClient(
-        createClusterBoundSolanaRpcClient({ network: getSolanaNetworkKind(network), rpcUrls: getSolanaRpcUrls(network) })
+        createSolanaPortfolioRpc({ network: getSolanaNetworkKind(network), rpcUrls: getSolanaRpcUrls(network) })
       )
     );
   }
@@ -67,22 +75,37 @@ export default class SolanaBalanceService {
     if (!network) return 'unknown';
 
     try {
-      const client = this.clientFor(network);
-
-      return await withTimeout(
-        (async (): Promise<UniversalWalletFunds> => {
-          await this.ensureServiceInfoVerified(client);
-          const { native, tokens, tokensUnavailable } = await client.getBalances(address);
-
+      return await withRequestTimeout(
+        async (signal): Promise<UniversalWalletFunds> => {
+          let balances;
+          let reader: SolanaBalanceClient;
+          if (this.injectedClient) {
+            await this.ensureServiceInfoVerified(this.injectedClient);
+            reader = this.injectedClient;
+            balances = await this.injectedClient.getBalances(address);
+          } else {
+            const rpc = createSolanaPortfolioRpc({
+              network: 'mainnet', rpcUrls: getSolanaRpcUrls(network),
+              fetchFn: (url, init) => {
+                signal.throwIfAborted();
+                return fetch(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+              },
+            });
+            const lamports = await rpc.getBalance(address);
+            if (lamports > 0) return 'funded';
+            const rpcReader = createSolanaRpcBalanceClient(rpc);
+            reader = rpcReader;
+            balances = await rpcReader.getBalances(address, lamports);
+          }
+          const { native, tokens, tokensUnavailable } = balances;
           if (BigInt(native.lamports) > 0n || tokens.some(({ amount }) => amount !== '0')) return 'funded';
-
-          return tokensUnavailable ? 'unknown' : 'empty';
-        })(),
+          return tokensUnavailable ? 'unknown' : await this.confirmEmpty(reader, address, network);
+        },
         SOLANA_FUNDS_PROBE_TIMEOUT_MS,
         () => new Error('solana_funds_probe_timeout')
       );
-    } catch (error) {
-      console.warn('Solana funds probe failed', error);
+    } catch {
+      console.warn('Solana funds probe failed');
 
       return 'unknown';
     }
@@ -109,6 +132,9 @@ export default class SolanaBalanceService {
       const { native, tokens, tokensUnavailable } = await client.getBalances(wallet);
       const aggregatedTokens = this.aggregateTokenBalances(tokens);
       const metadataByMint = await this.getTokenMetadataByMint(client, aggregatedTokens);
+      const unconfirmed = tokensUnavailable
+        ? new Set<string>()
+        : await this.unconfirmedOmissions(client, wallet, address, network, new Set(aggregatedTokens.map(({ mint }) => mint)));
       const nativeBalance = {
         balance: native.uiAmountString,
         network: network.name,
@@ -129,8 +155,10 @@ export default class SolanaBalanceService {
         address,
         network: network.name,
         observedAssetIds: aggregatedTokens.map(({ mint }) => mint),
-        includes: ({ isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility,
+        includes: ({ id, isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility && !unconfirmed.has(id),
       });
+      // A left-out token whose absence was not confirmed keeps its last amount, marked as not updated.
+      const kept = unconfirmed.size ? this.markCachedBalancesErrored(address, network, ({ id }) => unconfirmed.has(id)) : [];
 
       return [
         nativeBalance,
@@ -139,22 +167,117 @@ export default class SolanaBalanceService {
           network: network.name,
           assetId: mint,
         })),
+        ...kept,
       ];
-    } catch (error) {
+    } catch {
       const cachedBalances = this.markCachedBalancesErrored(address, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Solana balance, keeping cached balances', error);
+        console.warn('Failed to fetch Solana balance, keeping cached balances');
 
         return cachedBalances;
       }
 
       this.setNativeBalance(address, network, undefined, APIItemState.ERROR);
 
-      console.warn('Failed to fetch Solana balance', error);
+      console.warn('Failed to fetch Solana balance');
 
       return [];
     }
+  }
+
+  /**
+   * An empty listing is checked against the accounts where the owner is known or expected to hold tokens before the
+   * address is reported empty: some nodes leave holdings out of the listing, and an empty address can be switched
+   * away from. Funded if one of them holds a token for this owner; unknown if they cannot be read.
+   */
+  private async confirmEmpty(client: SolanaBalanceClient, owner: string, network: NetworkJson): Promise<UniversalWalletFunds> {
+    const accounts = this.knownTokenAccounts(owner, network);
+    if (!accounts.length) return 'empty';
+    if (!client.getTokenAccounts) return 'unknown';
+    const tokens = await client.getTokenAccounts(accounts);
+
+    return tokens.some((token) => !!token && token.owner === owner && token.amount !== '0') ? 'funded' : 'empty';
+  }
+
+  /**
+   * The owner's associated accounts for the network's registry tokens, and the accounts the balance cache recorded
+   * for tokens of the wallets that use this Solana address. Other wallets' accounts are left out of the read.
+   */
+  private knownTokenAccounts(owner: string, network: NetworkJson): string[] {
+    const keys = new Set([owner]);
+    for (const account of this.state.keyringService?.getAllMainAccounts?.() ?? []) {
+      const publicAccounts = account.meta.universalWallet?.publicAccounts ?? [];
+      if (publicAccounts.some(({ ecosystem, address }) => ecosystem === 'solana' && address === owner)) keys.add(account.address);
+    }
+    const registry = network.assets
+      .filter(({ isNative, isUtility, type }) => type === 'solana' && !isNative && !isUtility)
+      .map(({ id, currencyId }) => ({ id: currencyId ?? id }) as BalanceItem);
+    const cached = [...keys]
+      .flatMap((key) => this.state.balanceService.balanceMap[key] ?? [])
+      .flatMap(({ balances }) => balances)
+      .filter((item) => item.type === 'solana' && !item.isNative && !item.isUtility && isSameString(item.name, network.name));
+
+    return [...new Set([...registry, ...cached].flatMap((item) => this.tokenAccountCandidates(owner, item)))];
+  }
+
+  /**
+   * The tokens the wallet held that a successful owner listing left out, and whose absence is not confirmed: one of
+   * their accounts still holds them for this owner, or their accounts could not be read again. Some nodes answer the
+   * owner listing with an incomplete list, so a listing alone must not turn a held token into 0.
+   */
+  private async unconfirmedOmissions(
+    client: SolanaBalanceClient,
+    owner: string,
+    address: string,
+    network: NetworkJson,
+    observed: Set<string>
+  ): Promise<Set<string>> {
+    const omitted = (this.state.balanceService.balanceMap[address] ?? [])
+      .flatMap(({ balances }) => balances)
+      .filter((item) => item.type === 'solana' && !item.isNative && !item.isUtility && isSameString(item.name, network.name) &&
+        !observed.has(item.id) && /[1-9]/u.test(item.total ?? ''));
+    if (!omitted.length) return new Set();
+
+    const candidates = new Map(omitted.map((item) => [item.id, this.tokenAccountCandidates(owner, item)]));
+    const accounts = [...new Set([...candidates.values()].flat())];
+    let reread: Map<string, SolanaTokenBalance | null> | undefined;
+    if (accounts.length && client.getTokenAccounts) {
+      try {
+        const tokens = await client.getTokenAccounts(accounts);
+        reread = new Map(accounts.map((account, index) => [account, tokens[index] ?? null]));
+      } catch {
+        console.warn('Solana token accounts could not be read again');
+      }
+    }
+
+    return new Set(omitted.filter((item) => {
+      const own = candidates.get(item.id) ?? [];
+      // No account to read again, so nothing confirms the omission: keep the last amount, marked as not updated.
+      if (!own.length) return true;
+      if (!reread) return true;
+      const mint = item.solanaTokenMint ?? item.id;
+
+      return own.some((account) => {
+        const token = reread!.get(account);
+        return !!token && token.mint === mint && token.owner === owner && token.amount !== '0';
+      });
+    }).map(({ id }) => id));
+  }
+
+  /** Where the owner can hold a token: its last known accounts and its associated accounts. */
+  private tokenAccountCandidates(owner: string, item: BalanceItem): string[] {
+    const known = item.solanaTokenAccountAddresses ?? (item.solanaTokenAccountAddress ? [item.solanaTokenAccountAddress] : []);
+    const programs = item.solanaTokenProgramId ? [item.solanaTokenProgramId] : [SPL_TOKEN_PROGRAM_ADDRESS, TOKEN_2022_PROGRAM_ADDRESS];
+    const associated = programs.flatMap((tokenProgramId) => {
+      try {
+        return [deriveAssociatedTokenAddress({ mint: item.solanaTokenMint ?? item.id, owner, tokenProgramId })];
+      } catch {
+        return [];
+      }
+    });
+
+    return [...new Set([...known, ...associated])];
   }
 
   private async ensureServiceInfoVerified(client: SolanaBalanceClient): Promise<void> {
@@ -289,8 +412,8 @@ export default class SolanaBalanceService {
         result[item.mint] = item;
         return result;
       }, {});
-    } catch (error) {
-      console.warn('Failed to fetch Solana token metadata', error);
+    } catch {
+      console.warn('Failed to fetch Solana token metadata');
 
       return {};
     }
@@ -301,7 +424,9 @@ export default class SolanaBalanceService {
    * portfolio identity is the mint, so expose one exact, arbitrary-precision
    * balance while retaining every source account for transfer capability
    * checks. A mint changing decimals or token program is malformed indexer
-   * data and must not be silently collapsed into the same AssetKey.
+   * data and must not be silently collapsed into the same AssetKey. A total
+   * beyond u64 is malformed too. Tokens in frozen accounts are still held but
+   * cannot be sent, so they are counted apart (`frozenAmount`).
    */
   private aggregateTokenBalances(tokens: SolanaTokenBalance[]): SolanaTokenBalance[] {
     const aggregates = new Map<
@@ -309,23 +434,30 @@ export default class SolanaBalanceService {
       {
         token: SolanaTokenBalance;
         amount: bigint;
+        frozenAmount: bigint;
         sourceAmount: bigint;
-        accountAddresses: string[];
+        accounts: { address: string; amount: bigint }[];
       }
     >();
 
+    const seen = new Set<string>();
     tokens.forEach((token) => {
+      if (seen.has(token.accountAddress)) throw new Error('duplicate_solana_token_account');
+      seen.add(token.accountAddress);
       if (!/^\d+$/.test(token.amount)) throw new Error(`invalid_solana_token_amount:${token.mint}`);
 
       const amount = BigInt(token.amount);
+      if (amount > U64_MAX) throw new Error(`invalid_solana_token_amount:${token.mint}`);
+      const frozenAmount = token.state === 'frozen' ? amount : 0n;
       const existing = aggregates.get(token.mint);
 
       if (!existing) {
         aggregates.set(token.mint, {
           token: { ...token },
           amount,
+          frozenAmount,
           sourceAmount: amount,
-          accountAddresses: [token.accountAddress],
+          accounts: [{ address: token.accountAddress, amount }],
         });
         return;
       }
@@ -339,23 +471,28 @@ export default class SolanaBalanceService {
       }
 
       existing.amount += amount;
-      existing.accountAddresses.push(token.accountAddress);
+      existing.frozenAmount += frozenAmount;
+      if (existing.amount > U64_MAX) throw new Error(`invalid_solana_token_amount:${token.mint}`);
+      existing.accounts.push({ address: token.accountAddress, amount });
 
-      // Preserve the largest source account for the existing single-source
-      // transfer path. The full source set is stored alongside it.
+      // Keep the primary account for older consumers of the balance record.
       if (amount > existing.sourceAmount) {
         existing.token = { ...token };
         existing.sourceAmount = amount;
       }
     });
 
-    return [...aggregates.values()].map(({ token, amount, sourceAmount, accountAddresses }) => ({
+    return [...aggregates.values()].map(({ token, amount, frozenAmount, sourceAmount, accounts }) => ({
       ...token,
       amount: amount.toString(),
+      frozenAmount: frozenAmount.toString(),
       uiAmountString: this.formatRawTokenAmount(amount, token.decimals),
-      accountAddresses,
+      // Read the largest candidates first if there are more than one RPC batch can hold.
+      accountAddresses: accounts
+        .sort((a, b) => a.amount === b.amount ? 0 : a.amount > b.amount ? -1 : 1)
+        .map(({ address }) => address),
       sourceAmount: sourceAmount.toString(),
-    })) as Array<SolanaTokenBalance & { accountAddresses: string[]; sourceAmount: string }>;
+    })) as Array<SolanaTokenBalance & { accountAddresses: string[]; frozenAmount: string; sourceAmount: string }>;
   }
 
   private formatRawTokenAmount(amount: bigint, decimals: number): string {
@@ -378,7 +515,7 @@ export default class SolanaBalanceService {
     token: SolanaTokenBalance,
     metadata: SolanaTokenMetadata | undefined
   ): void {
-    const aggregatedToken = token as SolanaTokenBalance & { accountAddresses?: string[]; sourceAmount?: string };
+    const aggregatedToken = token as SolanaTokenBalance & { accountAddresses?: string[]; frozenAmount?: string; sourceAmount?: string };
     const registryAsset = network.assets.find(({ id, currencyId }) => id === token.mint || currencyId === token.mint);
     const symbol = registryAsset?.symbol ?? this.getTokenSymbol(token, metadata);
     const tokenName = registryAsset?.name ?? this.getTokenName(token, metadata);
@@ -393,6 +530,10 @@ export default class SolanaBalanceService {
       registryAsset?.priceId
     );
     const balance = token.uiAmountString;
+    // Tokens in a frozen account belong to the wallet but cannot be sent: held, not transferable.
+    const frozenUnits = BigInt(aggregatedToken.frozenAmount ?? '0');
+    const frozen = frozenUnits ? this.formatRawTokenAmount(frozenUnits, token.decimals) : '0';
+    const transferable = frozenUnits ? this.formatRawTokenAmount(BigInt(token.amount) - frozenUnits, token.decimals) : balance;
     const balanceItem: BalanceItem = {
       address,
       icon,
@@ -404,11 +545,11 @@ export default class SolanaBalanceService {
       precision: token.decimals,
       relayChain: 'solana',
       reserved: '0',
-      frozen: '0',
+      frozen,
       locked: '0',
       free: balance,
       total: balance,
-      transferable: balance,
+      transferable,
       state: APIItemState.READY,
       symbol,
       type: 'solana',

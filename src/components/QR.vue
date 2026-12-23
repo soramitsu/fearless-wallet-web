@@ -2,13 +2,14 @@
   <div class="qr-wrapper">
     <img v-if="qr" :src="qr" :class="qrClasses" alt="" />
 
-    <Icon v-if="showLogo" className="logo-qr" icon="logo-qr" :hover="false" />
+    <Icon v-if="qr && showLogo" className="logo-qr" icon="logo-qr" :hover="false" />
+    <button v-if="failed" type="button" data-testid="retryQR" @click="createQR">{{ $t('ux.retry') }}</button>
   </div>
 </template>
 
 <script lang="ts" setup>
 import QRCode from 'qrcode';
-import { watch, ref, computed } from 'vue';
+import { watch, ref, computed, onBeforeUnmount } from 'vue';
 
 type Props = {
   payload?: string;
@@ -19,6 +20,8 @@ type Props = {
   showLogo?: boolean;
 };
 const qr = ref('');
+const failed = ref(false);
+const emit = defineEmits<{ ready: [payload: string, image: string] }>();
 const props = withDefaults(defineProps<Props>(), {
   margin: 5,
   width: 300,
@@ -41,26 +44,38 @@ const createQR = async () => {
   const current = ++request;
   const payload = props.payload;
   qr.value = '';
+  failed.value = false;
   if (!payload) return;
 
-  const image = await QRCode.toDataURL(payload, {
-    margin: props.margin,
-    width: props.width,
-    maskPattern: 5,
-    errorCorrectionLevel: 'M',
-    color: {
-      dark: props.foreground,
-      light: props.background,
-    },
-  });
-  if (current === request) qr.value = image;
+  try {
+    const image = await QRCode.toDataURL(payload, {
+      margin: props.margin,
+      width: props.width,
+      maskPattern: 5,
+      errorCorrectionLevel: 'M',
+      color: {
+        dark: props.foreground,
+        light: props.background,
+      },
+    });
+    if (current !== request) return;
+    if (!image.startsWith('data:image/png;base64,')) {
+      failed.value = true;
+      return;
+    }
+    qr.value = image;
+    emit('ready', payload, image);
+  } catch {
+    if (current === request) failed.value = true;
+  }
 };
 
 watch(
-  () => props.payload,
-  () => createQR(),
+  () => [props.payload, props.margin, props.width, props.foreground, props.background],
+  createQR,
   { immediate: true }
 );
+onBeforeUnmount(() => { request++; });
 </script>
 
 <style lang="scss" scoped>

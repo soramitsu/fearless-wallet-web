@@ -4,7 +4,9 @@ import type {
   AvailableNftResponse,
   ChainNftState,
   CheckNftResponse,
+  NftSendTx,
   NftTx,
+  NftSettings,
   RequestSettingsChangePayload,
 } from '@extension-base/services/nft-service/types';
 import { sendMessage } from '@/extension/messaging';
@@ -17,7 +19,7 @@ export function fetchNfts(address: string): Promise<void> {
   return sendMessage('pri(nft.fetch)', address);
 }
 
-export function sendNft(tx: NftTx): Promise<ResponseNftTransfer> {
+export function sendNft(tx: NftSendTx): Promise<ResponseNftTransfer> {
   return sendMessage('pri(nft.send)', tx);
 }
 
@@ -27,6 +29,10 @@ export function fetchAvailableNftsForContract(payload: AvailableNftPayload): Pro
 
 export function checkNft(tx: NftTx): Promise<CheckNftResponse> {
   return sendMessage('pri(nft.checkSend)', tx);
+}
+
+export function getNftSettings(address: string): Promise<NftSettings> {
+  return sendMessage('pri(nft.settings.get)', address);
 }
 
 export function changeNftSettings(data: RequestSettingsChangePayload): Promise<void> {

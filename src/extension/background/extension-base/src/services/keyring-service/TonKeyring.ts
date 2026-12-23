@@ -15,6 +15,7 @@ import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import { decryptCryptoJsPassphraseText } from '@/util/cryptoJsCompat';
 import { WalletEcosystem } from '@/interfaces';
 import { createTonWalletContractV4R2, deriveCompatibleTonKeyPair, deriveTonImportChoice, type TonImportChoice, type TonImportDerivation } from '@/util/tonKeyring';
+import { takePublicKey } from '@/util/slip10Ed25519';
 import { withUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
 
 type TonAccountInfo = Omit<TonStoreAccount, 'publicKeyHex'> & {
@@ -40,7 +41,6 @@ export class TonKeyringService {
   private ready: Promise<void>;
   private loaded = false;
   private migrationIssue = false;
-  private storeOperation: Promise<unknown> = Promise.resolve();
   private readonly records = new Map<string, TonStoreAccount>();
 
   constructor(private keyringService: KeyringService) {
@@ -68,7 +68,7 @@ export class TonKeyringService {
   }
 
   withStoreLock<T>(operation: () => Promise<T>, requireTonAccounts = true): Promise<T> {
-    const next = this.vault.exclusive(async () => {
+    return this.vault.exclusive(async () => {
       if (requireTonAccounts) {
         try { await this.ready; } catch {
           // A failed startup read is retryable, and never poisons unrelated
@@ -79,15 +79,13 @@ export class TonKeyringService {
       }
       return operation();
     });
-    this.storeOperation = next.catch(() => undefined);
-    return next;
   }
 
   // Reset remains available when startup loading failed. Wait for any pending
   // load and earlier TON mutation before removal, then discard memory only
   // after storage confirms that the complete wallet was removed.
   reset(removeStoredWallet: () => Promise<void>): Promise<void> {
-    const next = this.vault.exclusive(async () => {
+    return this.vault.exclusive(async () => {
       await this.ready.catch(() => undefined);
       await removeStoredWallet();
       this.records.clear();
@@ -97,8 +95,6 @@ export class TonKeyringService {
       this.ready = Promise.resolve();
       tonStore.hasUnreadableRecords = false;
     });
-    this.storeOperation = next.catch(() => undefined);
-    return next;
   }
 
   applyAccounts(accounts: TonStoreAccount[]): void {
@@ -221,7 +217,7 @@ export class TonKeyringService {
   async createAccount(suri: string, meta: FWKeyringMeta | string = '', choiceOrPassword?: TonImportChoice | string) {
     const choice = typeof choiceOrPassword === 'object' ? choiceOrPassword : undefined;
     const chosen = choice && (await deriveTonImportChoice(suri, choice));
-    const account = chosen || (await deriveCompatibleTonKeyPair(suri.split(' ')));
+    const publicKey = chosen ? chosen.publicKey : takePublicKey(await deriveCompatibleTonKeyPair(suri.split(' ')));
     const suriArray = (chosen ? chosen.phrase : suri).split(' ');
     const providedMeta: FWKeyringMeta =
       typeof meta === 'string'
@@ -234,11 +230,10 @@ export class TonKeyringService {
             walletEcosystem: WalletEcosystem.Ton,
           };
     const initialMeta = this.keyringService.getAccountCreationMeta(suri, providedMeta);
-    try {
     const tonDerivation: TonImportDerivation = choice?.derivation ?? (validateBip39Mnemonic(suriArray) ? 'universal' : 'native');
-    const wallet = this.createContractV4(account.publicKey);
+    const wallet = this.createContractV4(publicKey);
     const address = this.getUserFriendlyAddress(wallet.address);
-    const publicKeyHex = bytesToHex(account.publicKey);
+    const publicKeyHex = bytesToHex(publicKey);
 
     const name = initialMeta.name ?? '';
     const universalMeta = withUniversalWalletKeyringMeta(
@@ -270,7 +265,6 @@ export class TonKeyringService {
     );
 
     return { wallet, address };
-    } finally { account.secretKey.fill(0); }
   }
 
   getUserFriendlyAddress(address: Address) {

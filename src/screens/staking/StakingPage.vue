@@ -5,7 +5,7 @@
         <span class="label" data-testid="labelStakingbalance"> {{ $t('staking.stakingBalance') }} </span>
 
         <div class="balance">
-          <WalletBalance class="wallet-balance" :balance="stakingBalance" />
+          <WalletBalance class="wallet-balance" :balance="stakingBalance" :loading="stakingBalance === undefined" />
 
           <Loading v-if="showLoading" :width="28" class="balance-loading" />
         </div>
@@ -142,13 +142,14 @@ export default defineComponent({ name: 'StakingPage',
       return CONTENT_FORM_HEIGHT;
     },
     stakingBalance() {
-      return this.stakingStore.myStakingItems.reduce((sum, { totalStake, assetId }) => {
-            const { priceId } = this.accountsStore.balances.find(({ groupId }) => groupId === assetId)!;
-            const assetPrice = this.networksStore.getAssetPrice(priceId ?? '').price;
-            const value = getCostOfAssets(totalStake, assetPrice) as number;
-
-            return sum + value;
-          }, 0);
+      let total = 0;
+      for (const { totalStake, assetId } of this.stakingStore.myStakingItems) {
+        const asset = this.accountsStore.balances.find(({ groupId }) => groupId === assetId);
+        if (!asset) return undefined;
+        const price = this.networksStore.getAssetPrice(asset.priceId ?? '').price;
+        total += getCostOfAssets(totalStake, price) as number;
+      }
+      return total;
     },
     isAllTab() {
       return !this.recoveryOnly && this.activeTabName === 'all';
@@ -157,7 +158,16 @@ export default defineComponent({ name: 'StakingPage',
   watch: {
     "showStakingItems": 'updateTab1',
     "showMyStakingItems": 'updateTab2',
-    'accountsStore.selectedWallet.address'() { void this.updateTabStakingParams(0); },
+    'accountsStore.selectedWallet.address': {
+      flush: 'sync',
+      handler() {
+        this.stakingNetwork = null;
+        void this.updateTabStakingParams(0);
+      },
+    },
+    recoveryOnly(restricted: boolean) {
+      if (restricted) this.stakingNetwork = null;
+    },
   },
   async created() {
     const updateTab = () => this.updateActiveTabName(this.showStakingItems ? 'all' : 'my');
@@ -179,8 +189,8 @@ export default defineComponent({ name: 'StakingPage',
       this.isLoading = true;
       try {
         await this.stakingStore.getStakingParams({ delay });
-      } catch (error) {
-        console.warn('Unable to refresh staking details', error);
+      } catch {
+        console.warn('Unable to refresh staking details');
       } finally {
         this.isLoading = false;
       }

@@ -27,7 +27,8 @@ vi.mock('@extension-base/services/network-service/handlers/EvmApiHandler', () =>
 vi.mock('@extension-base/services/network-service/handlers/SubstrateApiHandler', () => ({ SubstrateApiHandler: class {} }));
 vi.mock('@extension-base/services/network-service/handlers/TonApiHandler', () => ({ TonApiHandler: class {} }));
 
-const create = () => new NetworkService({ getAllMainAccounts: () => [] } as never, {} as never);
+const create = (onRegistryUpdate?: () => void) =>
+  new NetworkService({ getAllMainAccounts: () => [] } as never, {} as never, onRegistryUpdate);
 const historical = () => readSnapshot().find(({ name }) => name === 'Polkadot')!;
 
 describe('offline network startup', () => {
@@ -60,11 +61,16 @@ describe('offline network startup', () => {
 
   it('retries the remote registry and keeps personal settings when connectivity returns', async () => {
     cache.read.mockResolvedValue({ Polkadot: { ...historical(), favorite: ['owner'] } });
-    const service = create();
+    const observed: boolean[] = [];
+    const service: NetworkService = create(() => {
+      observed.push(service.authoritativeDiscoveryNetworks.some(({ name }) => name === 'Polkadot'));
+    });
     await service.initNetworkMap();
     vi.mocked(axios.get).mockResolvedValue({ data: [historical()] });
     await service.initNetworkMap();
     expect(service.networkMap.Polkadot.favorite).toEqual(['owner']);
+    // The first notification sees bundled discovery only. The second already sees the remote catalog.
+    expect(observed).toEqual([false, true]);
     expect(service.networksGithub.map(({ name }) => name)).toEqual(['Polkadot']);
     expect(cache.write).toHaveBeenCalledOnce();
   });

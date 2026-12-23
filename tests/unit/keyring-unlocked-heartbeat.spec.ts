@@ -134,7 +134,7 @@ describe('an unlocked wallet in Chrome keeps its worker until the session ends',
   });
 
   it("locks at once when the call fails, but an older session's late failure leaves a newer one alone", async () => {
-    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
     let failFirst!: (error: Error) => void;
     const keepAlive = vi.fn<KeepAlive>()
       .mockImplementationOnce(() => new Promise((_resolve, reject) => { failFirst = reject; }))
@@ -154,6 +154,8 @@ describe('an unlocked wallet in Chrome keeps its worker until the session ends',
     await vi.advanceTimersByTimeAsync(UNLOCKED_HEARTBEAT_MS);
     expect(f.password()).toBe('');
     expect(f.requestService.cancelSigningRequests).toHaveBeenCalledOnce();
+    // The browser's error text is not logged, only a fixed line.
+    expect(errors.mock.calls).toEqual([['Could not keep the unlocked wallet']]);
     const calls = keepAlive.mock.calls.length;
     await vi.advanceTimersByTimeAsync(MIN30);
     expect(keepAlive).toHaveBeenCalledTimes(calls);

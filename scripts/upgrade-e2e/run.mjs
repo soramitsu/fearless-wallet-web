@@ -13,7 +13,7 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
-import { CHROME, collectBrowserDiagnostics, freePort } from './chrome.mjs';
+import { chromeForTesting, collectBrowserDiagnostics, freePort } from './chrome.mjs';
 import { cachedBuild } from './build-legacy.mjs';
 import { headBuildDir } from './build-head.mjs';
 import { root, testExtensionKey } from './config.mjs';
@@ -36,7 +36,7 @@ const selected = ids.length
       return scenario;
     })
   : SCENARIOS;
-const chromeVersion = execFileSync(CHROME, ['--version'], { encoding: 'utf8' }).trim();
+const chromeVersion = execFileSync(chromeForTesting(), ['--version'], { encoding: 'utf8' }).trim();
 
 const builds = {};
 for (const id of new Set(selected.flatMap(({ builds: needed }) => needed))) {

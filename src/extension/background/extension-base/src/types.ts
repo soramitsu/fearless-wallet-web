@@ -85,6 +85,7 @@ export type Asset = {
   purchaseProviders?: BuyProvider[];
   isUtility?: true;
   isNative?: true;
+  ethereumType?: string;
   existentialDeposit?: string;
   tonType: 'normal' | 'jetton';
   priceProvider?: PriceProvider;

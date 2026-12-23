@@ -59,16 +59,25 @@ describe('wallet recovery security policy', () => {
     const publicKey = 'ab'.repeat(32);
     const taira = encodeIrohaI105Address(publicKey, 'taira');
     const nexus = encodeIrohaI105Address(publicKey, 'nexus');
-    for (const identifiers of [{ irohaAddress: taira }, { irohaPublicKeyHex: `0x${publicKey.toUpperCase()}` }]) {
+    const retired = encodeIrohaI105Address(publicKey, 'taira', 4);
+    // A SORA Nexus address and an old Taira address hold the key. A current Taira address commits to it, so on its own it
+    // names the account of Taira only.
+    for (const [identifiers, addresses] of [
+      [{ irohaAddress: taira }, [taira]],
+      [{ irohaAddress: nexus }, [taira, nexus, retired]],
+      [{ irohaAddress: retired }, [taira, nexus, retired]],
+      [{ irohaPublicKeyHex: `0x${publicKey.toUpperCase()}` }, [taira, nexus, retired]],
+    ] as const) {
       const account = { address: 'iroha-root', meta: { ...identifiers, walletSecurityGeneration: 1 } };
-      for (const address of [taira, nexus]) {
+      for (const address of addresses) {
         expect(() => assertWalletAllowsNormalUse([account], address)).not.toThrow();
         expect(() => assertWalletAllowsNormalUse([{ ...account, meta: identifiers }], address)).toThrow('recovery-only');
       }
       const differentKey = encodeIrohaI105Address('cd'.repeat(32), 'nexus');
       expect(() => assertWalletAllowsNormalUse([account], differentKey)).toThrow('recovery-only');
     }
-    expect(() => assertWalletAllowsNormalUse([{ address: taira, meta: fresh.meta }], nexus)).not.toThrow();
+    expect(() => assertWalletAllowsNormalUse([{ address: nexus, meta: fresh.meta }], taira)).not.toThrow();
+    expect(() => assertWalletAllowsNormalUse([{ address: taira, meta: fresh.meta }], nexus)).toThrow('recovery-only');
   });
 
   it('does not restrict hardware wallets that keep signing outside the extension', () => {

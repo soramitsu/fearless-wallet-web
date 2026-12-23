@@ -6,6 +6,7 @@ import {
   SubscriptionService,
 } from '@extension-base/services/subscription-service';
 import { TimeoutService } from '@extension-base/services/timeout-service';
+import { rememberWebClient } from '@extension-base/utils/webReplies';
 import type State from '@extension-base/background/handlers/State';
 import type { ServiceInfo } from '@extension-base/background/types/types';
 import { WalletEcosystem } from '@/interfaces';
@@ -123,17 +124,14 @@ describe('balance subscription lifecycle', () => {
     expect(cleanup).not.toHaveBeenCalled();
   });
 
-  it('closes a broadcast sender even when postMessage throws', () => {
+  it('stops a web subscription whose window can no longer receive it', () => {
     const { service } = fixture();
-    const close = vi.fn();
-    vi.stubGlobal('BroadcastChannel', class {
-      postMessage() { throw new Error('closed'); }
-      close = close;
-    });
-    try {
-      service.createSubscription('broadcast')(null);
-      expect(close).toHaveBeenCalledOnce();
-    } finally { vi.unstubAllGlobals(); }
+    const window = { id: 'window-closed', postMessage: vi.fn(() => { throw new Error('closed'); }) };
+    rememberWebClient('fw.window-closed.1.pri(accounts.subscribe)', window);
+    const send = service.createSubscription('fw.window-closed.1.pri(accounts.subscribe)');
+    send(null);
+    send(null);
+    expect(window.postMessage).toHaveBeenCalledOnce();
   });
 
   it('does not install a subscription that resolves after cancellation', async () => {

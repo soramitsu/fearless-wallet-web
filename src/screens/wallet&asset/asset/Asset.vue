@@ -1,6 +1,6 @@
 <template>
   <div class="asset">
-    <AssetInfo :currency="currentCurrency" :price="assetPrice" />
+    <AssetInfo :currency="headerCurrency" :price="assetPrice" />
 
     <div v-if="legacyCrowdloanEvidence.hasEvidence" class="legacy-crowdloan" data-testid="legacyCrowdloan">
       <div>
@@ -43,8 +43,6 @@ import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { HistoryElement } from '@/interfaces/history';
 import HistoryDetailsForm from '@/screens/wallet&asset/asset/HistoryDetailsForm.vue';
 import NetworkManagementButton from '@/screens/main/NetworkManagementButton.vue';
-import ReceiveForm from '@/screens/wallet&asset/ReceiveForm.vue';
-import SendForm from '@/screens/wallet&asset/SendForm.vue';
 import AssetInfo from '@/screens/wallet&asset/asset/AssetInfo.vue';
 import NetworkManagement from '@/screens/wallet&asset/NetworkManagement.vue';
 import BuyPopup from '@/screens/wallet&asset/BuyPopup.vue';
@@ -59,17 +57,15 @@ import {
   isLegacyCrowdloanAssetContext,
   type LegacyCrowdloanAssetContext,
 } from '@/portfolio/legacyCrowdloan';
-import { getBalancePrice, getCanonicalAssetId, holdingBalance, type AssetPriceDecision } from '@/portfolio/assetIdentity';
-import { findAssetGroup } from '@/helpers/currencies';
+import { getBalancePrice, getCanonicalAssetId, holdingBalance, sharedAssetPrice, type AssetPriceDecision } from '@/portfolio/assetIdentity';
+import { findAssetGroup, getAssetPageBalances } from '@/helpers/currencies';
 import { FPNumber } from '@/sora/number';
 
 export default defineComponent({
   name: 'Asset',
   components: {
     AssetInfo,
-    SendForm,
     BuyPopup,
-    ReceiveForm,
     HistoryDetailsForm,
     NetworkManagementButton,
     NetworkManagement,
@@ -85,6 +81,12 @@ export default defineComponent({
     };
   },
   computed: {
+    historyContext() {
+      return JSON.stringify([
+        this.accountsStore.selectedWallet.address, this.selectedAssetId, this.selectedLocalNetwork,
+        this.networksStore.getNetwork(this.selectedLocalNetwork)?.chainId,
+      ]);
+    },
     showHistoryDetailsForm() {
       return this.historyElement !== null;
     },
@@ -205,14 +207,16 @@ export default defineComponent({
     selectedAssetUpper() {
       return this.selectedAsset.toUpperCase();
     },
-    /**
-     * The balances the header prices: the asset on the network on screen. An old link to the asset across its
-     * networks names no network; then it is every network that holds the asset (every network when none does).
-     */
+    headerCurrency() {
+      if (!this.selectedLocalNetwork) return this.currentCurrency;
+      const asset = this.selectedNetworkAsset;
+      return { ...this.currentCurrency, balances: asset.id ? [asset] : [] };
+    },
+    /** Use the same selection as the header. A zero holding cannot veto the price of a funded member. */
     pricedBalances(): BalanceItem[] {
-      if (this.selectedLocalNetwork) return this.selectedNetworkAsset.id ? [this.selectedNetworkAsset] : [];
-
-      const balances: BalanceItem[] = this.currentCurrency.balances ?? [];
+      const { counted: balances } = getAssetPageBalances(
+        this.headerCurrency, this.selectedLocalNetwork || this.accountsStore.selectedNetwork
+      );
       const held = balances.filter((balance) => new FPNumber(holdingBalance(balance)).isGreaterThan(FPNumber.ZERO));
 
       return held.length ? held : balances;
@@ -238,17 +242,18 @@ export default defineComponent({
             })
           : undefined;
       });
-      const [first] = decisions;
+      const quote = sharedAssetPrice(decisions);
 
-      if (!first?.unitPrice || decisions.some((decision) => decision?.unitPrice !== first.unitPrice)) return null;
+      if (!quote) return null;
 
       return {
-        price: Number(first.unitPrice),
-        priceChange: first.priceChangePercent === null ? null : Number(first.priceChangePercent) / 100,
+        price: Number(quote.unitPrice),
+        priceChange: quote.priceChangePercent === null ? null : Number(quote.priceChangePercent) / 100,
       };
     },
   },
   watch: {
+    historyContext: { handler: 'closeHistoryDetailsForm', flush: 'sync' },
     legacyCrowdloanContextKey: {
       handler: 'loadLegacyCrowdloanEvidence',
       immediate: true,

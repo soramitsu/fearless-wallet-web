@@ -38,7 +38,13 @@ export function resolveChrome(env = process.env) {
   return binaries[0].bin;
 }
 
-export const CHROME = resolveChrome();
+// Shared upgrade assertions also run in Firefox without a Chrome installation.
+let binary;
+export const chromeForTesting = () => (binary ??= resolveChrome());
+
+export const bridge = `(() => { window.__p = chrome.runtime.connect({ name: 'fw-fearless-extension' }); window.__h = {}; window.__n = 0; window.__replies = 0;
+    window.__p.onMessage.addListener((d) => { const h = window.__h[d.id]; if (!h || d.subscription) return; window.__replies++; delete window.__h[d.id]; d.error ? h.rej(d.error) : h.res(d.response); });
+    window.__send = (message, request) => new Promise((res, rej) => { const id = 'h.' + (++window.__n); window.__h[id] = { res, rej }; window.__p.postMessage({ id, message, request: request ?? null }); setTimeout(() => rej('timeout ' + message), 90000); }); return true; })()`;
 
 /** A port nothing listens on now, for the browser's DevTools (a fixed port may belong to another program). */
 export const freePort = () =>
@@ -69,13 +75,15 @@ export const launch = ({ profileDir, extDir, port, hostRules = [], args = [] }) 
     previous: new Set([...(previous?.knownSources ?? [])].filter((file) => !currentSources.has(file))),
   };
   const child = spawn(
-    CHROME,
+    chromeForTesting(),
     [
       '--headless=new',
       `--user-data-dir=${profileDir}`,
       `--remote-debugging-port=${port}`,
       `--load-extension=${extDir}`,
       `--disable-extensions-except=${extDir}`,
+      // The throwaway macOS profile must not wait on the user's login keychain.
+      ...(process.platform === 'darwin' ? ['--use-mock-keychain'] : []),
       '--no-first-run',
       '--no-default-browser-check',
       `--host-resolver-rules=${[...hostRules, NO_NETWORK].join(' , ')}`,
@@ -267,9 +275,6 @@ export async function openPopup(port, extId, hash = '') {
   await page.send('Runtime.enable');
   await page.send('Page.enable');
   await sleep(4000);
-  const bridge = `(() => { window.__p = chrome.runtime.connect({ name: 'fw-fearless-extension' }); window.__h = {}; window.__n = 0; window.__replies = 0;
-    window.__p.onMessage.addListener((d) => { const h = window.__h[d.id]; if (!h || d.subscription) return; window.__replies++; delete window.__h[d.id]; d.error ? h.rej(d.error) : h.res(d.response); });
-    window.__send = (message, request) => new Promise((res, rej) => { const id = 'h.' + (++window.__n); window.__h[id] = { res, rej }; window.__p.postMessage({ id, message, request: request ?? null }); setTimeout(() => rej('timeout ' + message), 90000); }); return true; })()`;
   // Locking intentionally reloads wallet pages to discard cached secrets. Install
   // a fresh bridge in the new document; never replay an interrupted request.
   await page.send('Page.addScriptToEvaluateOnNewDocument', { source: bridge });

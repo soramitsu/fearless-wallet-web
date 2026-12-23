@@ -128,7 +128,7 @@ export function canonicalGroupIndexFor(networks: NetworkJson[]): CanonicalGroupI
     index = buildCanonicalGroupIndex({ networks });
     indexCache.set(networks, index);
     if (index.diagnostics.length && networks.length) {
-      console.info(`[portfolio] ${index.diagnostics.length} token group members are shown as separate rows`);
+      console.info('[portfolio] Some token group members are shown as separate rows');
     }
   }
 

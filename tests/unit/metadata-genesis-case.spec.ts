@@ -8,15 +8,23 @@ import type { SignerPayloadJSON } from '@polkadot/types/types';
 
 // Stored metadata, as the extension's metadata store keeps it.
 const stored = vi.hoisted(() => new Map<string, unknown>());
+const storeFailure = vi.hoisted(() => ({ write: undefined as Error | undefined }));
 vi.mock('@extension-base/stores/Metadata', () => ({
   default: class {
     set(key: string, value: unknown, update?: () => void) {
+      if (storeFailure.write) throw storeFailure.write;
       stored.set(key, structuredClone(value));
       update?.();
     }
     remove(key: string, update?: () => void) {
       stored.delete(key);
       update?.();
+    }
+    // As the stores do: every entry is written first; keys are removed only after that write succeeded.
+    async replaceAndWait(entries: Record<string, unknown>, keys: string[]) {
+      if (storeFailure.write) throw storeFailure.write;
+      Object.entries(entries).forEach(([key, value]) => stored.set(key, structuredClone(value)));
+      keys.forEach((key) => stored.delete(key));
     }
     allMap(update: (value: Record<string, unknown>) => void) {
       update(Object.fromEntries(stored));
@@ -66,7 +74,7 @@ const capture = (genesisHash: string) => captureSubstrateSigningContext(state, r
 const approve = async (genesisHash: string, specVersion = 1) => {
   const approval = handler.injectMetadata(url, metadata(genesisHash, specVersion));
   const [queued] = Object.values(handler.metaRequests);
-  handler.saveMetadata(queued.request);
+  await handler.saveMetadata(queued.request);
   queued.resolve(true);
   await approval;
   return queued.request;
@@ -76,6 +84,7 @@ const definitionsFor = (genesisHash: string) =>
 
 beforeEach(() => {
   stored.clear();
+  storeFailure.write = undefined;
   create();
 });
 
@@ -133,5 +142,29 @@ describe('metadata genesis hashes', () => {
     // The next start reads only the lower-case entry; this one already signs with the approved definition.
     expect([...stored.keys()]).toEqual([lower]);
     expect(capture(lower)).toMatchObject({ kind: 'extrinsic', metadata: { genesisHash: lower, specVersion: 3 } });
+  });
+
+  it('keeps the stored copies and the request when saving approved metadata fails', async () => {
+    const lower = chain('7b');
+    const upper = lower.toUpperCase().replace('0X', '0x');
+    stored.set(upper, metadata(upper, 1));
+    create();
+
+    const approval = handler.injectMetadata(url, metadata(upper, 2));
+    const [queued] = Object.values(handler.metaRequests);
+
+    storeFailure.write = new Error('QUOTA_BYTES quota exceeded');
+    await expect((async () => handler.saveMetadata(queued.request))()).rejects.toThrow('QUOTA_BYTES quota exceeded');
+    // Nothing was lost: the earlier copy is still stored and still signs, and the person can try again or reject.
+    expect([...stored.keys()]).toEqual([upper]);
+    expect(capture(lower)).toMatchObject({ kind: 'extrinsic', metadata: { specVersion: 1 } });
+    expect(handler.numMetaRequests).toBe(1);
+
+    storeFailure.write = undefined;
+    await handler.saveMetadata(queued.request);
+    queued.resolve(true);
+    await approval;
+    expect([...stored.keys()]).toEqual([lower]);
+    expect(capture(lower)).toMatchObject({ kind: 'extrinsic', metadata: { genesisHash: lower, specVersion: 2 } });
   });
 });

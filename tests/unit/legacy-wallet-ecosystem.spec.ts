@@ -8,6 +8,8 @@ import { NetworkService } from '@extension-base/services/network-service';
 import { SubscriptionService } from '@extension-base/services/subscription-service';
 import type { FWKeyringMeta } from '@extension-base/types';
 import { api as apiSora } from '@/sora';
+import { createUniversalWalletRegistryNetworks } from '@/util/universalWalletRegistryNetworks';
+import { buildUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
 import { WalletEcosystem } from '@/interfaces';
 
 vi.mock('@subwallet/ui-keyring', () => ({ keyring: {} }));
@@ -144,5 +146,38 @@ describe('wallets written by 1.x-2.7.x, which have no walletEcosystem', () => {
     await state.setCurrentAccount(current as never);
 
     expect((apiSora as unknown as { account?: { pair: unknown } }).account?.pair).toBe(pair);
+  });
+});
+
+describe('universal wallet group selections', () => {
+  it('activates TON mainnet with an enrolled wallet and testnet only by selection or favorite', () => {
+    const address = 'primary';
+    const service = networkService([{ address, meta: { walletEcosystem: WalletEcosystem.Substrate, tonAddress: 'ton' } as FWKeyringMeta }], { [address]: 'all' });
+    const testnet = createUniversalWalletRegistryNetworks().find((network) => network.chainId === 'ton:testnet')!;
+    service.networkMap[testnet.name] = testnet;
+    const ton = () => service.getActiveNetworks().filter((network) => network.ecosystem === 'ton').map(({ name }) => name);
+    expect(ton()).toEqual(['Ton Mainnet']);
+    service.selectedNetworks[address] = 'TON Testnet';
+    expect(ton()).toEqual([testnet.name]);
+    testnet.favorite = [address];
+    service.selectedNetworks[address] = 'favorites';
+    expect(ton()).toEqual([testnet.name]);
+  });
+
+  it('activates enrolled chains, honors favorites and keeps opt-in test networks separate', () => {
+    const address = 'universal';
+    const meta = { walletEcosystem: WalletEcosystem.Substrate, bitcoinAddress: 'btc', solanaAddress: 'sol',
+      bitcoinTestnetAddress: 'tbtc', irohaPublicKeyHex: '11'.repeat(32) };
+    const universalWallet = buildUniversalWalletKeyringMeta({ address, meta });
+    const service = networkService([{ address, meta: { walletEcosystem: meta.walletEcosystem, universalWallet } as FWKeyringMeta }], { [address]: 'all' });
+    for (const network of createUniversalWalletRegistryNetworks()) service.networkMap[network.name] = network;
+    const names = () => service.getActiveNetworks().map(({ name }) => name).sort();
+
+    expect(names()).toEqual(['Polkadot', 'Kusama', 'Bitcoin', 'Solana', 'Taira Testnet', 'SORA Minamoto Mainnet'].sort());
+    service.networkMap['SORA Minamoto Mainnet'].favorite = [address];
+    service.selectedNetworks[address] = 'favorites';
+    expect(names()).toEqual(['SORA Minamoto Mainnet']);
+    service.selectedNetworks[address] = 'Bitcoin Testnet';
+    expect(names()).toEqual(['Bitcoin Testnet']);
   });
 });

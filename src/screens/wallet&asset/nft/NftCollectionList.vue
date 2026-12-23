@@ -17,13 +17,14 @@
 </template>
 
 <script lang="ts" setup>
-import { computed, onMounted, watch } from 'vue';
+import { useDocumentVisibility } from '@vueuse/core';
+import { computed, onActivated, onDeactivated, onMounted, ref, watch } from 'vue';
 import PortfolioNftNetworkSection from '@/screens/wallet&asset/nft/PortfolioNftNetworkSection.vue';
 import NftSettings from '@/screens/wallet&asset/nft/NftSettings.vue';
 import { fetchNfts } from '@/extension/messaging/nfts';
 import { buildNftNetworkSections } from '@/portfolio/nftIdentity';
-import { ALL_NETWORKS, FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
-import { isSameString } from '@/helpers';
+import { ALL_NETWORKS } from '@/consts/networks';
+import { matchesNetworkSelection } from '@/helpers/networkSelection';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 
@@ -44,17 +45,9 @@ const sections = computed(() =>
 const filteredSections = computed(() => {
   const selected = accountsStore.selectedNetwork;
   const search = props.filterValue.trim().toLowerCase();
-  let values = sections.value;
-
-  if (selected === POPULAR_NETWORKS) {
-    values = values.filter((section) => networksStore.getNetwork(section.chainId)?.rank !== undefined);
-  } else if (selected === FAVORITE_NETWORKS) {
-    values = values.filter((section) =>
-      networksStore.getNetwork(section.chainId)?.favorite.includes(selectedWallet.value.address)
-    );
-  } else if (!isSameString(selected, ALL_NETWORKS)) {
-    values = values.filter((section) => isSameString(section.name, selected));
-  }
+  const values = selected.toLowerCase() === ALL_NETWORKS ? sections.value : sections.value.filter((section) =>
+    matchesNetworkSelection(networksStore.getNetwork(section.chainId), selected, selectedWallet.value.address)
+  );
 
   if (!search) return values;
 
@@ -70,16 +63,26 @@ const filteredSections = computed(() => {
 const isEmpty = computed(() => filteredSections.value.length === 0);
 const containerClass = computed(() => (isEmpty.value ? 'no-nfts' : 'nft-list'));
 
-watch(
-  () => selectedWallet.value.ethereumAddress,
-  (address) => {
-    if (address) setTimeout(() => fetchNfts(address), 2000);
-  }
-);
+const browserVisibility = useDocumentVisibility();
+const active = ref(false);
+onMounted(() => { active.value = true; });
+onActivated(() => { active.value = true; });
+onDeactivated(() => { active.value = false; });
 
-onMounted(() => {
-  if (selectedWallet.value.ethereumAddress) fetchNfts(selectedWallet.value.ethereumAddress);
-});
+watch(
+  () => active.value && browserVisibility.value === 'visible' && selectedWallet.value.ethereumAddress,
+  (address, previous, onCleanup) => {
+    if (!address) return;
+    const refresh = () => fetchNfts(address).catch(() => {
+      // Keep the last published collection available during a background reconnect.
+    });
+    if (!previous) return refresh();
+
+    const timer = setTimeout(refresh, 2000);
+    onCleanup(() => clearTimeout(timer));
+  },
+  { flush: 'sync' }
+);
 
 const onClose = () => emit('toggleAssetsManagementForm', false);
 </script>

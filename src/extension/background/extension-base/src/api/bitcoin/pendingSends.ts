@@ -1,5 +1,6 @@
 import { Transaction } from 'bitcoinjs-lib';
 import { storage } from '@extension-base/stores/Storage';
+import { withJournalLock } from '@extension-base/stores/JournalLock';
 import type { BitcoinEsploraClient } from '@extension-base/services/bitcoin-indexer-service';
 import type { BitcoinNetworkKind } from '@/util/bitcoin';
 import type { BitcoinOutpoint } from '@/util/bitcoinSend';
@@ -69,7 +70,6 @@ const isPendingSend = (value: unknown): value is BitcoinPendingSend => {
 export function createStorageBitcoinPendingSendStore(
   backend: Pick<typeof storage, 'get' | 'set'> = storage
 ): BitcoinPendingSendStore {
-  let queue: Promise<unknown> = Promise.resolve();
   const read = async (): Promise<BitcoinPendingSend[]> => {
     const { bitcoinPendingSends } = await backend.get(['bitcoinPendingSends']);
 
@@ -78,14 +78,9 @@ export function createStorageBitcoinPendingSendStore(
       throw new Error('Invalid saved pending transaction records.');
     return bitcoinPendingSends;
   };
-  // Serialise read-modify-write so two sends never drop each other's record.
-  const update = (change: (records: BitcoinPendingSend[]) => BitcoinPendingSend[]): Promise<void> => {
-    const next = queue.then(async () => backend.set({ bitcoinPendingSends: change(await read()) }));
-
-    queue = next.catch(() => undefined);
-
-    return next;
-  };
+  // Serialise read-modify-write across every store over this storage, so two sends never drop each other's record.
+  const update = (change: (records: BitcoinPendingSend[]) => BitcoinPendingSend[]): Promise<void> =>
+    withJournalLock(backend, 'bitcoinPendingSends', async () => backend.set({ bitcoinPendingSends: change(await read()) }));
 
   return {
     list: read,
@@ -108,8 +103,9 @@ export const getDefaultBitcoinPendingSendStore = (): BitcoinPendingSendStore =>
 
 /**
  * Sorts the account's pending sends by what the indexer proves about them:
- * - `resolved`: the transaction confirmed, or one of its coins was spent by a
- *   different transaction, so it can never confirm;
+ * - `paid`: the transaction itself confirmed. The user hears of it before
+ *   anything new is sent;
+ * - `resolved`: a competing spend of one of its coins confirmed, ruling it out;
  * - `inMempool`: the network has the transaction but has not confirmed it.
  *   Its coins are no longer listed as spendable, so a new transaction cannot
  *   conflict with it, and a new send has to wait until it confirms;
@@ -121,8 +117,9 @@ export const getDefaultBitcoinPendingSendStore = (): BitcoinPendingSendStore =>
 export async function resolveBitcoinPendingSends(
   records: BitcoinPendingSend[],
   client: BitcoinPendingSendClient
-): Promise<{ inMempool: BitcoinPendingSend[]; resolved: BitcoinPendingSend[]; unresolved: BitcoinPendingSend[] }> {
+): Promise<Record<'inMempool' | 'paid' | 'resolved' | 'unresolved', BitcoinPendingSend[]>> {
   const inMempool: BitcoinPendingSend[] = [];
+  const paid: BitcoinPendingSend[] = [];
   const resolved: BitcoinPendingSend[] = [];
   const unresolved: BitcoinPendingSend[] = [];
 
@@ -131,14 +128,24 @@ export async function resolveBitcoinPendingSends(
       const status = await client.getTransactionStatus(record.txid);
 
       if (status) {
-        (status.confirmed ? resolved : inMempool).push(record);
+        (status.confirmed ? paid : inMempool).push(record);
         continue;
       }
 
-      const outspends = await Promise.all(record.outpoints.map(({ txid, vout }) => client.getOutspend(txid, vout)));
+      // A competing mempool transaction can disappear. Only a confirmed
+      // spend rules out a later payment from the original signed bytes.
+      const outspends = await Promise.all(record.outpoints.map(async ({ txid, vout }) => {
+        const spend = await client.getOutspend(txid, vout);
+        if (!spend.spent || !spend.txid || spend.status || spend.txid === record.txid) return spend;
 
-      if (outspends.some(({ spent, txid }) => spent && txid !== undefined && txid !== record.txid)) {
-        resolved.push(record);
+        // Esplora may omit the spender's status. Check that transaction directly.
+        return { ...spend, status: await client.getTransactionStatus(spend.txid) };
+      }));
+
+      const confirmed = outspends.filter(({ spent, txid, status }) => spent && txid && status?.confirmed);
+
+      if (confirmed.length) {
+        (confirmed.some(({ txid }) => txid === record.txid) ? paid : resolved).push(record);
       } else if (outspends.some(({ spent, txid }) => spent && txid === record.txid)) {
         // Endpoints can lag each other: one that names this transaction as the
         // spender of its coin has it, whatever the status lookup said.
@@ -151,5 +158,5 @@ export async function resolveBitcoinPendingSends(
     }
   }
 
-  return { inMempool, resolved, unresolved };
+  return { inMempool, paid, resolved, unresolved };
 }

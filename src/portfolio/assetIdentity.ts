@@ -8,6 +8,7 @@ import { createAssetKey, type AssetKeyParts } from '@/portfolio/assetKey';
 import { createZeroDefaultRule, isTestnetNetwork } from '@/portfolio/zeroRule';
 import { isUntrustedAsset, type UntrustedAssetCheck } from '@/portfolio/untrustedAssets';
 import { WalletEcosystem } from '@/interfaces';
+import { mobileChainMatches } from '@/helpers/mobileChain';
 
 export { createAssetKey, type AssetKeyParts };
 
@@ -149,8 +150,23 @@ export interface AssetPriceDecision {
   priceChangePercent: string | null;
 }
 
+/** A unit quote belongs to a whole token group only when all its networks agree. */
+export function sharedAssetPrice(quotes: readonly (AssetPriceDecision | undefined)[]) {
+  const [first] = quotes;
+
+  if (!first?.unitPrice || quotes.some((quote) => quote?.unitPrice !== first.unitPrice)) return null;
+
+  return {
+    unitPrice: first.unitPrice,
+    priceChangePercent: quotes.every((quote) => quote?.priceChangePercent === first.priceChangePercent)
+      ? first.priceChangePercent
+      : null,
+  };
+}
+
 interface AssetPriceInput {
   network: NetworkJson;
+  testnet: boolean;
   balance: BalanceItem;
   assetId: string;
   key: string;
@@ -162,6 +178,7 @@ interface AssetPriceInput {
 
 function decideAssetPrice({
   network,
+  testnet,
   balance,
   assetId,
   key,
@@ -173,7 +190,8 @@ function decideAssetPrice({
   // A price contributes to fiat totals only when it is bound to this exact
   // canonical asset. Legacy group/symbol price ids are intentionally ignored.
   // An asset on the shared untrusted list has no price, whatever the registry or an indexer says.
-  const untrusted = isUntrusted(network, registryAsset?.id ?? assetId);
+  // Some test coins still carry the price id of their mainnet counterpart in the registry.
+  const untrusted = testnet || isUntrusted(network, registryAsset?.id ?? assetId);
   const hasRegistryPriceBinding = !untrusted && Boolean(registryAsset?.priceId);
   const hasExplicitAssetKeyPriceBinding =
     !untrusted &&
@@ -187,7 +205,7 @@ function decideAssetPrice({
   const trustedPrice = priceTrust !== 'unavailable' && priceId ? prices[priceId] : undefined;
   const unitPrice = Number.isFinite(trustedPrice) && Number(trustedPrice) > 0 ? String(trustedPrice) : null;
   const priceChange = priceTrust !== 'unavailable' && priceId ? priceChanges[priceId] : undefined;
-  const priceChangePercent = Number.isFinite(priceChange) ? String(priceChange) : null;
+  const priceChangePercent = priceChange !== undefined && Number.isFinite(priceChange) && priceChange > -100 ? String(priceChange) : null;
 
   return { priceTrust, unitPrice, priceChangePercent };
 }
@@ -221,6 +239,7 @@ export function getBalancePrice({
 
   return decideAssetPrice({
     network,
+    testnet: isTestnetNetwork(network),
     balance,
     assetId: keyParts.assetId,
     key: createAssetKey(keyParts),
@@ -466,6 +485,7 @@ export function buildPortfolioSections({
       const hidden = preference === 'hidden';
       const { priceTrust, unitPrice, priceChangePercent } = decideAssetPrice({
         network,
+        testnet,
         balance,
         assetId,
         key,
@@ -660,6 +680,7 @@ export function walletAccountEcosystems(account: ScopedAccount | undefined, wall
   const ecosystems = new Set<string>();
   const publicAccounts = account?.universalWallet?.publicAccounts ?? [];
 
+  if (!Array.isArray(publicAccounts) || publicAccounts.some((member) => !member || typeof member.ecosystem !== 'string')) return ecosystems;
   publicAccounts.forEach(({ ecosystem, address }) => {
     if (typeof address === 'string' && address.trim()) ecosystems.add(String(ecosystem));
   });
@@ -684,10 +705,10 @@ export function scopeNetworksToWallet(
   wallet: ScopedWallet
 ): (network: NetworkJson) => boolean {
   const ecosystems = walletAccountEcosystems(account, wallet);
-  const mobileChains = wallet.isMobile && account?.chains?.length ? account.chains : undefined;
+  const mobileChains = wallet.isMobile ? account?.chains : undefined;
 
   return (network) => {
-    if (mobileChains && !mobileChains.some((chain) => String(network.chainId).includes(chain))) return false;
+    if (mobileChains && !mobileChainMatches(network, mobileChains)) return false;
 
     const ecosystem = ecosystemOf(network);
     return ecosystems.has(isEvmEcosystem(ecosystem) ? WalletEcosystem.Evm : ecosystem);
@@ -758,6 +779,12 @@ const compareNetworkTotals = (left: PortfolioNetworkTotal, right: PortfolioNetwo
   return right.fundedCount - left.fundedCount || left.name.localeCompare(right.name);
 };
 
+/** A price change is relative to the previous value. A fractional change of 1 means the price doubled. */
+export function previousFiatValue(current: FPNumber, change: FPNumber): FPNumber {
+  const denominator = FPNumber.ONE.add(change);
+  return denominator.isGreaterThan(FPNumber.ZERO) ? current.div(denominator) : current;
+}
+
 /**
  * The summary and, from the same pass, each network the wallet holds something on with what it is worth: the list's
  * network filter offers those networks without building the portfolio a second time.
@@ -821,8 +848,7 @@ export function summarizePortfolio(input: PortfolioSummaryInput): { summary: Por
       total = total.add(current);
       networkValue = networkValue.add(current);
       const change = new FPNumber(asset.priceChangePercent ?? '0').div(FPNumber.HUNDRED);
-      const denominator = FPNumber.ONE.add(change);
-      priorTotal = priorTotal.add(denominator.isGreaterThan(FPNumber.ZERO) ? current.div(denominator) : current);
+      priorTotal = priorTotal.add(previousFiatValue(current, change));
     });
 
     if (fundedCount > 0) {

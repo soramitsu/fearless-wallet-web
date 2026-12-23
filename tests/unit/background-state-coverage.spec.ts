@@ -115,9 +115,9 @@ describe('background state startup and network selection', () => {
     await state.ensureCurrentAccount();
     expect(state.setCurrentAccount).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ address: 'phone' }));
   });
-  it('forwards metadata to both storage and the chain registry', () => {
+  it('forwards metadata to both storage and the chain registry', async () => {
     const { state } = fixture(); const metadata = { chain: 'Public test' } as never;
-    state.saveMetadata(metadata); expect(state.requestService.saveMetadata).toHaveBeenCalledWith(metadata); expect(boundary.metadata).toHaveBeenCalledWith(metadata);
+    await state.saveMetadata(metadata); expect(state.requestService.saveMetadata).toHaveBeenCalledWith(metadata); expect(boundary.metadata).toHaveBeenCalledWith(metadata);
     state.disableNetworkMap('Polkadot'); expect(state.networkService.disableNetworkMap).toHaveBeenCalledWith('Polkadot');
   });
 });

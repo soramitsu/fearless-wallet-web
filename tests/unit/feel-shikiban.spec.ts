@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DIAL,
   FLIGHT,
@@ -25,7 +25,7 @@ import {
   sealStageNumber,
   tierScale,
 } from '@/feel/shikiban';
-import { sealStrokeAmount } from '@/feel/shikibanDraw';
+import { drawSeal, sealStrokeAmount } from '@/feel/shikibanDraw';
 import { SOLAR } from '@/feel/solarGeometry';
 
 // Brand kit v4, SPEC "Shikiban": the formulas here must be the kit's, so they are held to the keyframes the kit
@@ -168,6 +168,27 @@ describe('the seal', () => {
   const rings = SOLAR.strokes.filter((item) => item.group === 'ring');
   const hexagram = SOLAR.strokes.filter((item) => item.group === 'hexagram');
   const lattice = SOLAR.strokes.filter((item) => item.group === 'lattice');
+
+  it.each([
+    [-0.00001, false],
+    [0, true],
+    [1, true],
+    [2, true],
+    [3, true],
+    [3.9999998, false],
+    [4, false],
+  ] as const)('uses a waiting trace only for an available stroke at stage %s', (q, trace) => {
+    const noop = () => undefined;
+    const restore = vi.fn();
+    const setLineDash = vi.fn();
+    const context = {
+      save: noop, restore, setLineDash, beginPath: noop, arc: noop, moveTo: noop, lineTo: noop,
+      stroke: noop, fill: noop, createRadialGradient: () => ({ addColorStop: noop }),
+    } as unknown as CanvasRenderingContext2D;
+    drawSeal(context, { cx: 56, cy: 56, r: 50, q, waiting: true });
+    expect(setLineDash).toHaveBeenCalledTimes(trace ? 2 : 0);
+    expect(restore).toHaveBeenCalledOnce();
+  });
 
   it('numbers the stages in the order they happen', () => {
     expect(['idle', 'ready', 'signed', 'sent', 'accepted'].map((stage) => sealStageNumber(stage as never))).toEqual([0, 1, 2, 3, 4]);

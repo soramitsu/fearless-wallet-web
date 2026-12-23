@@ -15,7 +15,7 @@ import type { RelayChainName } from '@/interfaces';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { isSameString } from '@/helpers';
-import { parseIrohaI105Address } from '@/util/iroha';
+import { encodeIrohaI105Address, parseIrohaI105Address } from '@/util/iroha';
 import { withTimeout } from '@/util/endpointFailover';
 
 type IrohaNetworkKey = keyof typeof UNIVERSAL_WALLET_IROHA_NETWORKS;
@@ -65,11 +65,10 @@ type IrohaBalanceClient = {
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>>;
 };
 
-type IrohaBalanceClientFactory = (network: NetworkJson, irohaNetwork: IrohaNetworkKey) => IrohaBalanceClient;
+type IrohaBalanceClientFactory = (network: NetworkJson, irohaNetwork: IrohaNetworkKey) => IrohaBalanceClient | Promise<IrohaBalanceClient>;
 
 const IROHA_FALLBACK_NETWORK = 'Taira';
 const IROHA_FUNDS_PROBE_TIMEOUT_MS = 6_000;
-const IROHA_NEXUS_FALLBACK_ASSET_ID = 'xor#sora';
 const IROHA_FALLBACK_ICON = 'iroha';
 const IROHA_FALLBACK_SYMBOL = 'XOR';
 const IROHA_PAGE_SIZE = 100;
@@ -89,8 +88,12 @@ export default class IrohaBalanceService {
   ) {
     this.clientFactory =
       clientFactory ??
-      ((network, irohaNetwork) =>
-        createIrohaToriiWalletClient(irohaNetwork, { baseUrl: this.getRuntimeToriiBaseUrl(network) }));
+      (async (_, irohaNetwork) => {
+        const client = createIrohaToriiWalletClient(irohaNetwork);
+        await client.verifyNetwork();
+
+        return client;
+      });
   }
 
   async fetchBalance({
@@ -131,14 +134,14 @@ export default class IrohaBalanceService {
 
     try {
       const items = await withTimeout(
-        this.fetchAllAccountAssets(this.clientFactory(network, 'taira'), address, 'taira'),
+        Promise.resolve(this.clientFactory(network, 'taira')).then((client) => this.fetchAllAccountAssets(client, address)),
         IROHA_FUNDS_PROBE_TIMEOUT_MS,
         () => new Error('iroha_funds_probe_timeout')
       );
 
       return items.some((item) => /[1-9]/.test(this.getQuantity(item))) ? 'funded' : 'empty';
-    } catch (error) {
-      console.warn('Taira funds probe failed', error);
+    } catch {
+      console.warn('Taira funds probe failed');
 
       return 'unknown';
     }
@@ -152,11 +155,28 @@ export default class IrohaBalanceService {
     const account = this.state.keyringService
       ?.getAllMainAccounts?.()
       .find(({ address }) => address === accountAddress);
-    const publicAccount = account?.meta.universalWallet?.publicAccounts.find(
+    const members = account?.meta.universalWallet?.publicAccounts.filter(
       (item) => item.ecosystem === 'iroha' && item.chainId === network.chainId
-    );
-
-    return publicAccount?.address ?? fallback;
+    ) ?? [];
+    const deployment = this.getIrohaNetworkKey(network);
+    if (members.length > 1) return undefined;
+    if (members.length === 1) {
+      const [member] = members;
+      try {
+        if (member.publicKeyHex && encodeIrohaI105Address(member.publicKeyHex, deployment) !== member.address) return undefined;
+        return member.address;
+      } catch {
+        return undefined;
+      }
+    }
+    if (fallback && this.isAddressForNetwork(fallback, deployment)) return fallback;
+    // Older wallets can have one Iroha public key but only the Taira address in their inventory.
+    if (!account?.meta.irohaPublicKeyHex) return undefined;
+    try {
+      return encodeIrohaI105Address(account.meta.irohaPublicKeyHex, deployment);
+    } catch {
+      return undefined;
+    }
   }
 
   private async fetchNetworkBalance(
@@ -174,29 +194,14 @@ export default class IrohaBalanceService {
     }
 
     try {
-      const client = this.clientFactory(network, irohaNetwork);
-      const items = await this.fetchAllAccountAssets(client, walletAddress, irohaNetwork);
+      const client = await this.clientFactory(network, irohaNetwork);
+      const items = await this.fetchAllAccountAssets(client, walletAddress);
       const requiredDefinitionIds = new Set(items.map((item) => this.getAssetId(item)));
 
-      if (irohaNetwork === 'taira') {
-        requiredDefinitionIds.add(UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id);
-      }
-
-      if (!requiredDefinitionIds.size) {
-        this.setNativeBalance(accountAddress, network, undefined, APIItemState.READY);
-        reconcileSuccessfulDynamicScan(this.state, {
-          address: accountAddress,
-          network: network.name,
-          observedAssetIds: [],
-          includes: ({ isNative, isUtility, type }) => type === 'iroha' && !isNative && !isUtility,
-        });
-
-        return [{ assetId: nativeAsset.id, balance: '0', network: network.name }];
-      }
-
-      const definitionsResponse = await this.fetchAssetDefinitions(client, requiredDefinitionIds, irohaNetwork);
+      requiredDefinitionIds.add(UNIVERSAL_WALLET_IROHA_NETWORKS[irohaNetwork].nativeAsset.id);
+      const definitionsResponse = await this.fetchAssetDefinitions(client, requiredDefinitionIds);
       const definitions = this.getAssetDefinitionMap(definitionsResponse);
-      this.validateTairaNativeDefinition(network, definitions);
+      this.validateNativeDefinition(network, definitions);
 
       if (!items.length) {
         this.setNativeBalance(accountAddress, network, undefined, APIItemState.READY);
@@ -234,18 +239,18 @@ export default class IrohaBalanceService {
         balance: this.getQuantity(item),
         network: network.name,
       }));
-    } catch (error) {
+    } catch {
       const cachedBalances = this.markCachedBalancesErrored(accountAddress, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Iroha balance, keeping cached balances', error);
+        console.warn('Failed to fetch Iroha balance, keeping cached balances');
 
         return cachedBalances;
       }
 
       this.setNativeBalance(accountAddress, network, undefined, APIItemState.ERROR);
 
-      console.warn('Failed to fetch Iroha balance', error);
+      console.warn('Failed to fetch Iroha balance');
 
       return [];
     }
@@ -253,8 +258,7 @@ export default class IrohaBalanceService {
 
   private async fetchAllAccountAssets(
     client: IrohaBalanceClient,
-    accountId: string,
-    network: IrohaNetworkKey
+    accountId: string
   ): Promise<IrohaAccountAssetListItem[]> {
     const page: IrohaAccountAssetListItem[] = [];
     let cursor: string | undefined;
@@ -267,7 +271,7 @@ export default class IrohaBalanceService {
         limit: IROHA_PAGE_SIZE,
       });
 
-      page.push(...this.normalizeAssetItems(response.body, accountId, network));
+      page.push(...this.normalizeAssetItems(response.body, accountId));
       if (!response.body.next_cursor) break;
       cursor = response.body.next_cursor;
     }
@@ -296,8 +300,7 @@ export default class IrohaBalanceService {
 
   private async fetchAssetDefinitions(
     client: IrohaBalanceClient,
-    heldAssetIds: Set<string>,
-    network: IrohaNetworkKey
+    heldAssetIds: Set<string>
   ): Promise<IrohaAssetDefinitionListResponse> {
     const page: IrohaAssetDefinitionListItem[] = [];
     let cursor: string | undefined;
@@ -310,7 +313,7 @@ export default class IrohaBalanceService {
         limit: IROHA_PAGE_SIZE,
       });
 
-      page.push(...this.normalizeDefinitionItems(response.body, network));
+      page.push(...this.normalizeDefinitionItems(response.body));
       if (!response.body.next_cursor) break;
       cursor = response.body.next_cursor;
     }
@@ -380,13 +383,6 @@ export default class IrohaBalanceService {
     throw new Error(`unsupported_iroha_chain_id:${network.chainId ?? 'missing'}`);
   }
 
-  private getRuntimeToriiBaseUrl(network: NetworkJson): string | null {
-    const provider = network.currentProvider ? network.providers?.[network.currentProvider] : undefined;
-    const node = network.nodes?.find(({ url }) => !!url)?.url;
-
-    return provider ?? node ?? UNIVERSAL_WALLET_IROHA_NETWORKS[this.getIrohaNetworkKey(network)].toriiBaseUrl;
-  }
-
   private isAddressForNetwork(address: string, network: IrohaNetworkKey): boolean {
     try {
       parseIrohaI105Address(address, network);
@@ -399,8 +395,7 @@ export default class IrohaBalanceService {
 
   private normalizeAssetItems(
     body: IrohaAccountAssetListResponse,
-    requestedAccountId: string,
-    network: IrohaNetworkKey
+    requestedAccountId: string
   ): IrohaAccountAssetListItem[] {
     if (!body || !Array.isArray(body.items)) throw new Error('invalid_iroha_account_asset_response');
 
@@ -416,7 +411,7 @@ export default class IrohaBalanceService {
       if (!isCanonicalIrohaAssetScope(item.scope)) {
         throw new Error('invalid_iroha_account_asset_scope');
       }
-      if (!isCanonicalIrohaAssetDefinitionId(this.getAssetId(item), network)) {
+      if (!isCanonicalIrohaAssetDefinitionId(this.getAssetId(item))) {
         throw new Error('invalid_iroha_account_asset_id');
       }
       this.getQuantity(item);
@@ -440,8 +435,7 @@ export default class IrohaBalanceService {
   }
 
   private normalizeDefinitionItems(
-    response: IrohaAssetDefinitionListResponse,
-    network: IrohaNetworkKey
+    response: IrohaAssetDefinitionListResponse
   ): IrohaAssetDefinitionListItem[] {
     if (!response || !Array.isArray(response.items)) throw new Error('invalid_iroha_asset_definition_response');
 
@@ -450,7 +444,7 @@ export default class IrohaBalanceService {
         !item ||
         typeof item !== 'object' ||
         typeof item.id !== 'string' ||
-        !isCanonicalIrohaAssetDefinitionId(item.id, network)
+        !isCanonicalIrohaAssetDefinitionId(item.id)
       ) {
         throw new Error('invalid_iroha_asset_definition_item');
       }
@@ -467,14 +461,13 @@ export default class IrohaBalanceService {
     priceId?: string;
   } {
     const asset = network.assets.find(({ isUtility, isNative }) => isUtility || isNative);
-    const tairaNative = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset;
-    const isTaira = this.getIrohaNetworkKey(network) === 'taira';
+    const native = UNIVERSAL_WALLET_IROHA_NETWORKS[this.getIrohaNetworkKey(network)].nativeAsset;
 
     return {
-      id: asset?.id ?? (isTaira ? tairaNative.id : IROHA_NEXUS_FALLBACK_ASSET_ID),
+      id: asset?.id ?? native.id,
       icon: asset?.icon ?? IROHA_FALLBACK_ICON,
-      precision: asset?.precision ?? (isTaira ? tairaNative.decimals : 0),
-      symbol: asset?.symbol ?? (isTaira ? tairaNative.symbol : IROHA_FALLBACK_SYMBOL),
+      precision: asset?.precision ?? native.decimals,
+      symbol: asset?.symbol ?? native.symbol,
       priceId: asset?.priceId,
     };
   }
@@ -759,13 +752,12 @@ export default class IrohaBalanceService {
     return typeof scale === 'number' && Number.isInteger(scale) && scale >= 0 && scale <= 28 ? scale : undefined;
   }
 
-  private validateTairaNativeDefinition(
+  private validateNativeDefinition(
     network: NetworkJson,
     definitions: Map<string, IrohaAssetDefinitionListItem>
   ): void {
-    if (this.getIrohaNetworkKey(network) !== 'taira') return;
-
-    const canonical = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset;
+    const key = this.getIrohaNetworkKey(network);
+    const canonical = UNIVERSAL_WALLET_IROHA_NETWORKS[key].nativeAsset;
     const configured = this.getNativeAsset(network);
     const definition = definitions.get(canonical.id);
 
@@ -776,7 +768,7 @@ export default class IrohaBalanceService {
       !definition ||
       this.getDefinitionScale(definition) !== canonical.decimals
     ) {
-      throw new Error('iroha_taira_native_asset_definition_mismatch');
+      throw new Error(`iroha_${key}_native_asset_definition_mismatch`);
     }
   }
 
@@ -805,10 +797,8 @@ function isCanonicalIrohaAssetScope(value: unknown): value is string {
   return BigInt(value.slice('dataspace:'.length)) <= (1n << 64n) - 1n;
 }
 
-function isCanonicalIrohaAssetDefinitionId(value: string, network: IrohaNetworkKey): boolean {
-  return network === 'taira'
-    ? /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value)
-    : /^[^\s%/?:#]+#[^\s%/?:#]+$/u.test(value);
+function isCanonicalIrohaAssetDefinitionId(value: string): boolean {
+  return /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value);
 }
 
 function sumCanonicalIrohaQuantities(values: string[]): string {

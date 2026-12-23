@@ -65,9 +65,19 @@ export class RequestService {
   }
 
   // Called whenever a queue changes. A request waiting for the person keeps the node connections open.
+  // Handlers answer the site right after this call, so a failure here is logged and never stops that answer.
   public updateIcon(shouldClose?: boolean): void {
-    this.popupHandler.updateIcon(shouldClose);
-    this.state?.workerSleepService?.refresh();
+    try {
+      this.popupHandler.updateIcon(shouldClose);
+    } catch {
+      console.error('Could not update the wallet icon');
+    }
+
+    try {
+      this.state?.workerSleepService?.refresh();
+    } catch {
+      console.error('Could not refresh the worker sleep timer');
+    }
   }
 
   public async resetWallet(): Promise<void> {
@@ -88,11 +98,22 @@ export class RequestService {
     // Keep saved site grants and sessions, but require a fresh signing request
     // after locking; an approval already in flight must fail its identity guard.
     const error = new Error('Wallet locked. Request approval again after unlocking.');
-    this.substrateRequestHandler.cancelPending(error);
-    this.evmRequestHandler.cancelPending(error);
-    this.solanaRequestHandler.cancelPending(error);
-    this.tonRequestHandler?.cancelPending(error);
-    this.state?.tonConnectService?.cancelPending(error);
+    // Each network is cancelled even if an earlier one fails, so no site is left waiting on a locked wallet.
+    const steps = [
+      () => this.substrateRequestHandler.cancelPending(error),
+      () => this.evmRequestHandler.cancelPending(error),
+      () => this.solanaRequestHandler.cancelPending(error),
+      () => this.tonRequestHandler?.cancelPending(error),
+      () => this.state?.tonConnectService?.cancelPending(),
+    ];
+
+    for (const step of steps) {
+      try {
+        step();
+      } catch {
+        console.error('Could not cancel a signing request on lock');
+      }
+    }
   }
 
   // Popup
@@ -135,8 +156,8 @@ export class RequestService {
     return this.metadataRequestHandler.getMetaRequest(id);
   }
 
-  public saveMetadata(meta: MetadataDef): void {
-    this.metadataRequestHandler.saveMetadata(meta);
+  public saveMetadata(meta: MetadataDef): Promise<void> {
+    return this.metadataRequestHandler.saveMetadata(meta);
   }
 
   // Auth

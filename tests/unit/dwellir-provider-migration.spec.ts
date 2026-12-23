@@ -23,10 +23,12 @@ vi.mock('@extension-base/stores/NetworkMap', () => ({ default: class {
   }
 } }));
 vi.mock('@extension-base/stores/SelectedNetworkStore', () => ({ default: class {
-  get(_key: string, update: (value: unknown) => void) { update({}); }
+  async getAndWait() { return {}; }
+  set() {}
 } }));
 vi.mock('@extension-base/services/network-service/handlers/SubstrateApiHandler', () => ({ SubstrateApiHandler: class {
   api = {};
+  retireApi() {}
   initApi() { return Promise.resolve(); }
 } }));
 vi.mock('@extension-base/services/network-service/handlers/TonApiHandler', () => ({ TonApiHandler: class {} }));
@@ -167,7 +169,7 @@ const legacyProfiles = [
 ] as const;
 const create = () => new NetworkService({ getAllMainAccounts: () => [] } as never, {} as never);
 const oldUrl = 'wss://api-polkadot.dwellir.com';
-const newUrl = 'wss://api-polkadot.n.dwellir.com';
+const newUrl = 'wss://polkadot-rpc.n.dwellir.com';
 const custom = { name: 'My personal node', url: 'wss://personal.invalid' };
 function networkFor(name = 'Polkadot'): NetworkJson {
   const row = productionRegistry.find(network => network.name === name) ?? developmentRegistry.find(network => network.name === name);
@@ -187,16 +189,16 @@ beforeEach(() => {
 });
 
 describe('saved manual Dwellir built-in selections', () => {
-  it.each(legacyProfiles.filter(({ name }) => !networkFor(name).disabled))('migrates, persists and reopens the saved $name selection after its catalog move', async ({ name, from, to }) => {
+  it.each(legacyProfiles.filter(({ name }) => !networkFor(name).disabled))('migrates, persists and reopens the saved $name selection after its catalog move', async ({ name, from }) => {
     const updated = networkFor(name);
-    expect(updated.nodes.some(node => node.url === to)).toBe(true);
+    const replacement = updated.nodes.find(node => new URL(node.url).hostname.endsWith('.dwellir.com'))?.url;
     const original = { ...updated, nodes: [{ name: 'Dwellir node', url: from }], currentProvider: from };
     io.stored = { [name]: original };
     vi.mocked(axios.get).mockResolvedValue({ data: [updated] });
     const service = create();
     await service.initNetworkMap();
     await io.queue;
-    const expected = { ...prefs(original), currentProvider: to };
+    const expected = { ...prefs(original), currentProvider: replacement ?? from };
     expect(prefs(service.networkMap[name])).toEqual(expected);
     expect(prefs(io.stored[name])).toEqual(expected);
     expect(io.stored[name].nodes).toEqual(updated.nodes);
@@ -205,6 +207,14 @@ describe('saved manual Dwellir built-in selections', () => {
     await io.queue;
     expect(prefs(reopened.networkMap[name])).toEqual(expected);
     expect(prefs(io.stored[name])).toEqual(expected);
+  });
+
+  it('upgrades the intermediate host while preserving an explicit custom registration', () => {
+    const intermediate = 'wss://api-polkadot.n.dwellir.com';
+    const original = { ...networkFor(), currentProvider: intermediate };
+    expect(migrateRetiredDwellirProvider(original).currentProvider).toBe(newUrl);
+    original.customNodes!.push({ name: 'My node', url: intermediate });
+    expect(migrateRetiredDwellirProvider(original)).toBe(original);
   });
 
   it('keeps a disabled catalog network disabled instead of activating it during migration', async () => {
@@ -217,6 +227,25 @@ describe('saved manual Dwellir built-in selections', () => {
     await io.queue;
     expect(service.networkMap.Darwinia2).toBeUndefined();
     expect(io.stored.Darwinia2).toEqual(original);
+  });
+
+  it('keeps a retired network out of discovery and offline restores while retaining its saved preferences', async () => {
+    const original = networkFor();
+    io.stored = { Polkadot: original };
+    const service = create();
+    vi.mocked(axios.get).mockRejectedValue(new Error('offline'));
+    await service.initNetworkMap();
+    expect(service.networkMap.Polkadot).toBeDefined();
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ ...original, disabled: true }] });
+    await service.initNetworkMap();
+    await io.queue;
+    expect(service.networkMap.Polkadot).toBeUndefined();
+    expect(service.authoritativeDiscoveryNetworks.some(({ chainId }) => chainId === original.chainId)).toBe(false);
+    expect(io.stored.Polkadot).toEqual({ ...original, disabled: true, active: false });
+    vi.mocked(axios.get).mockRejectedValue(new Error('offline'));
+    const reopened = create();
+    await reopened.initNetworkMap();
+    expect(reopened.networkMap.Polkadot).toBeUndefined();
   });
 
   it('repairs an offline cached catalog that already contains the replacement without a partial catalog write', async () => {

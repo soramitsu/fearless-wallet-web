@@ -7,10 +7,10 @@ import type { Wallet } from '@/stores';
 import type { ExtrinsicEra } from '@polkadot/types/interfaces';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
 import { ETHEREUM_NETWORKS, NATIVE_ETHEREUM_NETWORKS, SUBSTRATE_ETHEREUM_NETWORKS } from '@/consts/networks';
-import { IS_PRODUCTION } from '@/consts/global';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { isSameString } from '@/helpers';
+import { usesEthereumAddress } from '@/helpers/addressNetwork';
 import { isBitcoinRecipientAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
   encodeIrohaI105Address,
@@ -179,7 +179,18 @@ export default class BaseApi {
   }
 
   public static isSameAddress(wallet: Wallet, address: string, network: string): boolean {
-    return BaseApi.formatAddress(wallet, network) === address;
+    if (!address) return false;
+    const own = BaseApi.formatAddress(wallet, network);
+    if (!own) return false;
+    if (own === address) return true;
+    if (usesEthereumAddress(network)) return isSameString(own, address);
+    if (BaseApi.isBitcoinNetwork(network)) {
+      // Only Bech32 permits a second case representation. Base58 is case-sensitive.
+      return /^(bc|tb)1/i.test(own) && isSameString(own, address) && BaseApi.validateAddress(address, network);
+    }
+
+    // Compare SS58 addresses under the same prefix. Other chain formats retain their exact spelling.
+    return own === BaseApi.formatAddress({ address, ethereumAddress: address }, network);
   }
 
   public static validateAddress(address: string, network: string): boolean {
@@ -193,7 +204,7 @@ export default class BaseApi {
 
     if (irohaNetwork) return isIrohaI105Address(address, irohaNetwork);
 
-    const isEthereumNetwork = BaseApi.isEthereumNetwork(network);
+    const isEthereumNetwork = usesEthereumAddress(network);
     const isSolanaNetwork = BaseApi.isSolanaNetwork(network);
     const isBitcoinNetwork = BaseApi.isBitcoinNetwork(network);
 
@@ -210,9 +221,7 @@ export default class BaseApi {
       if (!isEthereumNetwork) BaseApi.encodeAddress(publicKey);
 
       return true;
-    } catch (e) {
-      if (!IS_PRODUCTION) console.info(e);
-
+    } catch {
       return false;
     }
   }
@@ -231,7 +240,7 @@ export default class BaseApi {
     if (BaseApi.isBitcoinNetwork(network))
       return BaseApi.isBitcoinAddress(address, BaseApi.getBitcoinExpectedNetwork(network));
 
-    if (BaseApi.isEthereumNetwork(network)) return BaseApi.isEthereumAddress(address);
+    if (usesEthereumAddress(network)) return BaseApi.isEthereumAddress(address);
 
     return address === BaseApi.formatAddress({ address, ethereumAddress: address }, network);
   }
@@ -255,18 +264,19 @@ export default class BaseApi {
         try {
           return encodeIrohaI105Address(irohaPublicKeyHex, irohaNetwork);
         } catch {
-          return irohaAddress ?? address;
+          return '';
         }
       }
 
-      return irohaAddress ?? address;
+      const candidate = irohaAddress ?? address;
+      return isIrohaI105Address(candidate, irohaNetwork) ? candidate : '';
     }
 
     if (BaseApi.isSolanaNetwork(networkName)) return solanaAddress ?? address;
     if (BaseApi.isBitcoinNetwork(networkName))
       return BaseApi.formatBitcoinAddress({ address, ethereumAddress, bitcoinAddress, bitcoinTestnetAddress }, networkName);
 
-    const isEthereumNetwork = BaseApi.isEthereumNetwork(networkName);
+    const isEthereumNetwork = usesEthereumAddress(networkName);
 
     if (isEthereumNetwork) return ethereumAddress;
 

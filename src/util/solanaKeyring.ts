@@ -4,8 +4,8 @@ import { mnemonicToSeedSync, validateMnemonic } from 'bip39';
 import { UNIVERSAL_WALLET_DERIVATION_PATHS } from '@/consts/universalWallet';
 import {
   bytesToHex,
-  deriveSlip10Ed25519Seed,
-  hexToBytes,
+  deriveSlip10Ed25519KeyPair,
+  takePublicKey,
   type Slip10Ed25519DerivationErrorCode,
 } from '@/util/slip10Ed25519';
 
@@ -27,12 +27,11 @@ type SolanaSignPayload = SolanaDerivationPayload & {
 type SolanaDerivedAccount = {
   address: string;
   derivationPath: string;
-  privateSeedHex: string;
   publicKey: Uint8Array;
   publicKeyHex: string;
 };
 
-type SolanaSignatureResult = Omit<SolanaDerivedAccount, 'privateSeedHex'> & {
+type SolanaSignatureResult = SolanaDerivedAccount & {
   message: Uint8Array;
   signature: Uint8Array;
   signatureBase58: string;
@@ -50,26 +49,28 @@ export class SolanaKeyringError extends Error {
   }
 }
 
-export function deriveSolanaAccount({
-  mnemonic,
-  passphrase = '',
-  path = SOLANA_DEFAULT_DERIVATION_PATH,
-}: SolanaDerivationPayload): SolanaDerivedAccount {
+function deriveSolanaPair({ mnemonic, passphrase = '', path = SOLANA_DEFAULT_DERIVATION_PATH }: SolanaDerivationPayload) {
   const normalizedMnemonic = normalizeMnemonic(mnemonic);
-  const privateSeed = deriveSlip10Ed25519Seed(
+
+  return deriveSlip10Ed25519KeyPair(
     mnemonicToSeedSync(normalizedMnemonic, passphrase),
     path,
-    createSolanaPathError
+    createSolanaPathError,
+    ed25519PairFromSeed
   );
-  const { publicKey } = ed25519PairFromSeed(privateSeed);
+}
 
+function publicAccount(publicKey: Uint8Array, path: string = SOLANA_DEFAULT_DERIVATION_PATH): SolanaDerivedAccount {
   return {
     address: base58Encode(publicKey),
     derivationPath: path,
-    privateSeedHex: bytesToHex(privateSeed),
     publicKey,
     publicKeyHex: bytesToHex(publicKey),
   };
+}
+
+export function deriveSolanaAccount(payload: SolanaDerivationPayload): SolanaDerivedAccount {
+  return publicAccount(takePublicKey(deriveSolanaPair(payload)), payload.path);
 }
 
 export function deriveSolanaAddress(payload: SolanaDerivationPayload): string {
@@ -77,17 +78,20 @@ export function deriveSolanaAddress(payload: SolanaDerivationPayload): string {
 }
 
 export function signSolanaMessage({ message, ...payload }: SolanaSignPayload): SolanaSignatureResult {
-  const account = deriveSolanaAccount(payload);
-  const normalizedMessage = normalizeMessage(message);
-  const pair = ed25519PairFromSeed(hexToBytes(account.privateSeedHex));
-  const signature = ed25519Sign(normalizedMessage, pair);
+  const pair = deriveSolanaPair(payload);
+  let normalizedMessage: Uint8Array;
+  let signature: Uint8Array;
+
+  try {
+    normalizedMessage = normalizeMessage(message);
+    signature = ed25519Sign(normalizedMessage, pair);
+  } finally {
+    pair.secretKey.fill(0);
+  }
 
   return {
-    address: account.address,
-    derivationPath: account.derivationPath,
+    ...publicAccount(Uint8Array.from(pair.publicKey), payload.path),
     message: normalizedMessage,
-    publicKey: account.publicKey,
-    publicKeyHex: account.publicKeyHex,
     signature,
     signatureBase58: base58Encode(signature),
     signatureHex: bytesToHex(signature),

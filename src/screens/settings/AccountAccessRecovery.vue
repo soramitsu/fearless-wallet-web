@@ -218,8 +218,8 @@ async function loadDeletedWallets(): Promise<void> {
 
   try {
     deletedWallets.value = await getDeletedWallets();
-  } catch (error) {
-    console.error(error);
+  } catch {
+    console.error('Deleted wallets could not be read');
   }
 }
 

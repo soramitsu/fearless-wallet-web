@@ -3,8 +3,7 @@ import type { AuthUrlInfo, AuthUrls } from '@extension-base/background/types/typ
 type Changes = Record<string, AuthUrlInfo | undefined>;
 type Write = {
   changes: Changes;
-  dependencies: Write[];
-  status: 'pending' | 'committed' | 'failed';
+  invalidated: boolean;
   result?: Promise<AuthUrls>;
 };
 
@@ -12,9 +11,10 @@ type Write = {
 // Keep failed revocations in this process even when physical storage is unavailable.
 const restrict = (current: AuthUrlInfo | undefined, next: AuthUrlInfo | undefined): AuthUrlInfo | undefined => {
   if (!current || !next) return undefined;
-  const result = structuredClone(current);
+  const result = { ...current };
   result.isAllowed = current.isAllowed === true && next.isAllowed === true && current.id === next.id;
-  result.authorizedAccounts = current.authorizedAccounts.filter((account) => next.authorizedAccounts.includes(account));
+  const nextAccounts = new Set(next.authorizedAccounts);
+  result.authorizedAccounts = current.authorizedAccounts.filter((account) => nextAccounts.has(account));
   if (
     current.evmAuthorizedAccount?.toLowerCase() !== next.evmAuthorizedAccount?.toLowerCase() ||
     current.currentEvmNetworkKey?.toLowerCase() !== next.currentEvmNetworkKey?.toLowerCase()
@@ -22,16 +22,19 @@ const restrict = (current: AuthUrlInfo | undefined, next: AuthUrlInfo | undefine
     result.evmAuthorizedAccount = '';
   if (current.solanaAuthorizedAccount !== next.solanaAuthorizedAccount) result.solanaAuthorizedAccount = '';
   if (current.irohaAuthorizedAccount !== next.irohaAuthorizedAccount) result.irohaAuthorizedAccount = '';
-  for (const account of Object.keys(result.allowedAccountsMap ?? {}))
-    result.allowedAccountsMap[account] =
-      result.allowedAccountsMap[account] === true && next.allowedAccountsMap?.[account] === true;
+  if (current.allowedAccountsMap) {
+    result.allowedAccountsMap = { ...current.allowedAccountsMap };
+    for (const account of Object.keys(result.allowedAccountsMap))
+      result.allowedAccountsMap[account] =
+        current.allowedAccountsMap[account] === true && next.allowedAccountsMap?.[account] === true;
+  }
   return result;
 };
 
 function apply(entries: AuthUrls, changes: Changes, veto = false): void {
   for (const [origin, value] of Object.entries(changes)) {
     const next = veto ? restrict(entries[origin], value) : value;
-    if (next) entries[origin] = structuredClone(next);
+    if (next) entries[origin] = next;
     else delete entries[origin];
   }
 }
@@ -51,7 +54,7 @@ export class AuthorizationWrites {
     private readonly publish: (entries: AuthUrls) => void
   ) {
     this.base = structuredClone(initial);
-    this.intent = structuredClone(initial);
+    this.intent = this.base;
   }
 
   version(origin: string): number {
@@ -74,52 +77,61 @@ export class AuthorizationWrites {
     if (!origins.length && !force && !this.dirty)
       return Promise.all(this.pending.map((write) => write.result)).then(() => structuredClone(this.intent));
 
-    // A second change to an origin may depend on a first uncommitted grant.
-    // If that predecessor fails, require a fresh explicit mutation rather than
-    // persisting a whole entry assembled from the failed grant.
-    const dependencies = this.pending.filter(
-      (write) => this.valid(write) && origins.some((origin) => origin in write.changes)
-    );
-    const write: Write = { changes, dependencies, status: 'pending' };
+    const write: Write = { changes, invalidated: false };
     for (const origin of origins) this.versions.set(origin, this.version(origin) + 1);
     this.pending.push(write);
-    this.refresh();
+    let published = false;
     const result = this.tail.then(async () => {
       try {
-        if (!this.valid(write)) throw new Error('A preceding site authorization write failed; retry the change');
-        const snapshot = structuredClone(this.base);
+        if (write.invalidated) throw new Error('A preceding site authorization write failed; retry the change');
+        if (!published) throw new Error('Site authorization could not be published');
+        const snapshot = { ...this.base };
         apply(snapshot, changes);
-        await this.persist(snapshot);
+        await this.persist(structuredClone(snapshot));
         this.base = snapshot;
         this.dirty = false;
-        write.status = 'committed';
       } catch (error) {
-        write.status = 'failed';
+        if (!write.invalidated) this.invalidateDependents(changes);
         apply(this.base, changes, true);
         this.dirty = true;
         throw error;
       } finally {
-        this.pending = this.pending.filter((candidate) => candidate !== write);
+        this.pending.shift();
         this.refresh();
       }
       return structuredClone(this.base);
     });
     write.result = result;
     this.tail = result.catch(() => undefined);
+    // Subscribers can enqueue another change synchronously when they see this veto.
+    this.refresh();
+    published = true;
     return result;
   }
 
-  private valid(write: Write): boolean {
-    return write.status !== 'failed' && write.dependencies.every((dependency) => this.valid(dependency));
+  private invalidateDependents(changes: Changes): void {
+    // The failed write is at the head. A later edit to any affected origin can carry
+    // the failed grant into every origin in that edit. Propagate once, in FIFO order.
+    const affected = new Set(Object.keys(changes));
+    for (let i = 1; i < this.pending.length; i++) {
+      const write = this.pending[i];
+      if (write.invalidated) continue;
+      const origins = Object.keys(write.changes);
+      if (origins.some((origin) => affected.has(origin))) {
+        write.invalidated = true;
+        for (const origin of origins) affected.add(origin);
+      }
+    }
   }
 
   private refresh(): void {
-    this.intent = structuredClone(this.base);
-    const effective = structuredClone(this.base);
+    // Records shared by these internal maps are immutable. Detach at the public boundaries.
+    this.intent = { ...this.base };
+    const effective = { ...this.base };
     for (const write of this.pending) {
-      if (this.valid(write)) apply(this.intent, write.changes);
+      if (!write.invalidated) apply(this.intent, write.changes);
       apply(effective, write.changes, true);
     }
-    this.publish(effective);
+    this.publish(structuredClone(effective));
   }
 }

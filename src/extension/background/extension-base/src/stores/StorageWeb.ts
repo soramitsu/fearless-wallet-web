@@ -31,9 +31,15 @@ export class StorageWeb {
       const store = transaction.objectStore(WEB_STORE_NAME);
       const request = store.get(storageItem);
 
-      request.onsuccess = (event) => {
+      request.onsuccess = () => {
+        const result = request.result;
         const filtered = key.reduce((acc, key) => {
-          const result = (event.target as IDBRequest).result;
+          // Only an absent journal means there are no pending sends. A present, malformed
+          // value must still fail validation before another transaction can be signed.
+          if (key === 'bitcoinPendingSends' || key === 'solanaPendingSends' || key === 'evmInDoubtSends') {
+            if (result === undefined ||
+              (Object.prototype.toString.call(result) === '[object Object]' && !Object.hasOwn(result, key))) return acc;
+          }
           acc[key] = result ? result[key] ?? {} : {};
 
           return acc;

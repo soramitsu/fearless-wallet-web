@@ -49,7 +49,7 @@ export interface BalanceItem {
   muchTotal?: string;
 
   // ton
-  walletAddress?: Address;
+  walletAddress?: Address | { workChain: number; hash: { type: 'Buffer'; data: number[] } };
   assetIcon?: string;
 
   // solana

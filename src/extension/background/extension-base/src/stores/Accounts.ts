@@ -92,13 +92,13 @@ export default class AccountsStore
 
       try {
         reconciled = reconcileEcdsaAccountRecords(stored);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('Stored account records could not be reconciled');
       }
 
       if (IS_EXTENSION || !KeyringStoreWeb.readOnly) {
         for (const { set, remove } of reconciled.writes) {
-          archiveWrites.push(this.replaceAndWait(set, remove, false).catch(console.error));
+          archiveWrites.push(this.replaceAndWait(set, remove, false).catch(() => console.error('A reconciled account record could not be saved')));
         }
       }
       try {

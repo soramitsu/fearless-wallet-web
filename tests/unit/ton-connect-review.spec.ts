@@ -53,7 +53,7 @@ describe('TON Connect review', () => {
     expect(jetton.blind).toBe(true);
     expect(jetton.actions).toEqual([
       { kind: 'transfer', from: 'EQ-sender', to: 'EQ-recipient', amount: '1000000', asset: 'EQ-jetton-wallet' },
-      { kind: 'transfer', from: 'EQ-sender', to: 'EQ-jetton-wallet', amount: '0.05 TON' },
+      { kind: 'transfer', from: 'EQ-sender', to: 'EQ-jetton-wallet', amount: '0.05 TON', forwardAmount: '0.000000001 TON' },
       { kind: 'message', text: 'swap' },
     ]);
 
@@ -66,6 +66,39 @@ describe('TON Connect review', () => {
     expect(unknown.actions).toEqual([
       { kind: 'unknown', from: 'EQ-sender', to: 'EQ-dex', amount: '0.000000002 TON', text: 'op 0x25938561' },
       { kind: 'unknown', to: 'EQ-dex' },
+    ]);
+  });
+
+  it('shows the TON a jetton or NFT transfer passes on and where the unused TON returns', () => {
+    const review = signingReview({
+      ...base,
+      messages: [
+        {
+          to: 'EQ-jetton-wallet',
+          bounce: true,
+          amount: '100000000',
+          kind: 'jettonTransfer',
+          deploysContract: false,
+          jetton: { amount: '7', destination: 'EQ-recipient', responseDestination: 'EQ-third-party', forwardTon: '60000000' },
+        },
+        {
+          to: 'EQ-nft-item',
+          bounce: true,
+          amount: '50000000',
+          kind: 'nftTransfer',
+          deploysContract: false,
+          nft: { newOwner: 'EQ-new-owner', responseDestination: 'EQ-sender', forwardTon: '0' },
+        },
+      ],
+    });
+
+    expect(review.actions).toEqual([
+      { kind: 'transfer', from: 'EQ-sender', to: 'EQ-recipient', amount: '7', asset: 'EQ-jetton-wallet' },
+      {
+        kind: 'transfer', from: 'EQ-sender', to: 'EQ-jetton-wallet', amount: '0.1 TON',
+        forwardAmount: '0.06 TON', returnTo: 'EQ-third-party',
+      },
+      { kind: 'transfer', from: 'EQ-sender', to: 'EQ-new-owner', asset: 'EQ-nft-item', amount: '0.05 TON', returnTo: 'EQ-sender' },
     ]);
   });
 

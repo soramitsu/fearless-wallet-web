@@ -38,8 +38,8 @@ export function reformatAddress(address: string): string {
     const publicKey = decodeAddress(address);
 
     return encodeAddress(publicKey);
-  } catch (e) {
-    console.warn('Get error while reformat address', address, e);
+  } catch {
+    console.warn('Get error while reformat address');
 
     return address;
   }

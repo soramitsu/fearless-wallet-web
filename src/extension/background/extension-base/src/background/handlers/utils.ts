@@ -29,8 +29,12 @@ export function getNativeAssetName(asset: AssetName = '') {
   return asset.toLowerCase().replace('xc', '');
 }
 
-export function getBalanceItem(balances: BalanceItem[], network: string) {
-  return balances.find((balance) => isSameString(balance.name, network));
+// A group gathers rows by symbol, so one network can hold rows of several assets, and a group found by id on
+// another network can hold an unrelated row on this one. Given the asset id, only that asset's row is returned.
+export function getBalanceItem(balances: BalanceItem[], network: string, assetId?: string) {
+  return balances.find((balance) =>
+    isSameString(balance.name, network) && (assetId === undefined || balance.id === assetId)
+  );
 }
 
 // For Moonbeam, Moonriver

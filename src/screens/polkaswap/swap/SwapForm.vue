@@ -18,6 +18,45 @@
     <Scroll>
       <div class="swap">
         <div class="swap-content">
+          <div v-if="(previousSwapHash || receiptStatus) && step === 1 && !showSettings" class="capability-state" data-testid="previousSwap">
+            <Icon icon="info" className="capability-state__icon" :hover="false" />
+            <div>
+              <strong>{{ $t('swapProgress.checkEarlier') }}</strong>
+              <span role="status">{{ $t(receiptMessage) }}</span>
+              <template v-if="previousSwapHash">
+                <code class="swap-receipt">{{ previousSwapHash }}</code>
+                <FButton
+                  class="copy-swap-receipt"
+                  data-testid="copySwapReceipt"
+                  text="common.copyHash"
+                  type="secondary"
+                  size="small"
+                  iconName="copy"
+                  @click="copySwapReceipt"
+                />
+                <Tooltip text="common.copied" target=".copy-swap-receipt" placement="top" trigger="click" />
+              </template>
+              <FButton
+                v-if="!receiptFinal"
+                data-testid="checkSwapReceipt"
+                text="swapProgress.checkStatus"
+                size="small"
+                :disabled="!!receiptOperation"
+                :loading="receiptOperation === 'check'"
+                @click="updateSwapReceipt(false)"
+              />
+              <FButton
+                v-if="receiptAcknowledgment"
+                data-testid="acknowledgeSwapReceipt"
+                :text="receiptFinal ? 'swapProgress.done' : 'swapProgress.checkedHistory'"
+                :type="receiptFinal ? 'primary' : 'secondary'"
+                size="small"
+                :disabled="!!receiptOperation"
+                :loading="receiptOperation === 'acknowledge'"
+                @click="updateSwapReceipt(true)"
+              />
+            </div>
+          </div>
           <div v-if="capabilityReasons.length && !showSettings" class="capability-state" data-testid="polkaswapCapability">
             <Icon icon="info" className="capability-state__icon" :hover="false" />
             <div>
@@ -183,13 +222,13 @@
 
     <ConfirmationPasswordPopup
       v-if="showConfirmationPasswordPopup"
-      :currency="sendCurrency"
-      :amount="sendAmount"
-      :value="sendValue"
-      :priceUnavailable="sendAssetPrice === null"
-      :firstIcon="sendAssetId"
-      :secondIcon="receiveAssetId"
-      :tx="tx"
+      :currency="review?.currency ?? sendCurrency"
+      :amount="review?.tx.amountA ?? sendAmount"
+      :value="review?.value ?? sendValue"
+      :priceUnavailable="review?.priceUnavailable ?? sendAssetPrice === null"
+      :firstIcon="review?.tx.assetAId ?? sendAssetId"
+      :secondIcon="review?.tx.assetBId ?? receiveAssetId"
+      :tx="review?.tx ?? tx"
       :disclaimerAccepted="!accountsStore.showPolkaswapAlert"
       extrinsicType="swap"
       @close="confirmationPasswordPopupClose"
@@ -199,8 +238,12 @@
 
 <script lang="ts">
 import { defineComponent } from 'vue';
-
+import { decodeAddress, encodeAddress } from '@polkadot/util-crypto';
+import { SoraSwapJournal, swapReceiptGenesis, type SwapReview as ReceiptOutcome } from '@extension-base/stores/SoraSwapJournal';
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
+import type { TokenGroup } from '@extension-base/background/types/types';
+import { setClipboard } from '@/helpers';
+
 import { FPNumber } from '@/sora/number';
 import SwapPreview from '@/screens/polkaswap/swap/SwapPreview.vue';
 import PolkaswapAlert from '@/screens/polkaswap/PolkaswapAlert.vue';
@@ -210,17 +253,17 @@ import PolkaswapSettingsHeader from '@/screens/polkaswap/PolkaswapSettingsHeader
 import ConfirmationPasswordPopup from '@/screens/wallet&asset/ConfirmationPasswordPopup.vue';
 import Disclaimer from '@/screens/polkaswap/swap/Disclaimer.vue';
 import PoolsBanner from '@/screens/pools/PoolsBanner.vue';
-import { checkSwap } from '@/extension/messaging';
+import { checkSwap, swapReceiptStatus } from '@/extension/messaging';
 import {
   getCurrencyOptions,
   getTransferAssetPrice,
-  getXORCurrency,
   calcTransferableSendMinusFee,
   isValidAmountAsset,
 } from '@/helpers/currencies';
 import { getCostOfAssets } from '@/helpers/transfers';
 import { MarketType, type SwapOptions } from '@/interfaces';
-import { addNumbers } from '@/helpers/numbers';
+import { withTimeout } from '@/util/endpointFailover';
+import { formatTransferAmount } from '@/helpers/numbers';
 import { SORA_NETWORK_NAME, SORA_UTILITY_ASSET, SORA_XOR_ASSET_ID } from '@/consts/sora';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -228,7 +271,24 @@ import { useExtensionStore } from '@/stores/extension';
 import { getPolkaswapCapabilityReasons } from '@/defi/polkaswapCapability';
 import { swapPairFromQuery } from '@/portfolio/dashboard/handoff';
 
-const SWAP_INTERVAL_RECALCULATE = 10000;
+const SWAP_INTERVAL_RECALCULATE = 10_000;
+const SWAP_QUOTE_TIMEOUT = 30_000;
+const SWAP_STATUS_TIMEOUT = 45_000;
+type ReceiptStatus = ReceiptOutcome | 'pending' | 'unavailable';
+const receiptMessages: Record<ReceiptStatus, string> = {
+  pending: 'swapProgress.pendingCheck',
+  unavailable: 'swapProgress.statusUnavailable',
+  review: 'swapProgress.reviewPrevious',
+  included: 'swapProgress.includedUnknown',
+  succeeded: 'swapProgress.swapSucceeded',
+  failed: 'swapProgress.dispatchFailed',
+};
+type SwapReview = {
+  tx: SwapOptions & { walletAddress: string; approvedMaxFee: string };
+  currency: TokenGroup;
+  value: string;
+  priceUnavailable: boolean;
+};
 
 export default defineComponent({ name: 'SwapForm',
   components: {
@@ -244,6 +304,10 @@ export default defineComponent({ name: 'SwapForm',
   data() {
     return {
       soraNetworkName: SORA_NETWORK_NAME,
+      previousSwapHash: '',
+      receiptRead: 0,
+      receiptStatus: undefined as ReceiptStatus | undefined,
+      receiptOperation: undefined as 'read' | 'check' | 'acknowledge' | undefined,
       networksStore: useNetworksStore(),
       accountsStore: useAccountsStore(),
       extensionStore: useExtensionStore(),
@@ -268,6 +332,8 @@ export default defineComponent({ name: 'SwapForm',
       showConfirmationPasswordPopup: false,
       isExchangeB: false,
       tx: {} as SwapOptions,
+      quoteFee: undefined as string | undefined,
+      review: undefined as SwapReview | undefined,
       swapInterval: undefined as ReturnType<typeof setInterval> | undefined,
       quoteGeneration: 0,
       quoteRequestId: 0,
@@ -292,9 +358,9 @@ export default defineComponent({ name: 'SwapForm',
     xorCurrencyForGate() {
       return this.soraCurrencies.find(({ balances }) =>
         balances.some(
-          ({ id, isUtility, name }) =>
+          ({ id, name }) =>
             name.toLowerCase() === this.soraNetworkName.toLowerCase() &&
-            (isUtility || id.toLowerCase() === SORA_XOR_ASSET_ID.toLowerCase())
+            id.toLowerCase() === SORA_XOR_ASSET_ID.toLowerCase()
         )
       );
     },
@@ -320,6 +386,7 @@ export default defineComponent({ name: 'SwapForm',
       if (!this.selectedAccount || !this.soraCurrencies.length) return false;
 
       return !(
+        this.selectedAccount.isMobile ||
         this.selectedAccount.isExternal ||
         this.selectedAccount.isInjected ||
         this.selectedAccount.isHardware
@@ -348,7 +415,7 @@ export default defineComponent({ name: 'SwapForm',
       return this.step === 1 && !this.showSettings;
     },
     fee() {
-      return this.networksStore.soraFees?.Swap ?? '';
+      return this.quoteFee ?? this.networksStore.soraFees?.Swap ?? '';
     },
     showCloseIcon() {
       if (this.showSettings) return true;
@@ -375,7 +442,7 @@ export default defineComponent({ name: 'SwapForm',
       return ['swap-icon', { 'swap-icon-disable': this.receiveAssetId === '' }];
     },
     currencyXOR() {
-      return getXORCurrency(this.accountsStore.balances);
+      return this.xorCurrencyForGate;
     },
     feePrice() {
       if (this.feeAssetPrice === null) return this.$t('portfolioPage.priceUnavailable');
@@ -398,18 +465,18 @@ export default defineComponent({ name: 'SwapForm',
       return `${this.accountsStore.fiatSymbol} ${this.$n(price ?? 0, 'price')}`;
     },
     minMaxAmountCut() {
-      return `${this.$n(+this.minMaxAmount, 'decimal')} ${this.minMaxAssetName}`;
+      return `${formatTransferAmount(this.minMaxAmount, this.$i18n?.locale)} ${this.minMaxAssetName}`;
     },
     minMaxAssetName() {
       return this.isExchangeB ? this.sendAssetUP : this.receiveAssetUP;
     },
     AToBCut() {
-      const value = +this.$n(+this.AToB, 'decimal') || '0';
+      const value = formatTransferAmount(this.AToB, this.$i18n?.locale);
 
           return `${value} ${this.receiveAssetUP}`;
     },
     BToACut() {
-      const value = +this.$n(+this.BToA, 'decimal') || '0';
+      const value = formatTransferAmount(this.BToA, this.$i18n?.locale);
 
           return `${value} ${this.sendAssetUP}`;
     },
@@ -496,8 +563,20 @@ export default defineComponent({ name: 'SwapForm',
     isReceiveAssetType() {
       return this.selectAssetType === 'receive';
     },
+    receiptFinal(): boolean {
+      return this.receiptStatus === 'succeeded' || this.receiptStatus === 'failed';
+    },
+    receiptAcknowledgment(): ReceiptOutcome | undefined {
+      const status = this.receiptStatus;
+      if (status && status !== 'pending' && status !== 'unavailable') return status;
+      return undefined;
+    },
+    receiptMessage(): string {
+      return this.receiptStatus ? receiptMessages[this.receiptStatus] : 'swapProgress.earlierDetails';
+    },
     buttonText() {
       if (this.showSettings) return 'common.save';
+      if (this.previousSwapHash || this.receiptStatus) return 'swapProgress.checkEarlier';
       if (this.quoteError) return 'common.estimateFeeError';
       if (this.quotePending) return 'assets.calculateFee';
 
@@ -515,41 +594,24 @@ export default defineComponent({ name: 'SwapForm',
     buttonPreviewDisabled() {
       if (this.showSettings) return false;
 
+      if (this.previousSwapHash || this.receiptStatus || this.receiptOperation) return true;
       if (!this.canMutate || !this.quoteReady || this.quotePending) return true;
 
-      if (this.step === 2) return false;
-
-          if (
-            this.fee === '' ||
-            !this.isValidSendAsset ||
-            !this.isValidTransferByXOR ||
-            +this.sendAmount <= 0 ||
-            +this.receiveAmount <= 0
-          )
-            return true;
-
-          return this.sendAssetId === '' || this.receiveAssetId === '' || this.sendAmount === '';
+      if (this.step === 2 && (this.review?.tx.approvedMaxFee !== this.fee ||
+        this.review?.tx.walletAddress !== this.accountsStore.selectedWallet.address)) return true;
+      return !this.sendCurrencyBalance || !this.receiveCurrencyBalance || this.sendAssetId === this.receiveAssetId ||
+        !this.isValidSendAsset || !this.isValidTransferByXOR ||
+        !new FPNumber(this.sendAmount).gt(0) || !new FPNumber(this.receiveAmount).gt(0) ||
+        !new FPNumber(this.minMaxAmount).gt(0);
     },
     isValidSendAsset() {
-      return isValidAmountAsset(this.sendCurrency, this.soraNetworkName, this.fee, this.sendAmount);
+      const maximumSpend = this.isExchangeB ? this.minMaxAmount : this.sendAmount;
+      return isValidAmountAsset(this.sendCurrency, this.soraNetworkName, this.fee, maximumSpend);
     },
     isValidTransferByXOR() {
-      if (this.fee === '') return false;
-
-          if (this.receiveAssetName === SORA_UTILITY_ASSET) {
-            const transferableXor = this.calcTransferableXor();
-            const receiveAmount = this.isExchangeB ? this.receiveAmount : this.minMaxAmount;
-            const transferableXORAfterSending = addNumbers([transferableXor, receiveAmount]);
-
-            // если баланс xor после получения будет больше, чем затраты на комиссию, своп валиден
-            return FPNumber.gt(new FPNumber(transferableXORAfterSending), new FPNumber(this.fee));
-          }
-
-          // этот кейс проверяется в this.isValidSendAsset, когда sendAsset выбран xor
-          if (this.sendAssetName === SORA_UTILITY_ASSET) return true;
-
-          // проверяем, что xor достаточно на оплату комиссии
-          return FPNumber.gte(new FPNumber(this.calcTransferableXor()), new FPNumber(this.fee));
+      // The fee is paid before the swap, even when the asset received is XOR.
+      const fee = new FPNumber(this.fee);
+      return fee.isFinity() && fee.gt(0) && new FPNumber(this.calcTransferableXor()).gte(fee);
     },
     sendAssetUP() {
       return this.sendAssetName.toUpperCase();
@@ -565,12 +627,13 @@ export default defineComponent({ name: 'SwapForm',
     transferableSendAmount() {
       return +(this.sendCurrencyBalance?.transferable ?? 0);
     },
+    receiveCurrencyBalance() {
+      return this.receiveCurrency?.balances.find(
+        (balance) => balance.name.toLowerCase() === this.soraNetworkName.toLowerCase()
+      );
+    },
     transferableReceiveAmount() {
-      return +(
-            this.receiveCurrency?.balances.find(
-              (balance) => balance.name.toLowerCase() === this.soraNetworkName.toLowerCase()
-            )?.transferable ?? 0
-          );
+      return +(this.receiveCurrencyBalance?.transferable ?? 0);
     },
     // '' without a trusted price: the inputs, the preview and the confirmation then say "Price unavailable".
     sendValue() {
@@ -585,14 +648,19 @@ export default defineComponent({ name: 'SwapForm',
     },
   },
   watch: {
+    'soraNetwork.chainId'(_chainId: string | undefined, previous: string | undefined) {
+      if (previous) this.resetSwapContext();
+      else void this.readSwapReceipt();
+    },
+    fee() {
+      if (this.step === 2 && !this.showConfirmationPasswordPopup) this.back();
+    },
     'accountsStore.selectedWallet.address'() {
-      this.clearSwapInterval();
-      this.sendAmount = '';
-      this.receiveAmount = '';
-      this.step = 1;
-      this.showConfirmationPasswordPopup = false;
+      this.resetSwapContext();
     },
     canMutate(enabled: boolean) {
+      // A balance refresh during settlement must not destroy the result popup.
+      if (this.showConfirmationPasswordPopup && this.runtimeAvailable) return;
       if (!enabled) {
         this.clearSwapInterval();
         this.step = 1;
@@ -603,18 +671,22 @@ export default defineComponent({ name: 'SwapForm',
     },
   },
   beforeUnmount() {
+    this.receiptRead += 1;
     this.quoteActive = false;
     this.clearSwapInterval();
   },
   created() {
+    void this.readSwapReceipt();
     this.updateComponentParams();
   },
   activated() {
+    void this.readSwapReceipt();
     this.quoteActive = true;
     this.updateComponentParams();
     if (this.canMutate && this.step === 1) void this.checkSwap();
   },
   deactivated() {
+    this.receiptRead += 1;
     this.quoteActive = false;
     this.clearSwapInterval();
     this.showConfirmationPasswordPopup = false;
@@ -622,6 +694,77 @@ export default defineComponent({ name: 'SwapForm',
         this.step = 1;
   },
   methods: {
+    resetSwapContext() {
+      void this.readSwapReceipt();
+      this.clearSwapInterval();
+      this.sendAmount = '';
+      this.receiveAmount = '';
+      this.step = 1;
+      this.showConfirmationPasswordPopup = false;
+    },
+    isReceiptCurrent(revision: number, walletAddress: string, genesis: string) {
+      return revision === this.receiptRead && walletAddress === this.accountsStore.selectedWallet?.address &&
+        genesis === swapReceiptGenesis(this.soraNetwork?.chainId);
+    },
+    async readSwapReceipt() {
+      const revision = ++this.receiptRead;
+      this.previousSwapHash = '';
+      this.receiptStatus = undefined;
+      this.receiptOperation = undefined;
+      const genesis = swapReceiptGenesis(this.soraNetwork?.chainId);
+      const address = this.accountsStore.selectedWallet?.address;
+      if (!genesis || !address) return;
+      this.receiptOperation = 'read';
+      try {
+        const account = encodeAddress(decodeAddress(address), 69);
+        const saved = await withTimeout(new SoraSwapJournal(account, genesis).stored(), 15_000,
+          () => new Error('Swap receipt storage timed out'));
+        if (!this.isReceiptCurrent(revision, address, genesis)) return;
+        this.previousSwapHash = saved?.hash ?? '';
+        this.receiptStatus = saved?.status;
+      } catch {
+        if (!this.isReceiptCurrent(revision, address, genesis)) return;
+        this.receiptStatus = 'unavailable';
+      }
+      this.receiptOperation = undefined;
+      if (this.previousSwapHash || this.receiptStatus) {
+        this.clearSwapInterval();
+        this.showConfirmationPasswordPopup = false;
+        this.step = 1;
+      }
+    },
+    async updateSwapReceipt(acknowledge: boolean) {
+      if (!this.quoteActive || this.receiptOperation) return;
+      const hash = this.previousSwapHash;
+      if (!hash) return this.readSwapReceipt();
+      const walletAddress = this.accountsStore.selectedWallet?.address;
+      const genesis = swapReceiptGenesis(this.soraNetwork?.chainId);
+      const outcome = this.receiptAcknowledgment;
+      if (!walletAddress || !genesis || (acknowledge ? !outcome : this.receiptFinal)) return;
+
+      const revision = ++this.receiptRead;
+      this.receiptOperation = acknowledge ? 'acknowledge' : 'check';
+      let result;
+      try {
+        result = await withTimeout(swapReceiptStatus({
+          walletAddress, genesis, hash, ...(acknowledge && outcome ? { acknowledge: outcome } : {}),
+        }), SWAP_STATUS_TIMEOUT, () => new Error('Swap status timed out'));
+      } catch {
+        result = 'unavailable' as const;
+      }
+      if (!this.isReceiptCurrent(revision, walletAddress, genesis) || this.previousSwapHash !== hash) return;
+      this.receiptOperation = undefined;
+      if (result === 'changed' || (result === 'cleared' && acknowledge)) {
+        // Another tab can have replaced this receipt. Never reuse the old quote or approval.
+        this.resetSwapContext();
+        return;
+      }
+      this.receiptStatus = typeof result === 'string' && Object.hasOwn(receiptMessages, result)
+        ? result as ReceiptStatus : 'unavailable';
+    },
+    copySwapReceipt() {
+      if (this.previousSwapHash) setClipboard(this.previousSwapHash);
+    },
     updateComponentParams() {
       const { reset, restPriceXOR, assetId } = this.$route.params;
 
@@ -660,23 +803,18 @@ export default defineComponent({ name: 'SwapForm',
     async checkSwap() {
       this.clearSwapInterval();
       this.quoteError = false;
+      if (this.isExchangeB) this.sendAmount = '';
+      else this.receiveAmount = '';
+      if (this.previousSwapHash || this.receiptStatus) return;
       if (!this.quoteActive || !this.runtimeAvailable || !this.hasUsableAssets) return;
-
-      if (this.sendAssetId === '' || this.receiveAssetId === '') {
-        if (this.isExchangeB) this.sendAmount = '';
-        else this.receiveAmount = '';
-        return;
-      }
-      if ((this.isExchangeB && this.receiveAmount === '') || (!this.isExchangeB && this.sendAmount === '')) {
-        this.sendAmount = '';
-        this.receiveAmount = '';
-        return;
-      }
+      if (!this.sendAssetId || !this.receiveAssetId || this.sendAssetId === this.receiveAssetId) return;
+      const amount = new FPNumber(this.isExchangeB ? this.receiveAmount : this.sendAmount);
+      if (!amount.isFinity() || !amount.gt(0)) return;
 
       const generation = this.quoteGeneration;
       const account = this.accountsStore.selectedWallet.address;
       const createSwap = async () => {
-        if (generation !== this.quoteGeneration || !this.runtimeAvailable || !this.hasUsableAssets) return;
+        if (generation !== this.quoteGeneration || this.quotePending || !this.runtimeAvailable || !this.hasUsableAssets) return;
         const requestId = ++this.quoteRequestId;
         const exactOutput = this.isExchangeB;
         const input = {
@@ -699,11 +837,12 @@ export default defineComponent({ name: 'SwapForm',
         this.quotePending = true;
         this.quoteReady = false;
         try {
-          const result = await checkSwap(input);
+          const result = await withTimeout(checkSwap(input), SWAP_QUOTE_TIMEOUT, () => new Error('Swap quote timed out'));
           if (!isCurrent()) return;
           if (exactOutput) this.sendAmount = result.amountA;
           else this.receiveAmount = result.amountB;
-          this.tx = result.swapOptions!;
+          this.tx = result.swapOptions ?? {} as SwapOptions;
+          this.quoteFee = result.networkFee;
           this.minMaxAmount = result.minMaxValue;
           this.AToB = result.AToB;
           this.BToA = result.BToA;
@@ -715,6 +854,7 @@ export default defineComponent({ name: 'SwapForm',
           if (exactOutput) this.sendAmount = '';
           else this.receiveAmount = '';
           this.tx = {} as SwapOptions;
+          this.quoteFee = undefined;
           this.quoteError = true;
         } finally {
           if (generation === this.quoteGeneration && requestId === this.quoteRequestId) this.quotePending = false;
@@ -730,6 +870,8 @@ export default defineComponent({ name: 'SwapForm',
       this.quoteRequestId += 1;
       this.quotePending = false;
       this.quoteReady = false;
+      this.quoteFee = undefined;
+      this.review = undefined;
       this.tx = {} as SwapOptions;
     },
     closeForm() {
@@ -762,6 +904,7 @@ export default defineComponent({ name: 'SwapForm',
           this.toggleSelectAssetPopupVisibility('');
     },
     confirmationPasswordPopupClose(closeForm: boolean) {
+      void this.readSwapReceipt();
       this.showConfirmationPasswordPopup = false;
 
           if (closeForm) {
@@ -790,6 +933,13 @@ export default defineComponent({ name: 'SwapForm',
             await this.checkSwap();
           } else if (this.buttonPreviewDisabled) return;
           else if (this.step === 1) {
+            if (!this.sendCurrency) return;
+            this.review = {
+              tx: { ...this.tx, walletAddress: this.accountsStore.selectedWallet.address, approvedMaxFee: this.fee },
+              currency: { ...this.sendCurrency },
+              value: this.sendValue,
+              priceUnavailable: this.sendAssetPrice === null,
+            };
             // Keep the exact quote the user is reviewing until they return to editing.
             clearInterval(this.swapInterval);
             this.swapInterval = undefined;
@@ -909,6 +1059,12 @@ export default defineComponent({ name: 'SwapForm',
 
 .swap-content {
   color: $default-white;
+
+  .swap-receipt {
+    overflow-wrap: anywhere;
+    font-size: 0.75rem;
+    user-select: text;
+  }
 
   .capability-state {
     display: grid;

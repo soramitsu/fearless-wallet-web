@@ -12,7 +12,8 @@
       <Scroll>
         <div class="form-layout">
           <template v-if="showMyValidators">
-            <div class="label" data-testid="electedLabel">{{ $t('staking.elected') }}</div>
+            <div v-if="showMyActiveValidators || showInactiveMyValidators || showOversubscribedAlert"
+              class="label" data-testid="electedLabel">{{ $t('staking.elected') }}</div>
 
             <template v-if="showMyActiveValidators">
               <div class="sub-label" data-testid="stakeAllocated">{{ $t('staking.stakeAllocated') }}</div>
@@ -31,6 +32,17 @@
 
               <ValidatorItem
                 v-for="validator in inactiveValidators"
+                :key="validator.address"
+                :validator="validator"
+                :showCheckbox="false"
+                @openValidatorInfo="$emit('openValidatorInfo', $event)"
+              />
+            </template>
+
+            <template v-if="showOversubscribedAlert">
+              <div class="sub-label" data-testid="oversubscribed">{{ $t('staking.oversubscribed') }}</div>
+              <ValidatorItem
+                v-for="validator in oversubscribedValidators"
                 :key="validator.address"
                 :validator="validator"
                 :showCheckbox="false"
@@ -94,8 +106,11 @@ export default defineComponent({ name: 'YourValidators',
     showWaitingMyValidators() {
       return this.waitingValidators.length !== 0;
     },
+    oversubscribedValidators() {
+      return this.stakingNetwork.myValidators.filter(({ isOversubscribed }) => isOversubscribed);
+    },
     showOversubscribedAlert() {
-      return this.stakingNetwork.myValidators.some(({ isOversubscribed }) => isOversubscribed);
+      return this.oversubscribedValidators.length !== 0;
     },
   },
 });

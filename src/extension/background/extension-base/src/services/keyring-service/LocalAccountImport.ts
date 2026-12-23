@@ -6,6 +6,7 @@ import { PREVIOUS_PASSWORD_REQUIRED } from './AccountAccessErrors';
 import type { KeyringPair, KeyringPair$Json } from '@subwallet/keyring/types';
 import type { FWKeyringMeta } from '@extension-base/types';
 import type { WalletEcosystem } from '@/interfaces';
+import { irohaKeyAlgorithm } from '@/util/iroha';
 import { withUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
 
 const assertKey = (pair: KeyringPair, expected: KeyringPair) => {
@@ -71,6 +72,14 @@ export async function importLocalAccount(
         }
         // PKCS8 can carry a different public key than the JSON header.
         assertKey(storedPair, pair);
+        // A matching Substrate or Ethereum root does not prove a matching Nexus account.
+        // Preserve the installed key and never report a different selection as restored.
+        const requested = (pair.meta as FWKeyringMeta).irohaPublicKeyHex;
+        const installed = (existing.meta as FWKeyringMeta).irohaPublicKeyHex;
+        if (requested && (installed ? irohaKeyAlgorithm(installed) !== irohaKeyAlgorithm(requested)
+          : irohaKeyAlgorithm(requested) !== 'ed25519')) {
+          throw new Error('nexus_key_choice_conflict');
+        }
         if (existing.meta.isMasterPassword) {
           publish(existing);
           return pair.address;

@@ -4,6 +4,7 @@ import EvmRequestHandler from '@extension-base/services/request-service/handlers
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 import { captureMobileTransactionIntent } from '@extension-base/services/wallet-connect-service/mobileTransaction';
 import Extension from '@extension-base/background/handlers/Extension';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
 import type { EvmRequestPayload } from '@extension-base/services/request-service/types';
@@ -14,6 +15,7 @@ import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -69,6 +71,7 @@ const review = (tx: Record<string, unknown>) =>
   } as EvmRequestPayload);
 
 beforeEach(() => {
+  storedItems.clear();
   provider = evmProvider();
   handler = new EvmRequestHandler({ popupOpen: vi.fn(), updateIcon: vi.fn() } as unknown as RequestService);
   state = {
@@ -114,6 +117,22 @@ describe('JSON-RPC `input` calldata', () => {
   it('is accepted next to the same `data`, in any letter case', () => {
     expect(evmTransaction({ to, data: '0xD0E30DB0', input: calldata }).data).toBe(calldata);
   });
+
+  it.each([
+    { data: null, input: calldata, gas: null, gasLimit: '0x186a0' },
+    { data: calldata, input: null, gas: '0x186a0', gasLimit: null },
+  ])('preserves the call and gas when an alternate field is null', async (fields) => {
+    expect(review(fields).blocked).toBe(false);
+    expect(await approve(fields)).toBe(true);
+    expect(sentTransaction().data).toBe(calldata);
+    expect(sentTransaction().gasLimit).toBe(100000n);
+    expect(provider.estimateGas).not.toHaveBeenCalled();
+  });
+
+  it.each([{ input: null, data: '0x123' }, { gas: null, gasLimit: 'invalid' }, { input: null, data: null }])(
+    'refuses malformed aliases alongside a null field',
+    (fields) => expect(() => evmTransaction(fields)).toThrow()
+  );
 
   it('refuses a request whose `input` and `data` differ, at review and at approval', async () => {
     expect(() => evmTransaction({ to, data: '0x', input: calldata })).toThrow('Conflicting EVM calldata');

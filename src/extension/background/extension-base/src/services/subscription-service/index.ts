@@ -2,6 +2,7 @@ import { logger as createLogger } from '@polkadot/util';
 import { BALANCE_PUBLISH_DELAY_MS, BALANCE_PUBLISH_MAX_WAIT_MS } from '@extension-base/services/balance-service/publishTiming';
 import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
+import { postWebReply } from '@extension-base/utils/webReplies';
 import type { Subscription } from 'rxjs';
 import type State from '@extension-base/background/handlers/State';
 import type { Logger } from '@polkadot/util/types';
@@ -149,13 +150,10 @@ export class SubscriptionService {
       if (this.subscriptionTokens.get(key) === token) {
         try {
           if (port) port.postMessage({ id, subscription });
-          else {
-            const channel = new BroadcastChannel('sw-messages');
-            try { channel.postMessage({ id, subscription }); }
-            finally { channel.close(); }
-          }
-        } catch (error) {
-          console.info('Error occurred while trying to post message', error);
+          // The web wallet sends each update to the window that subscribed, never to every window.
+          else postWebReply({ id, subscription });
+        } catch {
+          console.info('Error occurred while trying to post message');
 
           this.cancelSubscription(id, port);
         }
@@ -273,8 +271,6 @@ export class SubscriptionService {
     if (!this.serviceInfoSubscription)
       this.serviceInfoSubscription = this.state.serviceInfoSubject.subscribe({
         next: (serviceInfo) => {
-          console.info('serviceInfo', serviceInfo);
-
           this.state.timeoutService.lazyNext(
             'updateServiceInfo',
             () => {
@@ -502,7 +498,7 @@ export class SubscriptionService {
           only: new Set([ecosystem]),
           force,
         })
-        .catch(() => this.logger.error(`Unable to refresh ${ecosystem} balances`))
+        .catch(() => this.logger.error('Unable to refresh balances'))
         .finally(() => {
           if (this.polls.get(ecosystem) === read) this.polls.delete(ecosystem);
         });

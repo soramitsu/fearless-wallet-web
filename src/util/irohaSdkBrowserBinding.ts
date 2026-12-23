@@ -1,4 +1,4 @@
-import { encodeIrohaI105CanonicalHex, IrohaAddressError, parseIrohaI105Address } from '@/util/iroha';
+import { decodeIrohaSingleKey, encodeIrohaI105CanonicalHex, IrohaAddressError, parseIrohaI105Address } from '@/util/iroha';
 
 // Browser replacement for `@iroha/iroha-js/dist/native.js`, wired in by the Vite
 // `fearless-iroha-sdk-browser-binding` plugin.
@@ -52,6 +52,8 @@ const binding = Object.freeze({
     const canonicalHex = bytesToHex(canonical);
 
     try {
+      // The SDK also uses render for public-key admission when decoding signed bytes.
+      decodeIrohaSingleKey(canonical);
       return { canonicalHex, i105: encodeIrohaI105CanonicalHex(canonicalHex, prefix) };
     } catch (error) {
       throw toNativeError(error);

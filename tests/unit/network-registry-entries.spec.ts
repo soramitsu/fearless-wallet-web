@@ -72,7 +72,9 @@ describe('network registry entries', () => {
     expect(service.networkMap).toHaveProperty('Kusama');
     expect(service.networkMap).not.toHaveProperty('Broken');
     expect(service.networksGithub.map(({ name }) => name)).toEqual(['Polkadot', 'Kusama']);
-    expect(warn.mock.calls.flat().join(' ')).toContain('Broken');
+    const skipped = warn.mock.calls.filter((line) => line.includes('Skipping a malformed network registry entry'));
+    expect(skipped).toHaveLength(2);
+    expect(warn.mock.calls.flat().join(' ')).not.toContain('Broken');
     warn.mockRestore();
   });
 

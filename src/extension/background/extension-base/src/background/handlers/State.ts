@@ -35,6 +35,7 @@ import {
   WorkerSleepService,
 } from '@extension-base/services';
 import { storage } from '@extension-base/stores/Storage';
+import { passNodeAnswer, SiteError } from '@extension-base/utils/siteErrors';
 import { TonConnectService } from '@extension-base/services/ton-connect-service';
 import { EXTENSION_HOSTNAME, EXTENSION_ID } from '@extension-base/const';
 import { KeyringLockService } from '@extension-base/services/keyring-service/KeyringLock';
@@ -192,8 +193,8 @@ export default class State {
       return clearSessionKey();
     };
     this.keyringService.authenticatedSubject.subscribe(() => {
-      void this.walletConnectService.initClient().catch(console.error);
-      void this.walletConnectDappService.restore().catch(console.error);
+      void this.walletConnectService.initClient().catch(() => console.error('Could not start WalletConnect'));
+      void this.walletConnectDappService.restore().catch(() => console.error('Could not restore the mobile wallet sessions'));
     });
     this.keyringService.setUniversalWalletFundsProbe(balanceServiceFundsProbe(this.balanceService));
     // The networks where the selected wallet holds funds connect first, from its saved balances on a start.
@@ -284,8 +285,8 @@ export default class State {
     if (!accounts.some((account) => account.meta.isMobile && account.meta.wcTopic)) return accounts;
     // A saved session record that cannot be read approves no mobile wallet; the wallet's own accounts stay selectable,
     // where start-up used to choose none.
-    const policy = await new WalletConnectRetiredSessions().readPolicy().catch((error: unknown) => {
-      console.warn('[WalletConnect] The saved session record could not be read', error);
+    const policy = await new WalletConnectRetiredSessions().readPolicy().catch(() => {
+      console.warn('[WalletConnect] The saved session record could not be read');
 
       return undefined;
     });
@@ -461,12 +462,12 @@ export default class State {
 
     assert(provider, 'Cannot call pub(rpc.subscribe) before provider is set');
 
-    return provider.send(request.method, request.params);
+    return provider.send(request.method, request.params).catch(passNodeAnswer);
   }
 
   // Start a provider, return its meta
   rpcStartProvider(key: string, port: Port): ProviderMeta {
-    assert(Object.keys(this.providers).includes(key), `Provider ${key} is not exposed by extension`);
+    if (!Object.keys(this.providers).includes(key)) throw new SiteError(`Provider ${key} is not exposed by extension`);
 
     if (this.injectedProviders.get(port)) {
       return this.providers[key].meta;
@@ -501,7 +502,7 @@ export default class State {
 
     assert(provider, 'Cannot call pub(rpc.subscribe) before provider is set');
 
-    return provider.subscribe(type, method, params, cb);
+    return provider.subscribe(type, method, params, cb).catch(passNodeAnswer);
   }
 
   rpcSubscribeConnected(_request: null, cb: ProviderInterfaceCallback, port: Port): void {
@@ -523,8 +524,8 @@ export default class State {
     return provider.unsubscribe(request.type, request.method, request.subscriptionId);
   }
 
-  saveMetadata(meta: MetadataDef): void {
-    this.requestService.saveMetadata(meta);
+  async saveMetadata(meta: MetadataDef): Promise<void> {
+    await this.requestService.saveMetadata(meta);
 
     addMetadata(meta);
   }
@@ -778,10 +779,8 @@ export default class State {
     await this.saveCurrentAccountAddress(address, walletEcosystem, () => {
       this.keyringService.triggerWalletsSubscription(address, walletEcosystem);
 
-      const activeValue =
-        walletEcosystem === WalletEcosystem.Ton
-          ? 'Ton Mainnet'
-          : this.networkService.selectedNetworks[address] ?? POPULAR_NETWORKS;
+      const activeValue = this.networkService.selectedNetworks[address] ??
+        (walletEcosystem === WalletEcosystem.Ton ? 'Ton Mainnet' : POPULAR_NETWORKS);
 
       if (isNew) this.setActiveNetworks(activeValue);
 
@@ -856,7 +855,7 @@ export default class State {
     await this.setCurrentAccount(accountInfo, () => callback?.(accountInfo), assertCurrent);
   }
 
-  cleanupDeletedAccount(address: string) {
+  cleanupDeletedAccount(address: string, linkedEthereumAddress?: string) {
     if (this.networkService.selectedNetworks[address]) {
       delete this.networkService.selectedNetworks[address];
 
@@ -864,7 +863,12 @@ export default class State {
       this.networkService.saveSelectedNetworks();
     }
 
-    this.nftService.deleteSavedNfts(address);
+    // The keyring can no longer resolve the removed wallet's linked address.
+    const owner = isEthereumAddress(address) ? address : linkedEthereumAddress;
+    if (owner && !this.keyringService.isEthereumAccountLinkedElsewhere(owner, address) &&
+      !this.keyringService.getAddresses().some(({ meta }) => isSameString(meta.ethereumAddress as string, owner))) {
+      this.nftService.deleteSavedNfts(owner);
+    }
     this.balanceService.deleteBalance(address);
   }
 

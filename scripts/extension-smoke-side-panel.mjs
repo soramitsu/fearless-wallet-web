@@ -113,9 +113,28 @@ export async function checkSidePanel({
   const { targetId: freshId } = await cdp.send('Target.createTarget', { url: `${origin}smoke-control.html` });
   const freshSession = await open({ targetId: freshId });
   // Evaluated without a gesture, unlike the harness's evaluate, which would lend the page one.
-  const quietly = async (expression) =>
-    (await cdp.send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true, userGesture: false }, freshSession)).result?.value;
-  await until(async () => ({ done: (await quietly('document.readyState')) === 'complete' }), 'a fresh extension page');
+  // An evaluation that throws reports its exception rather than an undefined value.
+  const quietly = async (expression) => {
+    const { result, exceptionDetails } = await cdp.send(
+      'Runtime.evaluate',
+      { expression, awaitPromise: true, returnByValue: true, userGesture: false },
+      freshSession
+    );
+
+    if (exceptionDetails) throw new Error(`${expression} threw: ${exceptionDetails.exception?.description ?? exceptionDetails.text}`);
+    return result?.value;
+  };
+  // A new target starts on an initial about:blank document that is already complete, so wait for the extension page
+  // itself and its side panel API; checking readyState alone lets the next evaluation land on about:blank under load.
+  await until(
+    async () => ({
+      done:
+        (await quietly(
+          `location.href.startsWith(${JSON.stringify(origin)}) && document.readyState === 'complete' && typeof globalThis.chrome?.sidePanel?.open === 'function'`
+        ).catch(() => false)) === true,
+    }),
+    'a fresh extension page'
+  );
   const refusal = await quietly(`chrome.sidePanel.open({ windowId: ${windowId} }).then(() => 'opened', (error) => error.message)`);
   await cdp.send('Target.closeTarget', { targetId: freshId });
   if (!/user gesture/i.test(String(refusal))) throw new Error(`Chrome opened the side panel without a user gesture: ${JSON.stringify(refusal)}`);

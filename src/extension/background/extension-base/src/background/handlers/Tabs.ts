@@ -17,9 +17,11 @@ import {
   type SolanaSignMessageRequest,
   type SolanaSignTransactionRequest,
 } from '@extension-base/page/types';
+import { SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
 import { EipService } from '../../services/eip-service';
 import { createClusterBoundSolanaRpcClient } from '../../services/solana-rpc-service';
+import { siteAnswered } from '../../services/request-service/siteApprovals';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type State from '@extension-base/background/handlers/State';
 import type {
@@ -94,13 +96,10 @@ export default class Tabs {
     );
     if (auth?.isAllowed !== true) return [];
 
-    return accounts.filter((allAcc) =>
-      auth.authorizedAccounts
-        ? // we have a list, use it
-          auth.authorizedAccounts.includes(allAcc.address)
-        : // if no authorizedAccounts and isAllowed return all - these are old converted urls
-          auth.isAllowed
-    );
+    // A site sees only the accounts its grant lists. Every grant the wallet stores has a list, and signing refuses
+    // a grant without one, so a grant without a list shows no account rather than every account and address.
+    const authorized = Array.isArray(auth.authorizedAccounts) ? auth.authorizedAccounts : [];
+    return accounts.filter(({ address }) => authorized.includes(address));
   }
 
   async accountsListAuthorized(url: string): Promise<InjectedAccount[]> {
@@ -181,25 +180,31 @@ export default class Tabs {
     const cb = this.state.subscriptionService.createSubscription<'solana(events.subscribe)'>(id, port);
     let previousPayload = '';
     let active = true;
+    let latest: symbol;
 
     const emitIfChanged = async (): Promise<void> => {
+      const ticket = Symbol();
+      latest = ticket;
       const payload = await this.solanaAccountsAuthorized(url);
       const nextPayload = JSON.stringify(payload);
 
-      if (!active || nextPayload === previousPayload) return;
+      if (!active || ticket !== latest || nextPayload === previousPayload) return;
+      if (!payload.accounts.every(({ address }) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'solanaAuthorizedAccount', address)
+      )) return;
 
       previousPayload = nextPayload;
       cb(payload);
     };
 
     const accountSubscription = this.state.keyringService.accountSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const addressSubscription = this.state.keyringService.addressSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const authSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
 
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
@@ -262,25 +267,31 @@ export default class Tabs {
     const cb = this.state.subscriptionService.createSubscription<'iroha(events.subscribe)'>(id, port);
     let previousPayload = '';
     let active = true;
+    let latest: symbol;
 
     const emitIfChanged = async (): Promise<void> => {
+      const ticket = Symbol();
+      latest = ticket;
       const payload = await this.irohaAccountsAuthorized(url, request);
       const nextPayload = JSON.stringify(payload);
 
-      if (!active || nextPayload === previousPayload) return;
+      if (!active || ticket !== latest || nextPayload === previousPayload) return;
+      if (!payload.accounts.every(({ address }) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'irohaAuthorizedAccount', address)
+      )) return;
 
       previousPayload = nextPayload;
       cb(payload);
     };
 
     const accountSubscription = this.state.keyringService.accountSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const addressSubscription = this.state.keyringService.addressSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
     const authSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      emitIfChanged().catch(console.error);
+      emitIfChanged().catch(() => console.error('Could not publish the site accounts'));
     });
 
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
@@ -320,7 +331,7 @@ export default class Tabs {
     const rpcClient = createClusterBoundSolanaRpcClient({ network: 'mainnet' });
     const preflightCommitment = request.options?.preflightCommitment ?? 'confirmed';
 
-    return this.state.requestService.solanaRequestHandler.confirmSignAndSendTransaction(
+    const response = await this.state.requestService.solanaRequestHandler.confirmSignAndSendTransaction(
       url,
       request,
       await this.getAuthorizedSolanaAccount(url),
@@ -334,6 +345,10 @@ export default class Tabs {
       (messageBase64) => rpcClient.getFeeForMessage(messageBase64, preflightCommitment),
       signal
     );
+
+    if (!signal?.aborted) siteAnswered(response);
+
+    return response;
   }
 
   async solanaSignAllTransactions(url: string, request: SolanaSignAllTransactionsRequest, signal?: AbortSignal) {
@@ -374,14 +389,14 @@ export default class Tabs {
         accounts: this.state.keyringService.addressSubject.value,
       });
       const allAccounts = [...transformedAccounts, ...transformedMobileAccount];
-      void Promise.resolve(chrome.storage.local.set({ transformAccounts: allAccounts })).catch(console.error);
+      void Promise.resolve(chrome.storage.local.set({ transformAccounts: allAccounts })).catch(() => console.error('Could not save the site account list'));
       const auths = await this.filterForAuthorizedAccounts(allAccounts, url);
       const payload = JSON.stringify(auths);
       if (subscription.closed || revision !== publishRevision || payload === previousPayload) return;
       previousPayload = payload;
       cb(auths);
     };
-    const update = () => { void publish().catch(console.error); };
+    const update = () => { void publish().catch(() => console.error('Could not publish the site accounts')); };
     subscription.add(this.state.keyringService.accountSubject.subscribe(update));
     subscription.add(this.state.keyringService.addressSubject.subscribe(update));
     subscription.add(this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(update));
@@ -673,7 +688,7 @@ export default class Tabs {
         return this.tonConnectSubscribeEvents(url, request as RequestTonConnectEvents | null, id, port);
 
       default:
-        throw new Error(`Unable to handle message of type ${type}`);
+        throw new SiteError(`Unable to handle message of type ${type}`);
     }
   }
 }

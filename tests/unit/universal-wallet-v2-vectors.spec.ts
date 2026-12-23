@@ -182,7 +182,7 @@ describe('Universal Wallet V2 vectors', () => {
       chainId: 'solana:mainnet',
       name: 'Solana',
       indexerUrl: 'https://si.soramitsu.io',
-      rpcUrl: 'https://api.mainnet-beta.solana.com',
+      rpcUrl: 'https://solana-rpc.publicnode.com',
       historyApi: {
         type: 'solana',
         url: 'https://si.soramitsu.io',
@@ -198,11 +198,10 @@ describe('Universal Wallet V2 vectors', () => {
       id: 'solana-devnet',
       chainId: 'solana:devnet',
       name: 'Solana Devnet',
-      indexerUrl: 'https://si.soramitsu.io',
       rpcUrl: 'https://api.devnet.solana.com',
       historyApi: {
         type: 'solana',
-        url: 'https://si.soramitsu.io',
+        url: 'https://api.devnet.solana.com',
       },
       enabledByDefault: false,
       nativeAsset: {
@@ -231,7 +230,14 @@ describe('Universal Wallet V2 vectors', () => {
       chainId: 'sora:nexus:global',
       chainDiscriminant: 753,
       toriiBaseUrl: 'https://minamoto.sora.org',
+      networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
       enabledByDefault: false,
+      nativeAsset: {
+        id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
+        symbol: 'XOR',
+        decimals: 9,
+        name: 'XOR',
+      },
     });
   });
 

@@ -492,34 +492,31 @@ expect_failure() {
 expect_exact_freshness_boundary_pass() {
   local source="$1"
   local dest="$2"
-  local output=""
-
-  for _attempt in $(seq 1 20); do
-    mutate_manifest "$source" "$dest" '
-const auditSecond = Math.floor(Date.now() / 1000) * 1000;
-const exactBoundary = new Date(auditSecond - 24 * 60 * 60 * 1000).toISOString().replace(".000Z", "Z");
+  # Freeze only the clock in a private copy. Receipt setup may take several
+  # seconds. The real audit has no test clock or environment override.
+  local original="$AUDIT_SCRIPT"
+  local AUDIT_SCRIPT="$tmp_dir/boundary-audit.sh"
+  local second
+  second="$(date -u +%s)"
+  cp "$RECEIPT_VERIFIER" "$tmp_dir/verify-nexus-production-receipts.mjs"
+  [[ "$(grep -Fc 'Date.now()' "$original")" == 1 ]] || fail "expected a single audit clock"
+  mutate_manifest "$source" "$dest" "
+const exactBoundary = new Date(($second - 24 * 60 * 60) * 1000).toISOString().replace('.000Z', 'Z');
 data.routeCanaryEvidence.forEach((entry) => { entry.routeCanaryCheckedAt = exactBoundary; });
 data.walletSmokeEvidence.forEach((entry) => {
   entry.walletSmokeSubmittedAt = exactBoundary;
   entry.walletSmokeObservedAt = exactBoundary;
-});'
-    local expected_audit_second
-    expected_audit_second="$(node -e 'const fs=require("fs"); const d=JSON.parse(fs.readFileSync(process.argv[1],"utf8")); process.stdout.write(String(Date.parse(d.routeCanaryEvidence[0].routeCanaryCheckedAt)/1000 + 24*60*60));' "$dest")"
+});"
 
-    set +e
-    output="$(run_audit "$dest" --require-ready 2>&1)"
-    local status=$?
-    set -e
-    local completed_second
-    completed_second="$(date -u +%s)"
-    if [[ "$status" -eq 0 && "$completed_second" == "$expected_audit_second" ]]; then
-      ((positive_cases += 1))
-      return
-    fi
-  done
-
-  echo "$output" >&2
-  fail "exact 24-hour freshness boundary did not pass within one audit second"
+  # Exercise the last millisecond of the inclusive second and the first
+  # millisecond of the following second with identical evidence.
+  sed "s/Date[.]now()/$((second * 1000 + 999))/" "$original" > "$AUDIT_SCRIPT"
+  run_audit "$dest" --require-ready >/dev/null
+  ((positive_cases += 1))
+  sed "s/Date[.]now()/$(((second + 1) * 1000))/" "$original" > "$AUDIT_SCRIPT"
+  expect_failure "expired at the next second" \
+    "routeCanaryEvidence[0].routeCanaryCheckedAt must be within the last 24 hours" \
+    run_audit "$dest" --require-ready
 }
 
 tmp_dir="$(mktemp -d)"

@@ -287,7 +287,7 @@ export default class PostMessageProvider implements InjectedProvider {
     // a slight complication in solving - since we cannot rely on the send id, but rather
     // need to find the actual subscription id to map it
     if (isUndefined(this.#subscriptions[subscription])) {
-      l.debug((): string => `Unable to find active subscription=${subscription}`);
+      l.debug('Unable to find an active subscription');
 
       return false;
     }

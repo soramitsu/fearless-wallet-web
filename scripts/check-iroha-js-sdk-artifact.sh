@@ -524,7 +524,6 @@ function assertBrowserPackageModuleGraph(entryRel, browserMap) {
 }
 
 const pkg = JSON.parse(read('package.json'));
-const hasBrowserTransactionCodec = Boolean(pkg.exports?.['./transaction-codec']);
 inspectTree(root);
 if (inspectedFileCount > 4096) fail(`package contains too many files: ${inspectedFileCount}`);
 if (inspectedBytes > 64 * 1024 * 1024) fail(`expanded package exceeds 64 MiB: ${inspectedBytes}`);
@@ -652,14 +651,31 @@ assertBrowserPackageModuleGraph('dist/browser.js', pkg.browser);
 assertBrowserPackageModuleGraph('dist/ivmArtifact.js', pkg.browser);
 assertBrowserPackageModuleGraph('dist/canonicalRequest.js', pkg.browser);
 
-if (hasBrowserTransactionCodec) {
-  expectExport(pkg, './transaction-codec', './dist/transactionCodec.js');
-  if (pkg.exports?.['./transaction-codec']?.browser !== './dist/transactionCodec.js') {
-    fail('package.json exports ./transaction-codec must include browser ./dist/transactionCodec.js');
-  }
-  if (pkg.exports?.['./nexus-app']?.browser !== './dist/nexusApp.js') {
-    fail('package.json exports ./nexus-app must keep the reviewed browser ./dist/nexusApp.js entry');
-  }
+// The wallet imports these at runtime, including the two Connect batch APIs.
+// A declaration file or a Node-only entry does not satisfy the browser import.
+// Keep this after the IVM checks so the frozen candidate retains its rejection reason.
+const hasBrowserTransactionCodec = pkg.exports?.['./transaction-codec']?.browser === './dist/transactionCodec.js';
+if (!hasBrowserTransactionCodec) fail('package.json exports ./transaction-codec must include browser ./dist/transactionCodec.js');
+for (const [subpath, entry] of [['./browser', './dist/browser.js'], ['./crypto', './dist/crypto.browser.js']]) {
+  if (pkg.exports[subpath]?.browser !== entry) fail(`package.json exports ${subpath} must include browser ${entry}`);
+}
+expectContains('dist/browser.js', 'export { NetworkId } from "./networkId.js"');
+expectContains('dist/networkId.js', 'export class NetworkId {');
+for (const name of ['generateKeyPair', 'sign']) {
+  expectContains('dist/crypto.browser.js', `export function ${name}(`);
+}
+for (const name of [
+  'browserTransactionPayloadHashHex',
+  'buildBrowserTransferPayload',
+  'finalizeBrowserSignedTransaction',
+  'validateBrowserTransferSignable',
+  'buildBrowserExecutableBatchPayload',
+  'validateBrowserExecutableBatchSignable',
+]) {
+  expectContains('dist/transactionCodec.js', `export function ${name}(`);
+}
+
+function checkBrowserTransactionCodec() {
   if (pkg.devDependencies?.esbuild !== '0.28.1') {
     fail('package.json must pin esbuild 0.28.1 for audited browser bundle baselines');
   }
@@ -775,12 +791,9 @@ if (hasBrowserTransactionCodec) {
       fail(`scripts/bundle-size-check.mjs must enforce ${marker}`);
     }
   }
-} else {
-  expectContains('dist/nexusApp.js', 'transaction_codec_unavailable');
-  expectContains('dist/nexusApp.js', 'provide config.transactionCodec.buildTransferPayload');
-  expectContains('dist/nexusApp.js', 'provide config.transactionCodec.finalizeSignedTransaction');
 }
 
+checkBrowserTransactionCodec();
 if (exists('native/iroha_js_host.node')) fail('browser package must not include native/iroha_js_host.node');
 assertIvmArtifactRuntimeContract('dist/ivmArtifact.js');
 NODE
@@ -952,7 +965,13 @@ JSON
   printf 'export const browserTransactionCodec: object;\nexport function validateBrowserTransferSignable(): object;\n' > "$dir/package/transaction-codec.d.ts"
   printf 'export { buildTransferAssetInstruction } from "./instructionBuilders.js";\nexport { ToriiBrowserClient } from "./toriiBrowserClient.js";\nexport { computeIvmArtifactHashes } from "./ivmArtifact.js";\n' > "$dir/package/dist/browser.js"
   printf 'export function getNativeBinding() { throw new Error("iroha_js_host is unavailable in browser builds."); }\n' > "$dir/package/dist/native.browser.js"
-  for file in index toriiBrowserClient crypto.browser instructionBuilders transaction norito normalizers address; do
+  echo 'export { NetworkId } from "./networkId.js";' >> "$dir/package/dist/browser.js"
+  echo 'export class NetworkId {}' > "$dir/package/dist/networkId.js"
+  cat > "$dir/package/dist/crypto.browser.js" <<'JS'
+export function generateKeyPair() {}
+export function sign() {}
+JS
+  for file in index toriiBrowserClient instructionBuilders transaction norito normalizers address; do
     printf 'export const marker = "%s";\n' "$file" > "$dir/package/dist/$file.js"
   done
   printf 'import { Buffer } from "buffer";\nimport { createHash } from "./cryptoHash.js";\nexport const marker = { Buffer, createHash };\n' > \
@@ -1177,6 +1196,13 @@ export const browserMarkers = { Buffer, verifyEd25519, browserTransactionCodec, 
 JS
   printf 'export function validateBrowserTransferSignable() {}\nconst canonicalNumeric = "has a non-canonical fractional trailing zero";\nexport const browserTransactionCodec = Object.freeze({ validateSignable: validateBrowserTransferSignable });\n' > "$dir/package/dist/transactionCodec.js"
   cp "$dir/package/dist/nexusApp.js" "$dir/package/src/nexusApp.js"
+  cat >> "$dir/package/dist/transactionCodec.js" <<'JS'
+export function browserTransactionPayloadHashHex() {}
+export function buildBrowserExecutableBatchPayload() {}
+export function buildBrowserTransferPayload() {}
+export function finalizeBrowserSignedTransaction() {}
+export function validateBrowserExecutableBatchSignable() {}
+JS
   cp "$dir/package/dist/transactionCodec.js" "$dir/package/src/transactionCodec.js"
   cp "$dir/package/dist/cryptoHash.browser.js" "$dir/package/src/cryptoHash.browser.js"
   cp "$dir/package/dist/cryptoHash.js" "$dir/package/src/cryptoHash.js"
@@ -1239,6 +1265,31 @@ self_test() {
   write_fixture_package "$tmp/valid"
   make_fixture_tarball "$tmp/valid" "$tmp/valid.tgz"
   validate_tarball "$tmp/valid.tgz"
+
+  # A historical package met the archive policy but could not link the wallet.
+  # Change both copies so these cases exercise API checks, not source parity.
+  local api file fixture output
+  for api in NetworkId buildBrowserExecutableBatchPayload validateBrowserExecutableBatchSignable \
+      browserTransactionPayloadHashHex buildBrowserTransferPayload finalizeBrowserSignedTransaction \
+      validateBrowserTransferSignable sign generateKeyPair; do
+    fixture="$tmp/missing-$api"
+    cp -R "$tmp/valid" "$fixture"
+    case "$api" in
+      NetworkId) file=networkId.js ;;
+      sign|generateKeyPair) file=crypto.browser.js ;;
+      *) file=transactionCodec.js ;;
+    esac
+    sed -E -i.bak "s/export (class|function) $api/export \1 removedApi/" "$fixture/package/dist/$file"
+    rm "$fixture/package/dist/$file.bak"
+    if [[ "$file" == transactionCodec.js ]]; then
+      cp "$fixture/package/dist/$file" "$fixture/package/src/$file"
+    fi
+    if output="$(validate_package_dir "$fixture/package" 2>&1)"; then
+      fail "self-test accepted missing wallet export $api"
+    fi
+    [[ "$output" == *"dist/$file must contain export "*" $api"* ]] ||
+      fail "unexpected rejection for $api: $output"
+  done
 
   cp -R "$tmp/valid" "$tmp/missing-browser-stub"
   rm "$tmp/missing-browser-stub/package/dist/native.browser.js"

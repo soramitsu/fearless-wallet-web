@@ -1,13 +1,15 @@
 {
   "schemaVersion": 2,
   "platform": "browser-extension",
-  "status": "ready",
-  "releaseEnabled": true,
-  "blockers": [],
+  "status": "blocked",
+  "releaseEnabled": false,
+  "blockers": [
+    "taira-reset-data-model-5"
+  ],
   "transport": "torii-rest",
   "networks": {
     "taira": {
-      "releaseEnabled": true,
+      "releaseEnabled": false,
       "toriiBaseUrl": "https://taira.sora.org",
       "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
       "networkPrefix": 369,
@@ -16,20 +18,24 @@
     "nexus": {
       "releaseEnabled": false,
       "enabledByDefault": false,
-      "blocker": "no approved production Torii endpoint or pinned network identity"
+      "toriiBaseUrl": "https://minamoto.sora.org",
+      "networkId": "hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85",
+      "networkPrefix": 753,
+      "blocker": "Minamoto transfers have no reviewed live settlement evidence"
     }
   },
   "artifact": {
     "package": "@iroha/iroha-js",
     "version": "0.0.3",
     "path": "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-    "bytes": 1082778,
-    "sha256": "1fefeae587873fed45821f4a59f7b5722eab72dcc161561ffa7ecdb97049dd41",
+    "bytes": 1227729,
+    "sha256": "6f62067af914ca5ed8b450ac7928daae4080972854e30a419f76b14ca4f822ba",
     "sourceRepository": "https://github.com/hyperledger-iroha/iroha",
-    "sourceCommit": "581c49d95995b57b2b0ef3245a6f11b01248ad08",
+    "sourceCommit": "0326eeb00625586512592b3970803255a96f2e4d",
     "sourcePath": "javascript/iroha_js",
     "entryPoints": [
       "@iroha/iroha-js/transaction-codec",
+      "@iroha/iroha-js/crypto",
       "@iroha/iroha-js/browser"
     ],
     "browserAddressBinding": "src/util/irohaSdkBrowserBinding.ts"
@@ -48,14 +54,59 @@
       "src/extension/background/extension-base/src/services/iroha-torii-service/index.ts",
       "src/util/iroha.ts",
       "src/util/irohaKeyring.ts",
+      "src/util/nexusKey.ts",
       "src/util/irohaQuantity.ts",
       "src/util/irohaSdkBrowserBinding.ts",
       "src/util/slip10Ed25519.ts",
       "vendor/iroha-js/iroha-iroha-js-0.0.3.tgz",
-      "vite.config.shared.mjs"
+      "vite.config.shared.mjs",
+      "src/util/releaseFeatures.ts"
     ]
   },
-  "evidence": [
+  "evidence": [],
+  "historicalEvidence": [
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21761,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1PｹﾕjwBqｺwvﾗrUﾆCsHｽeﾄoCPｽｸｳFﾌﾂenCSﾊﾖﾙ8ﾅ6DQD7D3",
+      "recordedAt": "2026-12-13T02:31:51.408Z",
+      "source": "testuﾛ1PdﾜｸKYﾁD5ｼ9wﾁQﾉｵﾔﾗｺﾓﾛsﾛﾙﾓﾙyｵﾕｴﾐbﾕ4ｵoｱsP7M96X5",
+      "transactionHash": "a476d3a48eb872440a3423848aa70e664934b0f18d61113e5b7069439de9fbe7",
+      "commit": "b2694f5ec7556e4b1b5dbad1f96d4afdb9d13783",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21714,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1NﾘｴFﾍﾜsｾQｻBｵﾃﾚｹｳJ2ﾒｷﾏKhtﾕﾐMdｱﾔVﾎﾁﾓｷ7VjｿAR35TR",
+      "recordedAt": "2026-12-12T03:58:03.641Z",
+      "source": "testuﾛ1Q2kg8ｼgﾎviｺxﾚｿxﾄJcz7zﾊﾑcjﾊJﾀｼYﾃBﾛRjﾅﾒﾆﾕ35DQHR",
+      "transactionHash": "81a1466e0266538aa2c3c89f64f885e2d4fdd777029e108309372db2d70d636b",
+      "commit": "fe32164db7474818ce821841e408a87d60fee3ff",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21702,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1PﾙﾆS4ﾅEｻCﾋｳﾛjfﾏh17ｾ1ﾕJTDﾏoﾃREﾒﾃﾁｷｶaﾓetsH81G7A",
+      "recordedAt": "2026-12-12T01:45:10.685Z",
+      "source": "testuﾛ1PTqrDｶ5ﾂBﾖsdmｽYr3ヱﾃﾏ4z1vﾓｵXｻLﾎｺSmEvﾁｾｽﾌ4MKMSU",
+      "transactionHash": "c7eac47db7e5f26aa120a1c170fda4cceebdf7f90d3f9e7ae8b4bc545cc2d98d",
+      "commit": "59bd75293dfb0d60f07d3ff3d581d612ea841730",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
     {
       "amount": "0.5",
       "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
@@ -69,6 +120,62 @@
       "transactionHash": "20874a6efc720f9fac950a3fb920c80d48b1f065bdb1e8a052ae023f21ff6ba5",
       "commit": "bc0a50e24bf01221642790a4d9426595457b7cf9",
       "operator": "Codex (existing testnet QA wallets; yarn test:smoke:taira)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21696,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1PHｷｺﾓﾊRPoHf9e6BﾙZsﾛﾍｦxｱdjBsｴﾗuP63QﾖsNｺｲ4PTW1M",
+      "recordedAt": "2026-12-12T01:19:12.642Z",
+      "source": "testuﾛ1PｶﾌTﾎﾄﾁoﾂpﾇ474ｹﾃUヱtｴWﾗcｼﾕZhﾆJdｵg4yNｼeraTES6YT",
+      "transactionHash": "d42e45eaa278bb22a4c0231058b29f17d167cc87a31661c7792aaa54db28b569",
+      "commit": "7bfac6f2b99c4fb8465f0dcff99a16cb57bb0588",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 21771,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1NﾆﾅQｸﾔfﾋヱCfﾐﾉJMXRsSDCeipｷDoｼﾇｼYｼ1VZヰﾒﾂfTBUURU",
+      "recordedAt": "2026-12-13T07:23:30.360Z",
+      "source": "testuﾛ1P2ﾘPooﾑZdM6uﾉVvﾌVｷvz3Cｵｳc9jﾇmjｺﾋ1Pottks1VSA4K",
+      "transactionHash": "5ce2de36411f6e6a149972bd00fb23dce373fffd9b23a2de93997eb748eca7e1",
+      "commit": "a69b85d0fc7e23d7e4cc469bdc9c986c9382748a",
+      "operator": "Codex (disposable Taira faucet accounts, extension transfer smoke)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 22013,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1Po2i59GﾙヱpﾈtPdﾒZVw2yLﾊjﾌXｱﾂｦCkｷｾｿTﾂﾁﾐﾐeFLBSHH",
+      "recordedAt": "2026-12-15T06:00:52.881Z",
+      "source": "testuﾛ1Nvﾄｳﾋﾗﾘkjo469ﾍ5jtqzwｺﾇ3GﾊJｸｶnVfAｸﾙtm7BN3T9GQJ",
+      "transactionHash": "380bd8d3e6002d69e4e09bf9bd024b567e7b3b61240b60bfc577485946374095",
+      "commit": "aaf2725b9abf713b087bc17b690ad780da19b235",
+      "operator": "Codex (disposable Taira faucet accounts, extension smoke, Torii MCP and REST confirmation)"
+    },
+    {
+      "amount": "0.5",
+      "assetDefinitionId": "6TEAJqbb8oEPmLncoNiMRbLEK6tw",
+      "blockHeight": 22392,
+      "fee": "0.01",
+      "network": "taira",
+      "networkId": "hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774",
+      "recipient": "testuﾛ1NﾐoaｳｼヱﾃﾆﾑﾄaAｻwmｼｴPﾜKｱｿﾗ2Kiｵﾗgｻ2ﾁ3zcﾗｳﾓY7YWWD",
+      "recordedAt": "2026-12-19T12:37:22.974Z",
+      "source": "testuﾛ1NﾆhUﾁzｦHﾖﾒnXJ2ALWMﾎfｾRi2kﾀ9SGﾀA4ｵMvHr6ｿRLWDTX",
+      "transactionHash": "8735b291b95661ff0e290a4630aa708064306875e043a0d2164fa9820f4dbce1",
+      "commit": "a102acd834bdd3e24cfe94c1a36d14636aee67e6",
+      "operator": "Claude (Fearless Wallet QA wallets, Taira live smoke over Torii REST)"
     }
   ]
 }

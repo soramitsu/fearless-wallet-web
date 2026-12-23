@@ -9,7 +9,7 @@
     <div class="right-part">
       <div data-testid="rewards">{{ rewards }} {{ rewardedAsset }}</div>
 
-      <div class="price" data-testid="fiatPrice">{{ accountsStore.fiatSymbol }}{{ price }}</div>
+      <div class="price" data-testid="fiatPrice">{{ price }}</div>
     </div>
   </div>
 </template>
@@ -17,41 +17,30 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-import { useNetworksStore } from '@/stores/networks';
+import { formatTransferAmount } from '@/helpers/numbers';
 import { useAccountsStore } from '@/stores/accounts';
 
 export default defineComponent({ name: 'ValidatorItem' ,
   props: {
     validator: { type: Object },
     rewardedCurrency: { type: Object },
+    rewardPrice: Number,
   },
   data() {
     return {
-      networksStore: useNetworksStore(),
       accountsStore: useAccountsStore(),
     };
   },
   computed: {
     rewards() {
-      return this.$n(+this.validator.rewards, 'decimal');
-    },
-    rewardedAssetPrice() {
-      const priceId = this.rewardedCurrency?.priceId ?? '';
-
-          return this.networksStore.getAssetPrice(priceId).price;
+      return formatTransferAmount(this.validator.rewards, this.$i18n?.locale);
     },
     rewardedAsset() {
-      return this.rewardedCurrency.symbol;
+      return this.rewardedCurrency.symbol.toUpperCase();
     },
     price() {
-      const value = +this.validator.rewards * this.rewardedAssetPrice;
-
-          return this.$n(value, 'price');
-    },
-  },
-  methods: {
-    onSelect(value: boolean) {
-      this.$emit('onSelect', value, this.validator.address);
+      if (this.rewardPrice == null) return '—';
+      return this.accountsStore.fiatSymbol + this.$n(+this.validator.rewards * this.rewardPrice, 'price');
     },
   },
 });
@@ -73,6 +62,8 @@ export default defineComponent({ name: 'ValidatorItem' ,
   .left-part {
     display: flex;
     align-items: center;
+    min-width: 0;
+    overflow-wrap: anywhere;
 
     .ident {
       margin: 0 10px;
@@ -86,6 +77,8 @@ export default defineComponent({ name: 'ValidatorItem' ,
   .right-part {
     display: flex;
     align-items: flex-end;
+    min-width: 0;
+    overflow-wrap: anywhere;
     text-transform: uppercase;
     flex-direction: column;
 

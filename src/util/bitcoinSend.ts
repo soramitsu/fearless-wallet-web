@@ -6,11 +6,11 @@ import {
   type BitcoinFeeEstimates,
 } from '@extension-base/services/bitcoin-indexer-service';
 
-import { decodeBitcoinRecipient, isBitcoinAddress, type BitcoinRecipientType } from '@/util/bitcoin';
+import { bitcoinAddressKey, decodeBitcoinRecipient, isBip49Path, isBitcoinAddress, type BitcoinRecipientType } from '@/util/bitcoin';
 import { type BitcoinDerivationNetwork } from '@/util/bitcoinKeyring';
 import {
   BITCOIN_P2WPKH_DUST_SAT,
-  BITCOIN_P2WPKH_INPUT_VBYTES,
+  bitcoinInputVBytes,
   buildBitcoinP2wpkhTransaction,
   estimateBitcoinTransactionVSize,
   getBitcoinMinimumOutputSat,
@@ -48,6 +48,7 @@ type BitcoinOutpoint = {
 
 type PrepareBitcoinSendParams = {
   assertCurrent?: () => void;
+  assertScope?: () => Promise<void>;
   amountSat: number;
   approvedMaxFeeSat?: number;
   changeAddress?: string;
@@ -96,18 +97,18 @@ type BitcoinSpendableSummary = {
   awaitingConfirmationSat: number;
   /** The largest amount one transaction can send to this recipient type. */
   maxSendableSat: number;
-  /** Confirmed coins worth more than the fee to spend them. */
+  /** Economical eligible coins plus any inputs a retry must reuse. */
   spendableSat: number;
-  /** Coins that cost more in fees to spend than they hold at this fee rate. */
+  /** Optional coins excluded because their value does not cover their input fee. */
   uneconomicalSat: number;
+  /** Why the requested amount or a required set of inputs cannot be sent. */
+  unavailableReason?: string;
 };
 
 type BitcoinSendQuote = BitcoinSpendableSummary & {
   feeRateSatPerVbyte: number;
   /** Fee for the requested amount, when the wallet can cover it. */
   feeSat?: number;
-  /** Why the requested amount cannot be sent, when it cannot. */
-  unavailableReason?: string;
   vsize?: number;
 };
 
@@ -162,6 +163,7 @@ export async function prepareBitcoinSend(params: PrepareBitcoinSendParams): Prom
     const cap = normalizeSatoshiAmount(params.approvedMaxFeeSat, 'invalid_approved_fee');
     if (plan.selection.fee > cap) throw new BitcoinSendError('transfer_fee_changed');
   }
+  if (params.assertScope) await params.assertScope();
   params.assertCurrent?.();
   const built = buildBitcoinP2wpkhTransaction({
     changeAddress: plan.selection.changeAddress,
@@ -217,6 +219,7 @@ export async function sendBitcoinTransaction(params: SendBitcoinTransactionParam
  * large; the summary is still returned so Max and the fee row stay useful.
  */
 export async function quoteBitcoinSend({
+  assertScope,
   amountSat,
   client,
   feeRateSatPerVbyte,
@@ -235,26 +238,20 @@ export async function quoteBitcoinSend({
   const recipientType = decodeBitcoinRecipient(toAddress, normalizedNetwork)?.type ?? 'p2wpkh';
   const indexer = client ?? new BitcoinEsploraClient({ network: normalizedNetwork });
   const feeRate = await resolveFeeRate(indexer, feeRateSatPerVbyte, normalizeFeeTargetBlocks(feeTargetBlocks));
-  const walletUtxos = await fetchWalletUtxos(indexer, normalizedSources);
+  const walletUtxos = await fetchWalletUtxos(indexer, normalizedSources, assertScope);
+  const maxSelectedInputs = normalizeMaxInputs(maxInputs);
+  const requiredOutpointKeys = normalizeOutpointList(requiredOutpoints, 'invalid_required_outpoint');
   const summary = summarizeBitcoinSpendable({
     feeRateSatPerVbyte: feeRate,
     includeUnconfirmed,
-    maxInputs: normalizeMaxInputs(maxInputs),
+    maxInputs: maxSelectedInputs,
     recipientType,
+    requiredOutpointKeys,
     utxos: walletUtxos,
   });
   const quote: BitcoinSendQuote = { ...summary, feeRateSatPerVbyte: feeRate };
-  const requiredOutpointKeys = normalizeOutpointList(requiredOutpoints, 'invalid_required_outpoint');
 
-  if (amountSat === undefined) {
-    // Nothing is selected without an amount, but a coin of an earlier send that
-    // the indexer no longer lists already rules out sending.
-    const listed = new Set(walletUtxos.map(({ txid, vout }) => normalizeOutpoint(txid, vout)));
-
-    return requiredOutpointKeys.every((outpoint) => listed.has(outpoint))
-      ? quote
-      : { ...quote, unavailableReason: 'pending_outpoint_required' };
-  }
+  if (amountSat === undefined || quote.unavailableReason) return quote;
 
   try {
     const amount = normalizeAmount(amountSat, recipientType);
@@ -262,7 +259,7 @@ export async function quoteBitcoinSend({
       amountSat: amount,
       changeAddress: normalizedSources[0].address,
       feeRateSatPerVbyte: feeRate,
-      maxInputs: normalizeMaxInputs(maxInputs),
+      maxInputs: maxSelectedInputs,
       recipientType,
       requiredOutpoints: requiredOutpointKeys,
       utxos: spendableUtxos(walletUtxos, includeUnconfirmed, requiredOutpointKeys),
@@ -285,29 +282,33 @@ export function summarizeBitcoinSpendable({
   includeUnconfirmed = false,
   maxInputs = DEFAULT_MAX_INPUTS,
   recipientType,
+  requiredOutpointKeys = [],
   utxos,
 }: {
   feeRateSatPerVbyte: number;
   includeUnconfirmed?: boolean;
   maxInputs?: number;
   recipientType: BitcoinRecipientType;
+  requiredOutpointKeys?: string[];
   utxos: WalletUtxo[];
 }): BitcoinSpendableSummary {
-  const eligible = utxos.filter(({ confirmed }) => includeUnconfirmed || confirmed);
-  const economical = eligible.filter((utxo) => isEconomical(utxo, feeRateSatPerVbyte)).sort(compareUtxos);
-  const usable = economical.slice(0, maxInputs);
-  const spendableSat = sumValues(economical);
+  const eligible = spendableUtxos(utxos, includeUnconfirmed, requiredOutpointKeys);
+  const { selected, candidates, unavailableReason } = rankBitcoinUtxos(eligible, requiredOutpointKeys, feeRateSatPerVbyte, maxInputs);
+  const usable = unavailableReason ? [] : [...selected, ...candidates.slice(0, maxInputs - selected.length)];
+  const spendableSat = sumValues(selected) + sumValues(candidates);
+  const eligibleSat = sumValues(eligible);
   const usableSat = sumValues(usable);
   const maxFee = usable.length
-    ? Math.ceil(estimateBitcoinTransactionVSize(usable.length, [recipientType]) * feeRateSatPerVbyte)
+    ? Math.ceil(estimateBitcoinTransactionVSize(usable, [recipientType]) * feeRateSatPerVbyte)
     : 0;
   const maxSendable = usableSat - maxFee;
 
   return {
-    awaitingConfirmationSat: includeUnconfirmed ? 0 : sumValues(utxos.filter(({ confirmed }) => !confirmed)),
+    awaitingConfirmationSat: sumValues(utxos) - eligibleSat,
     maxSendableSat: maxSendable >= getBitcoinMinimumOutputSat(recipientType) ? maxSendable : 0,
     spendableSat,
-    uneconomicalSat: sumValues(eligible) - spendableSat,
+    uneconomicalSat: eligibleSat - spendableSat,
+    ...(unavailableReason ? { unavailableReason } : {}),
   };
 }
 
@@ -331,6 +332,7 @@ export function selectBitcoinFeeRateSatPerVbyte(
 }
 
 async function planBitcoinSend({
+  assertScope,
   amountSat,
   changeAddress,
   client,
@@ -352,7 +354,7 @@ async function planBitcoinSend({
   const resolvedFeeRate = await resolveFeeRate(indexer, feeRateSatPerVbyte, normalizedFeeTargetBlocks);
   const selectedOutpointKeys = normalizeSelectedOutpoints(selectedOutpoints);
   const requiredOutpointKeys = normalizeOutpointList(requiredOutpoints, 'invalid_required_outpoint');
-  const walletUtxos = await fetchWalletUtxos(indexer, normalizedSources);
+  const walletUtxos = await fetchWalletUtxos(indexer, normalizedSources, assertScope);
   const spendable = spendableUtxos(walletUtxos, includeUnconfirmed, requiredOutpointKeys);
 
   // With required coins, coin selection reports the more specific missing-coin error.
@@ -435,11 +437,14 @@ async function resolveFeeRate(
   return selectBitcoinFeeRateSatPerVbyte(await client.getFeeEstimates(), feeTargetBlocks);
 }
 
-async function fetchWalletUtxos(client: BitcoinPlanClient, sources: BitcoinSendSource[]): Promise<WalletUtxo[]> {
+async function fetchWalletUtxos(
+  client: BitcoinPlanClient, sources: BitcoinSendSource[], assertScope?: () => Promise<void>
+): Promise<WalletUtxo[]> {
   const results: WalletUtxo[][] = [];
 
   for (let offset = 0; offset < sources.length; offset += UTXO_FETCH_CONCURRENCY) {
     const batch = sources.slice(offset, offset + UTXO_FETCH_CONCURRENCY);
+    if (assertScope && batch.some((source) => isBip49Path(source.derivationPath))) await assertScope();
     const batchResults = await Promise.all(
       batch.map(async (source) => {
         const utxos = await client.getUtxos(source.address);
@@ -491,11 +496,29 @@ function normalizeWalletUtxo({ status, txid, value, vout }: BitcoinEsploraUtxo, 
   };
 }
 
-/**
- * Largest-first selection over coins worth spending at this fee rate. Coins of
- * a possibly-broadcast earlier transaction are always included first so the
- * new transaction conflicts with it.
- */
+// Max and automatic selection reserve the same input slots. A retry must
+// reuse every required coin even when its value no longer covers its fee.
+function rankBitcoinUtxos(utxos: BitcoinUtxo[], requiredOutpoints: string[], feeRate: number, maxInputs: number) {
+  const required = new Set(requiredOutpoints);
+  const selected: BitcoinUtxo[] = [];
+  const candidates: BitcoinUtxo[] = [];
+
+  for (const utxo of utxos) {
+    if (required.has(normalizeOutpoint(utxo.txid, utxo.vout))) selected.push(utxo);
+    else if (isEconomical(utxo, feeRate)) candidates.push(utxo);
+  }
+
+  // A missing required coin may already be spent by the earlier transaction.
+  const unavailableReason = selected.length !== required.size
+    ? 'pending_outpoint_required'
+    : selected.length > maxInputs ? 'too_many_inputs_required' : undefined;
+
+  candidates.sort((a, b) =>
+    b.value - a.value - (bitcoinInputVBytes(b) - bitcoinInputVBytes(a)) * feeRate || compareUtxos(a, b)
+  );
+  return { selected, candidates, unavailableReason };
+}
+
 function selectBitcoinUtxos({
   amountSat,
   changeAddress,
@@ -513,22 +536,24 @@ function selectBitcoinUtxos({
   requiredOutpoints?: string[];
   utxos: BitcoinUtxo[];
 }): CoinSelectionResult {
-  const required = new Set(requiredOutpoints);
-  const selected = utxos.filter((utxo) => required.has(normalizeOutpoint(utxo.txid, utxo.vout)));
+  const { selected, candidates, unavailableReason } = rankBitcoinUtxos(utxos, requiredOutpoints, feeRateSatPerVbyte, maxInputs);
+  if (unavailableReason) throw new BitcoinSendError(unavailableReason);
 
-  // A coin the indexer no longer lists may already be spent by the earlier
-  // transaction; building from other coins would let both confirm.
-  if (selected.length !== required.size) throw new BitcoinSendError('pending_outpoint_required');
+  // A remainder of at least the dust floor would be a valid change output but for that output's own fee. As in the
+  // mobile apps, try the next coin first, so the remainder comes back as change instead of being paid as fee. Only
+  // when no further coin makes change is it paid as fee, with the fewest coins that cover the payment.
+  let burnsChange: CoinSelectionResult | undefined;
+  const settle = (result: CoinSelectionResult | null) => {
+    if (result && result.absorbedDustSat >= BITCOIN_P2WPKH_DUST_SAT) {
+      burnsChange ??= result;
+      return undefined;
+    }
+    return result ?? undefined;
+  };
 
-  const candidates = utxos
-    .filter((utxo) => !required.has(normalizeOutpoint(utxo.txid, utxo.vout)) && isEconomical(utxo, feeRateSatPerVbyte))
-    .sort(compareUtxos);
   let total = sumValues(selected);
-
-  if (selected.length > maxInputs) throw new BitcoinSendError('too_many_inputs_required');
-
   if (selected.length > 0) {
-    const result = tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total });
+    const result = settle(tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total }));
 
     if (result) return result;
   }
@@ -536,13 +561,17 @@ function selectBitcoinUtxos({
   for (const utxo of candidates) {
     selected.push(utxo);
     total += utxo.value;
-    if (selected.length > maxInputs) throw new BitcoinSendError('too_many_inputs_required');
+    if (selected.length > maxInputs) {
+      if (burnsChange) return burnsChange;
+      throw new BitcoinSendError('too_many_inputs_required');
+    }
 
-    const result = tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total });
+    const result = settle(tryFinalize({ amountSat, changeAddress, feeRateSatPerVbyte, recipientType, selectedUtxos: selected, total }));
 
     if (result) return result;
   }
 
+  if (burnsChange) return burnsChange;
   throw new BitcoinSendError('insufficient_funds');
 }
 
@@ -600,24 +629,13 @@ function tryFinalize({
   selectedUtxos: BitcoinUtxo[];
   total: number;
 }): CoinSelectionResult | null {
-  const noChangeVSize = estimateBitcoinTransactionVSize(selectedUtxos.length, [recipientType]);
+  const noChangeVSize = estimateBitcoinTransactionVSize(selectedUtxos, [recipientType]);
   const noChangeFee = Math.ceil(noChangeVSize * feeRateSatPerVbyte);
   const noChangeRemainder = total - amountSat - noChangeFee;
 
-  if (noChangeRemainder === 0) {
-    return { absorbedDustSat: 0, fee: noChangeFee, selectedUtxos: [...selectedUtxos], vsize: noChangeVSize };
-  }
+  if (noChangeRemainder < 0) return null;
 
-  if (noChangeRemainder > 0 && noChangeRemainder < BITCOIN_P2WPKH_DUST_SAT) {
-    return {
-      absorbedDustSat: noChangeRemainder,
-      fee: noChangeFee + noChangeRemainder,
-      selectedUtxos: [...selectedUtxos],
-      vsize: noChangeVSize,
-    };
-  }
-
-  const withChangeVSize = estimateBitcoinTransactionVSize(selectedUtxos.length, [recipientType, 'p2wpkh']);
+  const withChangeVSize = estimateBitcoinTransactionVSize(selectedUtxos, [recipientType, 'p2wpkh']);
   const withChangeFee = Math.ceil(withChangeVSize * feeRateSatPerVbyte);
   const change = total - amountSat - withChangeFee;
 
@@ -631,12 +649,19 @@ function tryFinalize({
     };
   }
 
-  return null;
+  // Creating a change output itself costs a fee. Only the remainder after
+  // that fee can meet the dust floor. Quote the full no-change fee for approval.
+  return {
+    absorbedDustSat: noChangeRemainder,
+    fee: noChangeFee + noChangeRemainder,
+    selectedUtxos: [...selectedUtxos],
+    vsize: noChangeVSize,
+  };
 }
 
-/** A coin is worth spending only when it holds more than the fee to spend it. */
-function isEconomical({ value }: Pick<BitcoinUtxo, 'value'>, feeRateSatPerVbyte: number): boolean {
-  return value > Math.ceil(BITCOIN_P2WPKH_INPUT_VBYTES * feeRateSatPerVbyte);
+/** Fees round up once per transaction. Rounding each input can discard a coin that adds a satoshi. */
+function isEconomical(utxo: BitcoinUtxo, feeRateSatPerVbyte: number): boolean {
+  return utxo.value > bitcoinInputVBytes(utxo) * feeRateSatPerVbyte;
 }
 
 function normalizeAmount(amountSat: number, recipientType: BitcoinRecipientType): number {
@@ -651,17 +676,27 @@ function normalizeAmount(amountSat: number, recipientType: BitcoinRecipientType)
 
 function normalizeSources(sources: BitcoinSendSource[], network: BitcoinDerivationNetwork): BitcoinSendSource[] {
   if (!Array.isArray(sources) || sources.length === 0) throw new BitcoinSendError('sources_required');
-  if (sources.length > MAX_SOURCE_ADDRESSES) throw new BitcoinSendError('too_many_sources');
+  if (sources.length > MAX_SOURCE_ADDRESSES * 2) throw new BitcoinSendError('too_many_sources');
+  if (sources.length > MAX_SOURCE_ADDRESSES) {
+    const wrappedCount = sources.filter(({ derivationPath }) => isBip49Path(derivationPath, network)).length;
+    if (wrappedCount > MAX_SOURCE_ADDRESSES || sources.length - wrappedCount > MAX_SOURCE_ADDRESSES) {
+      throw new BitcoinSendError('too_many_sources');
+    }
+  }
 
   const seen = new Set<string>();
 
   return sources.map(({ address, derivationPath }) => {
-    if (!isBitcoinAddress(address, network)) throw new BitcoinSendError('invalid_source_address');
+    const wrapped = isBip49Path(derivationPath, network);
+    if (wrapped ? decodeBitcoinRecipient(address, network)?.type !== 'p2sh' : !isBitcoinAddress(address, network)) {
+      throw new BitcoinSendError('invalid_source_address');
+    }
+    if (derivationPath?.startsWith("m/49'") && !wrapped) throw new BitcoinSendError('invalid_derivation_path');
     if (derivationPath !== undefined && !/^m(?:\/\d+'?)+$/u.test(derivationPath)) {
       throw new BitcoinSendError('invalid_derivation_path');
     }
 
-    const key = address.toLowerCase();
+    const key = bitcoinAddressKey(address);
     if (seen.has(key)) throw new BitcoinSendError('duplicate_source_address');
     seen.add(key);
 
@@ -720,9 +755,17 @@ function normalizeSelectedOutpoints(selectedOutpoints?: BitcoinOutpoint[]): stri
 
 function normalizeOutpointList(outpoints: BitcoinOutpoint[] | undefined, code: string): string[] {
   if (outpoints === undefined) return [];
-  if (!Array.isArray(outpoints) || outpoints.length > DEFAULT_MAX_INPUTS) throw new BitcoinSendError(code);
+  if (!Array.isArray(outpoints)) throw new BitcoinSendError(code);
 
-  return [...new Set(outpoints.map(({ txid, vout }) => normalizeOutpoint(txid, vout, code)))];
+  // Pending attempts deliberately overlap. The input limit applies to the
+  // distinct coins in the next transaction, not the number of stored references.
+  const keys = new Set<string>();
+  for (const { txid, vout } of outpoints) {
+    keys.add(normalizeOutpoint(txid, vout, code));
+    if (keys.size > DEFAULT_MAX_INPUTS) throw new BitcoinSendError(code);
+  }
+
+  return [...keys];
 }
 
 function applySelectedOutpoints(utxos: BitcoinUtxo[], selectedOutpoints: string[]): BitcoinUtxo[] {

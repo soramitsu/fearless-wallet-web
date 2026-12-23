@@ -21,6 +21,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { WalletConnectClient } from '@extension-base/services/wallet-connect-service/protocol/client';
 import type { WcRequestParams, WcSession } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type { Port, ResponseSigning } from '@extension-base/background/types/types';
+import { unconfirmedMobileHash } from '@/util/evmTransaction';
 
 type PairingAttempt = {
   id: string;
@@ -49,7 +50,7 @@ export class WalletConnectDAppService {
     this.generation++;
     this.initialization = undefined;
     this.client = undefined;
-    for (const attempt of this.pairingAttempts.values()) void this.finishPairing(attempt).catch(console.error);
+    for (const attempt of this.pairingAttempts.values()) void this.finishPairing(attempt).catch(() => console.error('Could not end a mobile wallet pairing'));
   }
   private readonly sessionRevisions = new Map<string, number>();
   private readonly retiredTopics = new Set<string>();
@@ -78,7 +79,7 @@ export class WalletConnectDAppService {
   constructor(private state: State) {
     // The client reads all of storage and starts a 5 s heartbeat, and its extension calls keep an MV3 worker awake.
     // With nothing stored there is no session to restore: the first mobile pairing starts it (initPairing).
-    void this.restore().catch(console.error);
+    void this.restore().catch(() => console.error('Could not restore the mobile wallet sessions'));
   }
 
   async restore() {
@@ -122,8 +123,8 @@ export class WalletConnectDAppService {
     this.listenerClients.add(client);
     client.on('session_update', ({ topic }) => this.sessionChanged(topic));
     client.on('session_extend', ({ topic }) => this.sessionChanged(topic));
-    client.on('session_expire', ({ topic }) => this.onSessionDelete({ topic }).catch(console.error));
-    client.on('session_delete', ({ topic }) => this.onSessionDelete({ topic }).catch(console.error));
+    client.on('session_expire', ({ topic }) => this.onSessionDelete({ topic }).catch(() => console.error('Could not end an expired mobile wallet session')));
+    client.on('session_delete', ({ topic }) => this.onSessionDelete({ topic }).catch(() => console.error('Could not end a deleted mobile wallet session')));
   }
 
   checkClient() {
@@ -156,7 +157,7 @@ export class WalletConnectDAppService {
       currentAddress: this.state.currentAccount?.address,
       currentAccountRevision: this.state.keyringService.currentAccountRevision,
       authorityRevision: this.authority.revision,
-      disconnectListener: () => { void this.abortPairingAttempt(id, port).catch(console.error); },
+      disconnectListener: () => { void this.abortPairingAttempt(id, port).catch(() => console.error('Could not cancel a mobile wallet pairing')); },
     };
     this.pairingAttempts.set(id, attempt);
     port?.onDisconnect.addListener(attempt.disconnectListener);
@@ -174,7 +175,7 @@ export class WalletConnectDAppService {
           else await this.completePairing(attempt);
         })
         .catch(() => this.finishPairing(attempt, { status: false, message: 'rejected' }))
-        .catch(console.error);
+        .catch(() => console.error('Could not end a mobile wallet pairing'));
       if (!attempt.active) throw new Error('Mobile pairing was cancelled');
       if (
         !pairing.uri ||
@@ -205,9 +206,9 @@ export class WalletConnectDAppService {
     }
     attempt.subscriber = { id, callback };
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
-      void this.abortPairingAttempt(attempt.id, port).catch(console.error);
+      void this.abortPairingAttempt(attempt.id, port).catch(() => console.error('Could not cancel a mobile wallet pairing'));
     }, port);
-    void this.completePairing(attempt).catch(console.error);
+    void this.completePairing(attempt).catch(() => console.error('Could not complete a mobile wallet pairing'));
     return { uri };
   }
 
@@ -324,7 +325,7 @@ export class WalletConnectDAppService {
       assertCurrent();
       attempt.selection = this.state.updateCurrentAccount({ address: encodedAddress }, true, {
         assertCurrent: assertSession,
-        onCommitted: () => { void this.finishPairing(attempt, { status: true }).catch(console.error); },
+        onCommitted: () => { void this.finishPairing(attempt, { status: true }).catch(() => console.error('Could not end a mobile wallet pairing')); },
       });
       await attempt.selection;
     } catch {
@@ -339,7 +340,7 @@ export class WalletConnectDAppService {
     // The persisted local veto is the acknowledgement. Relay cleanup may stay
     // pending offline and must not hold cancellation, selection repair or reset.
     void Promise.resolve().then(() => this.client?.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') }))
-      .catch(console.error);
+      .catch(() => console.error('Could not tell the relay a mobile wallet session ended'));
   }
 
   async resetWallet(): Promise<void> {
@@ -359,7 +360,7 @@ export class WalletConnectDAppService {
     await Promise.all([retirement, ...[...this.pairingAttempts.values()].map(attempt => this.finishPairing(attempt))]);
     // Durable local retirement is authoritative even while the relay is offline.
     for (const topic of topics)
-      void this.client?.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') }).catch(console.error);
+      void this.client?.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') }).catch(() => console.error('Could not tell the relay a mobile wallet session ended'));
   }
 
   availableNetworks(address: string) {
@@ -415,7 +416,7 @@ export class WalletConnectDAppService {
         if (accounts.length) await this.state.updateCurrentAccount({ address: accounts[0].address });
       }
 
-      this.state.cleanupDeletedAccount(account.address);
+      this.state.cleanupDeletedAccount(account.address, account.meta.ethereumAddress as string | undefined);
     }
   }
 
@@ -458,7 +459,7 @@ export class WalletConnectDAppService {
     method: string,
     params: EvmRequestParams,
     context: MobileSigningContext,
-    assertCurrent: () => void
+    assertCurrent: (reportedHash?: string) => void
   ): Promise<ResponseSigning> {
     const snapshot = structuredClone(params);
     const intent = {
@@ -467,9 +468,9 @@ export class WalletConnectDAppService {
       method,
       address: evmSigningAddress(method, snapshot),
     };
-    const validate = () => {
-      assertCurrent();
+    const validate = (reportedHash?: string) => {
       validateMobileSigningContext(this, context, intent);
+      assertCurrent(reportedHash);
     };
     validate();
     const requestEvent: WcRequestParams = {
@@ -479,8 +480,26 @@ export class WalletConnectDAppService {
     };
 
     if (!this.client) throw new Error('Wallet Connect is not init!');
-    const result = await this.client.request<unknown>(requestEvent);
-    validate();
+    let result: unknown;
+    try {
+      result = await this.client.request<unknown>(requestEvent);
+    } catch (error) {
+      // The phone may have signed and lost the node acknowledgement. A
+      // reported hash is only a lookup key. Extension still requires proof.
+      validateMobileSigningContext(this, context, intent);
+      const rpc = error as { code?: unknown; message?: unknown } | null;
+      const candidate =
+        method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION &&
+        (rpc?.code === -32000 || (rpc?.code === undefined && error instanceof Error)) &&
+        typeof rpc?.message === 'string'
+          ? unconfirmedMobileHash(new Error(rpc.message))
+          : undefined;
+      if (!candidate) {
+        assertCurrent();
+        throw error;
+      }
+      result = candidate;
+    }
     // EIP-155 WalletConnect responses are the raw signature / transaction hash,
     // not an object with a payload field.
     if (
@@ -490,6 +509,7 @@ export class WalletConnectDAppService {
     ) {
       throw new Error('Invalid EVM response from the mobile wallet');
     }
+    validate(method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION ? result : undefined);
     return { id, payload: result as HexString };
   }
 

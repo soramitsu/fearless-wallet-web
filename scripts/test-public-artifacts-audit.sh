@@ -80,6 +80,13 @@ export const browserMarkers = { Buffer, verifyEd25519, browserTransactionCodec, 
 JS
   printf 'export function validateBrowserTransferSignable() {}\nconst canonicalNumeric = "has a non-canonical fractional trailing zero";\nexport const browserTransactionCodec = Object.freeze({ validateSignable: validateBrowserTransferSignable });\n' > "$package_dir/dist/transactionCodec.js"
   cp "$package_dir/dist/nexusApp.js" "$package_dir/src/nexusApp.js"
+  cat >> "$package_dir/dist/transactionCodec.js" <<'JS'
+export function browserTransactionPayloadHashHex() {}
+export function buildBrowserExecutableBatchPayload() {}
+export function buildBrowserTransferPayload() {}
+export function finalizeBrowserSignedTransaction() {}
+export function validateBrowserExecutableBatchSignable() {}
+JS
   cp "$package_dir/dist/transactionCodec.js" "$package_dir/src/transactionCodec.js"
   cat > "$package_dir/dist/cryptoHash.browser.js" <<'JS'
 import { Buffer } from "buffer";
@@ -313,7 +320,13 @@ checkDistExport(pkg, "./nexus-app", "browser");
 checkDistExport(pkg, "./canonical-request", "browser");
 JS
 
-  for file in index toriiBrowserClient crypto.browser instructionBuilders transaction norito normalizers address; do
+  echo 'export { NetworkId } from "./networkId.js";' >> "$package_dir/dist/browser.js"
+  echo 'export class NetworkId {}' > "$package_dir/dist/networkId.js"
+  cat > "$package_dir/dist/crypto.browser.js" <<'JS'
+export function generateKeyPair() {}
+export function sign() {}
+JS
+  for file in index toriiBrowserClient instructionBuilders transaction norito normalizers address; do
     printf 'export const marker = "%s";\n' "$file" > "$package_dir/dist/$file.js"
   done
   printf 'import { Buffer } from "buffer";\nimport { createHash } from "./cryptoHash.js";\nexport const marker = { Buffer, createHash };\n' > \
@@ -615,11 +628,8 @@ expect_failure \
 expect_failure "Bitcoin enablement without evidence" "$VALID_REPO" "bitcoin_testnet_broadcast_evidence_missing" env VUE_APP_ENABLE_BITCOIN_TRANSFERS=true
 run_audit "$VALID_REPO" env VUE_APP_ENABLE_SOLANA_TRANSFERS=true >/dev/null
 
-expect_failure \
-  "IrohaConnect enablement while signing is unreviewed" \
-  "$VALID_REPO" \
-  "iroha_connect_blind_signing_unreviewed" \
-  env VUE_APP_ENABLE_IROHA_CONNECT=true
+# IrohaConnect ships enabled now that dApp transactions are decoded before signing.
+run_audit "$VALID_REPO" env VUE_APP_ENABLE_IROHA_CONNECT=true >/dev/null
 
 IROHA_CONNECT_FILE_REPO="$TMP_DIR/iroha-connect-file"
 write_fixture_repo "$IROHA_CONNECT_FILE_REPO"
@@ -628,10 +638,19 @@ printf 'VUE_APP_ENABLE_IROHA_CONNECT=true\n' > "$IROHA_CONNECT_FILE_REPO/.env.ex
   cd "$IROHA_CONNECT_FILE_REPO"
   git add .env.example
 )
+run_audit "$IROHA_CONNECT_FILE_REPO" env >/dev/null
+
+IROHA_CONNECT_INVALID_REPO="$TMP_DIR/iroha-connect-invalid"
+write_fixture_repo "$IROHA_CONNECT_INVALID_REPO"
+printf 'VUE_APP_ENABLE_IROHA_CONNECT=yes\n' > "$IROHA_CONNECT_INVALID_REPO/.env.example"
+(
+  cd "$IROHA_CONNECT_INVALID_REPO"
+  git add .env.example
+)
 expect_failure \
-  "IrohaConnect enablement in a tracked env file" \
-  "$IROHA_CONNECT_FILE_REPO" \
-  "iroha_connect_blind_signing_unreviewed" \
+  "IrohaConnect flag that is not an exact boolean" \
+  "$IROHA_CONNECT_INVALID_REPO" \
+  "invalid VUE_APP_ENABLE_IROHA_CONNECT=yes" \
   env
 
 write_transfer_manifests() {
@@ -761,4 +780,4 @@ cp "$CERT_REPO/$cert_relative" "$CERT_REPO/unreviewed.pem"
 git -C "$CERT_REPO" add unreviewed.pem
 expect_failure "certificate outside reviewed path" "$CERT_REPO" "private key, signing, or packed extension artifact is tracked" env
 
-echo "[public-artifacts-audit-test] 25 modes passed (4 positive, 21 adversarial): clean-baseline,bitcoin-solana-send-enabled,legacy-17-byte-declaration-blocked,legacy-17-byte-runtime-blocked,legacy-body-only-hash-blocked,domain-nul-removal-blocked,domain-separation-removal-blocked,nexus-cap-weakening-blocked,legacy-nexus-cap-blocked,nexus-baseline-drift-blocked,aggregate-cap-weakening-blocked,legacy-aggregate-cap-blocked,aggregate-baseline-drift-blocked,iroha-transfer-enablement-blocked,iroha-connect-enablement-blocked,iroha-connect-file-enablement-blocked,invalid-iroha-flag-blocked,invalid-bitcoin-flag-blocked,invalid-solana-flag-blocked,pinned-old-package-still-blocked,checksum-pinned-github-release,partial-release-pin-blocked"
+echo "[public-artifacts-audit-test] 26 modes passed (6 positive, 20 adversarial): clean-baseline,bitcoin-solana-send-enabled,legacy-17-byte-declaration-blocked,legacy-17-byte-runtime-blocked,legacy-body-only-hash-blocked,domain-nul-removal-blocked,domain-separation-removal-blocked,nexus-cap-weakening-blocked,legacy-nexus-cap-blocked,nexus-baseline-drift-blocked,aggregate-cap-weakening-blocked,legacy-aggregate-cap-blocked,aggregate-baseline-drift-blocked,iroha-transfer-enablement-blocked,iroha-connect-enabled,iroha-connect-file-enabled,invalid-iroha-connect-flag-blocked,invalid-iroha-flag-blocked,invalid-bitcoin-flag-blocked,invalid-solana-flag-blocked,pinned-old-package-still-blocked,checksum-pinned-github-release,partial-release-pin-blocked"

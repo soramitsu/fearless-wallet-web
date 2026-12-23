@@ -200,8 +200,8 @@ describe('WalletConnect connection approval', () => {
     expect(state.walletConnectService.rejectSession.mock.calls).toEqual(reason ? [[17, reason]] : []);
   });
   it('keeps approval pending when relay approval fails', async () => {
-    const request = proposal(); state.walletConnectService.approveSession.mockRejectedValueOnce(new Error('relay offline'));
-    expect(await call('pri(walletConnect.session.approve)', { id: 'proposal', accounts: ['alice'] })).toEqual({ status: false, message: 'relay offline', title: '' }); expect(request.resolve).not.toHaveBeenCalled();
+    const request = proposal(); state.walletConnectService.approveSession.mockRejectedValueOnce(new Error('request to https://node.example/v3/KEY failed'));
+    expect(await call('pri(walletConnect.session.approve)', { id: 'proposal', accounts: ['alice'] })).toEqual({ status: false, message: '', title: 'walletConnect.walletConnectErrorAlertTitle' }); expect(request.resolve).not.toHaveBeenCalled();
   });
   it.each([false, true])('rejects a user-denied session, expiry=%s', async expired => {
     const request = proposal(expired ? { expiry: 1 } : {}); expect(await call('pri(walletConnect.session.reject)', { id: 'proposal' })).toBe(true); expect(request.reject).toHaveBeenCalledOnce();
@@ -232,7 +232,7 @@ describe('WalletConnect connection approval', () => {
     const logged = vi.spyOn(console, 'error').mockImplementation(() => undefined); state.walletConnectService.rejectSession.mockRejectedValueOnce(new Error('relay offline'));
     const request = current({ optionalNamespaces: { eip155: { chains: ['eip155:999'], methods: ['personal_sign'], events: [] } } });
     expect(await call('pri(walletConnect.session.approve)', { id: 'proposal', accounts: ['alice'] })).toMatchObject({ status: false, title: 'walletConnect.notifications.unsupportedProposal.title' });
-    expect(request.reject).toHaveBeenCalledOnce(); expect(logged).toHaveBeenCalledWith(expect.objectContaining({ message: 'relay offline' })); logged.mockRestore();
+    expect(request.reject).toHaveBeenCalledOnce(); expect(logged).toHaveBeenCalledExactlyOnceWith('Could not refuse the WalletConnect proposal'); logged.mockRestore();
   });
   it.each([false, true])('tells a current SDK dApp its proposal was rejected unless it expired, expired=%s', async expired => {
     const request = current(expired ? { expiryTimestamp: Math.floor(Date.now() / 1000) - 1 } : {}); expect(await call('pri(walletConnect.session.reject)', { id: 'proposal' })).toBe(true); expect(request.reject).toHaveBeenCalledOnce();

@@ -1,6 +1,6 @@
 <template>
   <ContentForm class="direction-form">
-    <div class="direction">
+    <div class="direction" :class="{ 'direction--stacked': stacked }">
       <div class="column left-column">
         <div class="amount" data-testid="sendAmount">{{ amount1Cut }}</div>
         <div class="price" data-testid="sendPrice">{{ value1Cut }}</div>
@@ -24,6 +24,7 @@
 
 <script lang="ts" setup>
 import { computed } from 'vue';
+import { formatTransferAmount } from '@/helpers/numbers';
 import { useI18n } from '@/locales/useI18n';
 import { useAccountsStore } from '@/stores/accounts';
 
@@ -53,7 +54,7 @@ const props = withDefaults(defineProps<Props>(), {
   icon: 'chevron-right',
 });
 
-const { n, t } = useI18n();
+const { n, t, locale } = useI18n();
 const accountsStore = useAccountsStore();
 
 const directionIcons = computed(() => [
@@ -63,8 +64,11 @@ const directionIcons = computed(() => [
   },
 ]);
 
-const amount1Cut = computed(() => `${n(+props.amount1, 'decimal')} ${props.asset1.toUpperCase()}`);
-const amount2Cut = computed(() => `${n(+props.amount2, 'decimal')} ${props.asset2.toUpperCase()}`);
+const amount1Cut = computed(() => `${formatTransferAmount(props.amount1, locale?.value)} ${props.asset1.toUpperCase()}`);
+const amount2Cut = computed(() => `${formatTransferAmount(props.amount2, locale?.value)} ${props.asset2.toUpperCase()}`);
+
+// Keep long decimal quantities together instead of splitting them across narrow columns.
+const stacked = computed(() => Math.max(amount1Cut.value.length, amount2Cut.value.length) > 14);
 
 const fiatSymbol = computed<string>(() => accountsStore.fiatSymbol);
 
@@ -82,16 +86,16 @@ const value2Cut = computed(() => valueCut(props.value2));
   .direction {
     display: flex;
     justify-content: space-between;
-    height: 95px;
+    min-height: 95px;
 
     .column {
       display: flex;
       flex-direction: column;
-      width: 245px;
+      flex: 1;
+      min-width: 0;
       max-width: 220px;
-      overflow: hidden;
-      text-overflow: ellipsis;
-      white-space: nowrap;
+      overflow-wrap: anywhere;
+      align-self: center;
       padding: 24px 16px;
 
       .amount {
@@ -115,13 +119,51 @@ const value2Cut = computed(() => valueCut(props.value2));
       text-align: right;
     }
 
+    &.direction--stacked {
+      flex-direction: column;
+
+      .column {
+        width: 100%;
+        max-width: none;
+        padding: 12px 16px;
+        text-align: center;
+
+        .amount {
+          font-size: 1rem;
+          font-variant-numeric: tabular-nums;
+        }
+      }
+
+      .partition {
+        height: 28px;
+
+        .hr {
+          width: 100%;
+          height: 1px;
+          background: palette($secondary-background-color, var(--fw-divider));
+        }
+
+        .direction-icon {
+          min-width: 32px;
+          min-height: 32px;
+        }
+
+        .img-margin {
+          transform: rotate(90deg);
+        }
+      }
+    }
+
     .partition {
       display: flex;
       flex-direction: column;
       align-items: center;
+      justify-content: center;
+      position: relative;
 
       .hr {
-        height: 95px;
+        position: absolute;
+        height: 100%;
         width: 1px;
         border-left: 2px solid palette($secondary-background-color, var(--fw-divider));
       }
@@ -137,7 +179,7 @@ const value2Cut = computed(() => valueCut(props.value2));
         border: $secondary-border;
         opacity: 1;
         cursor: pointer;
-        margin-top: -69.5px;
+        position: relative;
       }
     }
   }

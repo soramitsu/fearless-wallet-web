@@ -1,0 +1,63 @@
+import type { Lang } from './languages';
+
+const en = {
+  nexusKey: {
+    conflict: 'This wallet already uses a different Nexus key. Check its algorithm in Accounts before restoring. Its key was preserved.',
+    title: 'SORA Nexus signing key',
+    networks: 'Taira and Minamoto',
+    compare: 'Compare algorithms',
+    scope: 'Taira and Minamoto share one key. You get a separate address on each network.',
+    recovery: 'Save the algorithm name with your recovery phrase. A different choice opens different addresses and leaves your funds at the original ones.',
+    restore: 'Choose the original algorithm to find your funds. Earlier Fearless wallets used Ed25519.',
+    pathPassword: 'This derivation password can change both Nexus addresses. Android and iOS use the words alone for Nexus. Check your original address before receiving funds.',
+    ed25519: 'Best for everyday use and older wallets. Short addresses and IrohaConnect. No quantum resistance.',
+    secp256k1: 'For tools that require ECDSA. Compact signatures. No quantum resistance or IrohaConnect.',
+    'ml-dsa': 'Post-quantum protection (NIST category 3). Long addresses and smaller signatures than ML-DSA-87.',
+    'ml-dsa-87': 'Higher post-quantum target (NIST category 5). The longest addresses and largest signatures.',
+    signature: '{size} B signature',
+    local: 'Local only',
+    warning: 'Neither network currently accepts ML-DSA. Do not deposit funds. QR sharing and IrohaConnect are unavailable.',
+    confirm: 'I understand I may be unable to spend funds sent here.',
+    use: 'Use {algorithm}',
+    backup: 'To restore these addresses, select {algorithm} with your recovery phrase.',
+    signingUnavailable: 'This network did not confirm support for your signing key. No funds were sent.',
+    recipientUnavailable: 'This network did not confirm support for the recipient’s key. Ask for another address.',
+    checking: 'Checking whether this network accepts your signing key…',
+    unavailable: 'This network did not confirm support for {algorithm}. Do not send funds to this account.',
+    tooLarge: 'The address is too long for a QR code. Copy the full address instead.',
+  },
+};
+const ru: typeof en = {
+  nexusKey: {
+    conflict: 'Для кошелька уже выбран другой ключ Nexus. Проверьте алгоритм в разделе счетов. Существующий ключ сохранён.',
+    title: 'Ключ подписи SORA Nexus',
+    networks: 'Taira и Minamoto',
+    compare: 'Сравнить алгоритмы',
+    scope: 'У Taira и Minamoto общий ключ, но разные адреса. Выбор не влияет на другие сети.',
+    recovery: 'Запишите алгоритм вместе с мнемонической фразой. Другой алгоритм создаст другие адреса. Средства останутся на прежних адресах.',
+    restore: 'Чтобы найти средства, выберите исходный алгоритм. Прежние версии Fearless использовали Ed25519.',
+    pathPassword: 'Пароль в пути деривации может изменить оба адреса Nexus. На Android и iOS для Nexus используются только слова мнемонической фразы. Перед пополнением сверьте адрес с исходным.',
+    ed25519: 'По умолчанию в прежних кошельках. Короткие адреса и поддержка IrohaConnect. Нет защиты от квантовых атак.',
+    secp256k1: 'Компактная подпись ECDSA для сервисов, требующих эту кривую. Нет защиты от квантовых атак и поддержки IrohaConnect.',
+    'ml-dsa': 'Постквантовая подпись. Адреса короче, чем у ML-DSA-87. Категория NIST 3.',
+    'ml-dsa-87': 'Выше целевой уровень постквантовой защиты. Самые длинные адреса и подписи. Категория NIST 5.',
+    signature: 'Подпись {size} Б',
+    local: 'Локально',
+    warning: 'Taira и Minamoto пока не принимают подписи ML-DSA. Не пополняйте счёт. QR-коды и IrohaConnect недоступны.',
+    confirm: 'Я понимаю, что могу потерять возможность потратить эти средства.',
+    use: 'Выбрать {algorithm}',
+    backup: 'Для восстановления этих адресов выберите {algorithm} при вводе мнемонической фразы.',
+    signingUnavailable: 'Сеть не подтвердила поддержку вашего ключа подписи. Средства не отправлены.',
+    recipientUnavailable: 'Сеть не подтвердила поддержку ключа получателя. Запросите другой адрес.',
+    checking: 'Проверяем поддержку вашего ключа подписи в сети…',
+    unavailable: 'Сеть не подтвердила поддержку {algorithm}. Не отправляйте средства на этот счёт.',
+    tooLarge: 'Адрес слишком длинный для QR-кода. Скопируйте его целиком.',
+  },
+};
+
+export const nexusKeyMessages = {
+  'en-EN': en,
+  'ru-RU': ru,
+  'egy-Egyp': en,
+  'akk-Xsux-x-old': en,
+} satisfies Record<Lang, typeof en>;

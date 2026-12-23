@@ -36,6 +36,7 @@
                 <span>{{ session.accountName || t('irohaConnectPage.account') }}</span>
                 <span dir="ltr">{{ shorten(session.address) }}</span>
               </p>
+              <p>{{ session.network === '-3' ? t('tonConnect.testnet') : t('tonConnect.mainnet') }}</p>
               <p class="ton-sessions__date">{{ formatDate(session.connectedAt) }}</p>
             </div>
             <FButton

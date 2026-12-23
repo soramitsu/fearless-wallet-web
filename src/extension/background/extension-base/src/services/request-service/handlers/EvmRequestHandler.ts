@@ -1,4 +1,5 @@
 import { BehaviorSubject } from 'rxjs';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
   EvmRequestParams,
@@ -147,10 +148,11 @@ export default class EvmRequestHandler {
     if (type === 'wcRequests') this.wcRequests.delete(id);
     else delete this.evmRequests[id];
 
-    this.requestService.updateIcon(true);
-
-    if (type === 'wcRequests') this.signWcSubject.next([...this.allWcSignRequests]);
-    else if (type === 'evmRequests') this.publishEvmRequests();
+    publishRemoval(() => this.requestService.updateIcon(true));
+    publishRemoval(() => {
+      if (type === 'wcRequests') this.signWcSubject.next(this.allWcSignRequests);
+      else this.publishEvmRequests();
+    });
   }
 
   confirmSign(
@@ -195,10 +197,15 @@ export default class EvmRequestHandler {
       };
       this.evmRequests[id] = request;
       signal?.addEventListener('abort', cancel, { once: true });
-      this.publishEvmRequests();
 
-      this.requestService.updateIcon();
-      this.requestService.popupOpen();
+      try {
+        this.publishEvmRequests();
+        this.requestService.updateIcon();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        request.reject(error as Error);
+      }
     });
   }
 
@@ -235,9 +242,14 @@ export default class EvmRequestHandler {
         },
       };
       this.wcRequests.set(approvalId, request);
-      this.signWcSubject.next(this.allWcSignRequests);
-      this.requestService.updateIcon();
-      this.requestService.popupOpen();
+
+      try {
+        this.signWcSubject.next(this.allWcSignRequests);
+        this.requestService.updateIcon();
+        this.requestService.popupOpen();
+      } catch (error) {
+        request.reject(error as Error);
+      }
     });
   }
 }

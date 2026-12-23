@@ -59,7 +59,11 @@ beforeEach(() => {
       getAuthList: vi.fn(async () => grants),
       ensureUrlAuthorized: vi.fn(async () => undefined),
       authorizeUrl: vi.fn(async () => true),
-      authRequestHandler: { getSigningAuthorizationSnapshot: () => ({ authorization: grants[url] }) },
+      authRequestHandler: {
+        getSigningAuthorizationSnapshot: () => ({ authorization: grants[url] }),
+        mayPublishAccount: (site: string, field: 'irohaAuthorizedAccount' | 'solanaAuthorizedAccount', address: string) =>
+          grants[site]?.isAllowed === true && grants[site][field] === address,
+      },
       mutateAuthorizations: vi.fn(async (mutate: (entries: AuthUrls) => void) => { mutate(grants); authorization.next(grants); }),
       subscribeAuthorizeUrlSubject: authorization,
       solanaRequestHandler: {
@@ -89,8 +93,16 @@ describe('tab account discovery and subscription lifecycle', () => {
   it('combines wallet and mobile accounts while honoring a restricted grant', async () => {
     grants[url].authorizedAccounts = ['mobile'];
     expect(await call('pub(accounts.list)')).toEqual([{ address: 'mobile', name: 'Mobile', type: 'sr25519', genesisHash: '' }]);
-    delete grants[url].authorizedAccounts;
-    expect(await tabs.accountsListAuthorized(url)).toHaveLength(2);
+  });
+  it.each([
+    ['no account list', undefined],
+    ['a null account list', null],
+    ['an account list that is not an array', 'public-substrate mobile'],
+  ])('shows no account for an allowed grant with %s', async (_name, list) => {
+    (grants[url] as { authorizedAccounts: unknown }).authorizedAccounts = list;
+    if (list === undefined) delete grants[url].authorizedAccounts;
+    expect(await tabs.accountsListAuthorized(url)).toEqual([]);
+    expect(await call('pub(accounts.list)')).toEqual([]);
   });
   for (const protocol of ['solana', 'iroha'] as const) {
     const list = () => protocol === 'solana' ? tabs.solanaAccountsAuthorized(url) : tabs.irohaAccountsAuthorized(url);
@@ -137,6 +149,35 @@ describe('tab account discovery and subscription lifecycle', () => {
       expect(callbacks.get('events')).toHaveBeenCalledTimes(2);
       disconnect.forEach((listener) => listener());
       expect(accounts.observed).toBe(false); expect(addresses.observed).toBe(false); expect(authorization.observed).toBe(false);
+    });
+    it(`${protocol} rechecks permission between resolving the account list and posting it`, async () => {
+      grants[url].isAllowed = false;
+      await subscribe(); await flush();
+      const publish = callbacks.get('events')!;
+      publish.mockClear();
+      grants[url].isAllowed = true;
+      accounts.next(account());
+      // The lookup continuation runs first, then permission changes before the emitter resumes.
+      await Promise.resolve();
+      grants[url].isAllowed = false;
+      await flush();
+      expect(publish).not.toHaveBeenCalled();
+      grants[url].isAllowed = true;
+      authorization.next(grants); await flush();
+      expect(publish).toHaveBeenCalledTimes(1);
+      expect(publish.mock.calls[0][0].accounts).toHaveLength(1);
+    });
+    it(`${protocol} discards an older result even if the same address is granted again`, async () => {
+      await subscribe(); await flush();
+      const publish = callbacks.get('events')!;
+      accounts.next(account('public-substrate', 'Superseded'));
+      await Promise.resolve();
+      grants[url].isAllowed = false;
+      authorization.next(grants);
+      grants[url].isAllowed = true;
+      accounts.next(account('public-substrate', 'Latest'));
+      await flush();
+      expect(publish.mock.calls.map(([event]) => event.accounts[0]?.name)).toEqual(['Public fixture', 'Latest']);
     });
     it(`${protocol} does not deliver an account lookup after the tab disconnects`, async () => {
       let finish!: () => void;
@@ -206,7 +247,7 @@ describe('tab account discovery and subscription lifecycle', () => {
       expect(initial.map((item: { address: string }) => item.address)).toEqual(['public-substrate', 'mobile']);
       grants[url].isAllowed = false; authorization.next(grants); await flush();
       expect(publish).toHaveBeenLastCalledWith([]);
-      expect(log).toHaveBeenCalledWith(failure);
+      expect(new Set(log.mock.calls.flat())).toEqual(new Set(['Could not save the site account list']));
     } finally {
       disconnect.forEach((listener) => listener());
       await flush();

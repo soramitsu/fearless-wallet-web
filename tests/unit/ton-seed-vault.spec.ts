@@ -442,6 +442,34 @@ describe('TON seed vault', PBKDF2_SUITE, () => {
     expect(() => service.exportMnemonic({ address: NATIVE.address, walletEcosystem: WalletEcosystem.Ton })).toThrow();
   });
 
+  it('does not release a phrase when the wallet locks while the phrase is being verified', async () => {
+    const service = await wallet(P1, [record(NATIVE, P1)]);
+    expect(service.unlockKeyring({ password: P1 })).toBe(true);
+    const verify = service.tonKeyring.decodeMnemonicVerified.bind(service.tonKeyring);
+    const spy = vi.spyOn(service.tonKeyring, 'decodeMnemonicVerified');
+
+    // A lock that lands after the phrase opened.
+    spy.mockImplementationOnce(async (address) => {
+      const seed = await verify(address);
+      service.lockKeyring();
+      return seed;
+    });
+    await expect(exportTon(service, NATIVE.address, P1)).rejects.toMatchObject({ code: 'keyring_locked' });
+
+    // A lock and a fresh unlock while it opened: the request belonged to the earlier session.
+    expect(service.unlockKeyring({ password: P1 })).toBe(true);
+    spy.mockImplementationOnce(async (address) => {
+      const seed = await verify(address);
+      service.lockKeyring();
+      service.unlockKeyring({ password: P1 });
+      return seed;
+    });
+    await expect(exportTon(service, NATIVE.address, P1)).rejects.toMatchObject({ code: 'keyring_locked' });
+
+    // An unchanged session still exports.
+    await expect(exportTon(service, NATIVE.address, P1)).resolves.toEqual({ seed: NATIVE.phrase });
+  });
+
   it('renames an account without dropping its pending copy, metadata or unknown fields', async () => {
     const pendingCipherSeed = CryptoJS.AES.encrypt(NATIVE.phrase, P2).toString();
     const meta = { name: 'Native TON', walletEcosystem: WalletEcosystem.Ton, tonAddress: NATIVE.address, walletSecurityGeneration: 1 };
@@ -607,7 +635,13 @@ describe('TON phrase recovery', PBKDF2_SUITE, () => {
     expect(service.unlockKeyring({ password: P1 })).toBe(true);
     expect(await service.recoverAccountWithPassword({ ...request, address: 'UQ-missing', password: P0 })).toEqual({ ok: false, code: 'not_found' });
     mocks.failWrites = true;
-    expect(await service.recoverAccountWithPassword({ ...request, password: P0 })).toEqual({ ok: false, code: 'storage_failed' });
+    const report = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    try {
+      expect(await service.recoverAccountWithPassword({ ...request, password: P0 })).toEqual({ ok: false, code: 'storage_failed' });
+      expect(report.mock.calls).toEqual([['Could not recover the TON account']]);
+    } finally {
+      report.mockRestore();
+    }
     expect(tonStore.updateAndWait).toHaveBeenCalledOnce();
     expect(await decryptTonSeed(stored(NATIVE.address).cipherSeed, P0, publicKey(NATIVE))).toBe(NATIVE.phrase);
   });
@@ -673,5 +707,49 @@ describe('generated TON provenance', PBKDF2_SUITE, () => {
     expect(await restarted.changeMasterPassword({ oldPassword: P1, newPassword: P2 })).toBe(true);
     expect(stored(address).meta?.walletSecurityGeneration).toBe(1);
     await expect(exportTon(restarted, address, P2)).resolves.toEqual({ seed: phrase });
+  });
+});
+
+describe('TON secret lifetime', PBKDF2_SUITE, () => {
+  it('returns a verified phrase without retaining it in the settled vault queue', async () => {
+    const { tonKeyring } = await wallet(P1, [record(UNIVERSAL, P1)]);
+    const { vault } = tonKeyring;
+    const verified = await vault.decryptVerified(UNIVERSAL.address, () => P1);
+    expect(verified === UNIVERSAL.phrase).toBe(true);
+    expect((await Reflect.get(vault, 'work')) === undefined).toBe(true);
+  });
+
+  it('does not keep a second copy of an exported phrase on the keyring', async () => {
+    const { tonKeyring } = await wallet(P1, [record(UNIVERSAL, P1)]);
+    const verified = await tonKeyring.decodeAccountMnemonic(UNIVERSAL.address, P1);
+    expect(verified === UNIVERSAL.phrase).toBe(true);
+    expect((await Reflect.get(tonKeyring, 'storeOperation')) === undefined).toBe(true);
+  });
+
+  it('calls the next operation with no arguments even after a sensitive result', async () => {
+    const { tonKeyring } = await wallet(P1, []);
+    const first = tonKeyring.withStoreLock(async () => UNIVERSAL.phrase);
+    const second = tonKeyring.vault.exclusive(async (...args: unknown[]) => args.length);
+    expect((await first) === UNIVERSAL.phrase).toBe(true);
+    expect(await second).toBe(0);
+  });
+
+  it('orders concurrent callers and confines a rejection to its own caller', async () => {
+    const { tonKeyring } = await wallet(P1, []);
+    const starts: number[] = [];
+    const error = new Error('fixture');
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const first = tonKeyring.vault.exclusive(async () => {
+      starts.push(1);
+      await gate;
+      starts.push(2);
+      throw error;
+    });
+    const next = tonKeyring.withStoreLock(async () => { starts.push(3); return 'ready'; });
+    release();
+    await expect(first).rejects.toBe(error);
+    await expect(next).resolves.toBe('ready');
+    expect(starts).toEqual([1, 2, 3]);
   });
 });

@@ -6,7 +6,7 @@ import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import { buildPortfolioSections, createAssetKey, getBalancePrice } from '@/portfolio/assetIdentity';
 import { createUntrustedAssetCheck } from '@/portfolio/untrustedAssets';
-import { ALL_NETWORKS } from '@/consts/networks';
+import { ALL_NETWORKS, FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
 
 // The token page (Asset.vue and its header, AssetInfo.vue) shows the price the portfolio trusts for exactly the asset
 // on screen, and says the price is unavailable when there is none, as the wallet's list does. It used to read the
@@ -107,6 +107,7 @@ const kick = () =>
 
 // Every case the portfolio has no trusted price for, each with a price id a page could still have read.
 const unpricedCases: [string, NetworkJson, TokenGroup][] = [
+  ['test coins with a mainnet price in the registry', { ...ethereum, chainId: 'test', options: ['testnet'] }, group([eth()])],
   ['an ERC-20 token found through the token lists', ethereum, group([kick()])],
   [
     'an unverified TON jetton whose group carries a priced id',
@@ -239,6 +240,7 @@ function mountAssetPage(groups: TokenGroup[], params: Record<string, string>, pr
       },
       stubs: {
         RouterView: true,
+        Popup: { template: '<div><slot /></div>' },
         ContentForm: { template: '<div><slot /></div>' },
         ExternalLogo: true,
         Icon: true,
@@ -252,6 +254,129 @@ function mountAssetPage(groups: TokenGroup[], params: Record<string, string>, pr
 }
 
 describe('the token page', () => {
+  const mixedGroup = () => group([
+    balance({ id: USDT, name: 'Ethereum', symbol: 'usdt', total: '20', transferable: '17', locked: '3' }),
+    balance({ id: JETTON, name: 'TON Mainnet', symbol: 'usdt', total: '50', transferable: '40', locked: '10' }),
+  ], { groupId: 'usdt' });
+
+  it('shows locked funds only on the network in the route, even after switching networks', async () => {
+    const wrapper = mountAssetPage([mixedGroup()], { assetId: 'usdt', selectedNetwork: 'Ethereum' });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="lockedBalance"]').text()).toBe('decimal(3) USDT');
+    (boundary.route.params as Record<string, string>).selectedNetwork = 'TON Mainnet';
+    await flushPromises();
+    expect(wrapper.get('[data-testid="lockedBalance"]').text()).toBe('decimal(10) USDT');
+  });
+
+  it.each([FAVORITE_NETWORKS, POPULAR_NETWORKS])('opens the balance breakdown for %s and counts its active members', async (selection) => {
+    const wrapper = mountAssetPage([mixedGroup()], { assetId: 'usdt' });
+    const entry = reactive({ ...ethereum, rank: 0, favorite: ['address'] });
+    boundary.networks.getNetwork = (name: string) => name === 'Ethereum' ? entry : ton;
+    boundary.accounts.selectedNetwork = selection;
+    await flushPromises();
+
+    await wrapper.get('.asset__locked').trigger('click');
+    const values = () => wrapper.findAll('[data-testid="valueBalanceDetails"]').map((row) => row.text());
+    expect(values().slice(-3)).toEqual(['decimalPrecise(17) USDT', 'decimalPrecise(3) USDT', 'decimalPrecise(20) USDT']);
+    expect(wrapper.get('[data-testid="assetBalance"]').text()).toBe('20.0000 USDT');
+    expect(wrapper.get('[data-testid="lockedBalance"]').text()).toBe('decimal(3) USDT');
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('$ 20.00');
+  });
+
+  it('updates the balance and price when favorites move without a route or balance change', async () => {
+    const wrapper = mountAssetPage([mixedGroup()], { assetId: 'usdt' });
+    const ethNetwork = reactive({ ...ethereum, favorite: ['address'] });
+    const tonNetwork = reactive({ ...ton, favorite: [] as string[] });
+    boundary.networks.getNetwork = (name: string) => name === 'Ethereum' ? ethNetwork : tonNetwork;
+    boundary.accounts.selectedNetwork = FAVORITE_NETWORKS;
+    await flushPromises();
+    expect(wrapper.get('[data-testid="assetBalance"]').text()).toBe('20.0000 USDT');
+    ethNetwork.favorite = [];
+    tonNetwork.favorite.push('address');
+    await flushPromises();
+    expect(wrapper.get('[data-testid="assetBalance"]').text()).toBe('50.0000 USDT');
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('portfolioPage.priceUnavailable');
+
+    await wrapper.get('.asset__locked').trigger('click');
+    tonNetwork.favorite = [];
+    await flushPromises();
+    expect(wrapper.text()).toContain('portfolioPage.noBalanceInView');
+    expect(wrapper.find('[data-testid="balanceRow"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="shimmer"]').exists()).toBe(false);
+  });
+
+  it('keeps a pending amount out of the balance breakdown and price movement', async () => {
+    const wrapper = mountAssetPage([group([{ ...eth(), state: APIItemState.PENDING }])], { assetId: ETH_ID, selectedNetwork: 'Ethereum' });
+    await flushPromises();
+    expect(wrapper.find('[data-testid="shimmer"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="assetPriceChange"]').exists()).toBe(false);
+    expect(wrapper.find('[data-testid="lockedDetails"]').exists()).toBe(false);
+  });
+
+  it('uses the requested asset when a group has two balances on the same network', async () => {
+    const token = group([kick(), { ...eth(), locked: '0.5' }], { symbol: 'eth' });
+    const wrapper = mountAssetPage([token], { assetId: ETH_ID, selectedNetwork: 'Ethereum' });
+    await flushPromises();
+    expect(wrapper.get('[data-testid="assetBalance"]').text()).toBe('1.5000 ETH');
+    expect(wrapper.get('[data-testid="lockedBalance"]').text()).toBe('decimal(0.5) ETH');
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('$ 3,000.00');
+  });
+
+  it('does not let an unrelated ready balance hide a failed favorite', async () => {
+    const token = mixedGroup();
+    token.balances[0].state = APIItemState.ERROR;
+    const wrapper = mountAssetPage([token], { assetId: 'usdt' });
+    boundary.networks.getNetwork = (name: string) => name === 'Ethereum' ? { ...ethereum, favorite: ['address'] } : ton;
+    boundary.accounts.selectedNetwork = FAVORITE_NETWORKS;
+    await flushPromises();
+    expect(wrapper.find('[data-testid="assetBalanceUnavailable"]').exists()).toBe(true);
+    expect(wrapper.find('[data-testid="assetBalance"]').exists()).toBe(false);
+  });
+
+  it('omits removed networks and pending balances from the total and the open breakdown', async () => {
+    const token = mixedGroup();
+    token.balances[1].state = APIItemState.PENDING;
+    token.balances.push(balance({ id: 'old', name: 'Removed', symbol: 'usdt', total: '60', locked: '5' }));
+    const wrapper = mountAssetPage([token], { assetId: 'usdt' });
+    await flushPromises();
+    await wrapper.get('.asset__locked').trigger('click');
+    expect(wrapper.get('[data-testid="assetBalance"]').text()).toBe('20.0000 USDT');
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('$ 20.00');
+    expect(wrapper.findAll('[data-testid="valueBalanceDetails"]').at(-1)?.text()).toBe('decimalPrecise(20) USDT');
+  });
+
+  it.each([[100, 1000], [-50, -2000], [0, 0]])('measures a change of %s percent from the previous value', async (percent, change) => {
+    const wrapper = mountAssetPage([group([eth('1')])], { assetId: ETH_ID, selectedNetwork: 'Ethereum' });
+    boundary.networks.assetsPrice = { tokenPriceMap: PRICES, tokenPriceChange: { ethereum: percent } };
+    await flushPromises();
+    expect(wrapper.get('[data-testid="assetPriceChange"]').text()).toContain(`($price(${change}))`);
+  });
+
+  it('omits the change if it cannot reconstruct a positive previous price', async () => {
+    const wrapper = mountAssetPage([group([eth()])], { assetId: ETH_ID, selectedNetwork: 'Ethereum' });
+    boundary.networks.assetsPrice = { tokenPriceMap: PRICES, tokenPriceChange: { ethereum: -100 } };
+    await flushPromises();
+    expect(wrapper.find('[data-testid="assetPriceChange"]').exists()).toBe(false);
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('$ 3,000.00');
+  });
+
+  it.each(['wallet', 'asset', 'network'])('closes open transaction details when the %s changes', async (change) => {
+    const wrapper = mountAssetPage([group([eth()])], { assetId: ETH_ID, selectedNetwork: 'Ethereum' });
+    const vm = wrapper.vm as unknown as {
+      openHistoryDetailsForm(row: { id: string }): void;
+      showHistoryDetailsForm: boolean;
+    };
+    vm.openHistoryDetailsForm({ id: 'old-transfer' });
+    await flushPromises();
+    expect(vm.showHistoryDetailsForm).toBe(true);
+    if (change === 'wallet') (boundary.accounts.selectedWallet as { address: string }).address = 'bob';
+    const params = boundary.route.params as Record<string, string>;
+    if (change === 'network') params.selectedNetwork = 'Solana';
+    if (change === 'asset') params.assetId = USDT;
+    await flushPromises();
+    expect(vm.showHistoryDetailsForm).toBe(false);
+  });
+
   it('says the price of a found ERC-20 token is unavailable: no value, no unit price, no change', async () => {
     const wrapper = mountAssetPage([group([kick()]), group([eth()])], { assetId: KICK, selectedNetwork: 'Ethereum' });
     await flushPromises();
@@ -291,7 +416,8 @@ describe('the token page', () => {
     expect(wrapper.get('[data-testid="fiatAssetBalance"]').classes()).not.toContain('asset__balance--unpriced');
     expect(wrapper.get('[data-testid="assetUnitPrice"]').text()).toBe('1 ETH = $price(2000)');
     const change = wrapper.findAll('[data-testid="assetPriceChange"] span');
-    expect(change.map((part) => part.text())).toEqual(['percent(0.015)', '($price(45))']);
+    expect(change[0].text()).toBe('percent(0.015)');
+    expect(Number(change[1].text().match(/price\(([^)]+)\)/)?.[1])).toBeCloseTo(3000 - 3000 / 1.015, 8);
     expect(change[0].classes()).toContain('up-price');
   });
 
@@ -328,6 +454,18 @@ describe('the token page', () => {
 
     expect(wrapper.get('[data-testid="assetBalanceFailed"]').text()).toBe('portfolioPage.priceUnavailable · portfolioPage.balanceStatus.failed');
     expect(wrapper.text()).not.toContain('$');
+  });
+
+  it('keeps a shared unit price without borrowing another network’s daily change', async () => {
+    const token = mixedGroup();
+    const wrapper = mountAssetPage([token], { assetId: 'usdt' });
+    boundary.networks.getNetwork = (name: string) => name === 'Ethereum' ? ethereum : {
+      ...ton, assets: [{ id: JETTON, symbol: 'usdt', priceId: 'other' }],
+    };
+    boundary.networks.assetsPrice = { tokenPriceMap: { tether: 1, other: 1 }, tokenPriceChange: { tether: 5, other: -5 } };
+    await flushPromises();
+    expect(wrapper.get('[data-testid="fiatAssetBalance"]').text()).toBe('$ 70.00');
+    expect(wrapper.find('[data-testid="assetPriceChange"]').exists()).toBe(false);
   });
 
   it('on an old link across networks, lends no network the price of another', async () => {

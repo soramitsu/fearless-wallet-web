@@ -3,6 +3,8 @@ import {
   Network,
   Transaction,
   Wallet,
+  ZeroAddress,
+  formatEther,
   parseEther,
   parseUnits,
   toBeHex,
@@ -19,6 +21,8 @@ const fixture = vi.hoisted(() => ({ state: {} }));
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+// No EVM send of these tests is in doubt: an empty journal, and records are not kept.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
 
 // Unfunded public key; the node is an in-process stub and nothing reaches a network.
 const sender = new Wallet('0x' + '11'.repeat(32));
@@ -111,14 +115,17 @@ const transfer = (to: string, amount: string) => ({
   from: sender.address,
   to,
   networkKey: 'Ethereum',
+  approvedChainId: 1n,
   amount,
   balance: { isUtility: true, id: 'ETH', precision: 18 } as never,
 });
 
 async function send(state: State, to: string, amount: string) {
   const callback = vi.fn();
+  const acquireKey = vi.fn(() => sender.privateKey);
 
-  await settle(makeEVMTransfer({ ...transfer(to, amount), privateKey: sender.privateKey, callback, approvedMaxFee: '1' }, state));
+  await settle(makeEVMTransfer({ ...transfer(to, amount), acquireKey, callback, approvedMaxFee: '1' }, state));
+  expect(acquireKey).toHaveBeenCalledOnce();
 
   return callback.mock.calls.at(-1)?.[0];
 }
@@ -135,6 +142,25 @@ afterEach(() => {
 });
 
 describe('the gas limit of a native-coin EVM send', () => {
+  it.each([
+    { from: ZeroAddress }, { to: ZeroAddress }, { to: 'recipient.eth' },
+    { to: sender.address.replace('A', 'a') },
+    { amount: '-1' }, { amount: '0' }, { amount: '0.0000000000000000001' }, { amount: formatEther(1n << 256n) },
+  ])('rejects an invalid request before estimation or key access, case %#', async change => {
+    const node = new GethLikeNode(parseEther('2'));
+    const acquireKey = vi.fn(() => sender.privateKey);
+    const fees = vi.spyOn(node, 'getFeeData');
+    const attempt = makeEVMTransfer(
+      { ...transfer(eoa, '1'), ...change, acquireKey, approvedMaxFee: '1' }, background(node)
+    );
+
+    await expect(settle(attempt)).rejects.toThrow();
+    expect(fees).not.toHaveBeenCalled();
+    expect(node.estimates).toHaveLength(0);
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(node.sent).toHaveLength(0);
+  });
+
   it('is estimated for the sender and the value sent to a contract, and signed as estimated', async () => {
     const node = new GethLikeNode(parseEther('2'));
 
@@ -177,13 +203,15 @@ describe('the gas limit of a native-coin EVM send', () => {
   it('is never estimated for another value when the send is', async () => {
     const node = new GethLikeNode(parseEther('0.5'));
     const callback = vi.fn();
+    const acquireKey = vi.fn(() => sender.privateKey);
     const sending = makeEVMTransfer(
-      { ...transfer(weth, '1'), privateKey: sender.privateKey, callback, approvedMaxFee: '1' },
+      { ...transfer(weth, '1'), acquireKey, callback, approvedMaxFee: '1' },
       background(node)
     );
 
     // The background reports the rejection to the Send screen as a failure.
     await expect(settle(sending)).rejects.toThrow('insufficient funds');
+    expect(acquireKey).not.toHaveBeenCalled();
     expect(node.estimates).toHaveLength(1);
     expect(node.sent).toHaveLength(0);
     expect(callback).not.toHaveBeenCalled();

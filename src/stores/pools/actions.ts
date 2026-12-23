@@ -1,8 +1,12 @@
 import type { PoolStore } from '.';
-import type { GetPoolsParamsProps, SetAllPoolsItems, StatePoolParams } from './types';
+import type { GetPoolsParamsProps, SetAllPoolsItems } from './types';
 import { POOLS_NETWORKS_LIST } from '@/stores/pools/state';
 import { getPoolsParams } from '@/extension/messaging';
 import { accountController } from '@/controllers';
+import { useAccountsStore } from '@/stores/accounts';
+import { withTimeout } from '@/util/endpointFailover';
+
+const requests = new WeakMap<PoolStore, symbol>();
 
 type Actions = {
   getPoolsParams(this: PoolStore, props?: GetPoolsParamsProps): Promise<void>;
@@ -13,28 +17,16 @@ type Actions = {
 
 export const actions: Actions = {
   updatePoolsParams(poolParams) {
-    poolParams.forEach((params, index) => {
-      const newItem: StatePoolParams = {
-        ...this.allPoolsItems[index],
-        ...params,
-        loading: false,
-      };
-
-      this.$state.allPoolsItems.splice(index, 1, newItem);
-    });
-
-    this.$state.allPoolsItems = [...this.allPoolsItems];
+    requests.delete(this);
+    this.poolsWallet = useAccountsStore().selectedWallet.address;
+    // Every response is a complete catalog. A position's share cannot be carried across rows by index.
+    this.allPoolsItems = poolParams.map(params => ({ ...params, loading: false }));
   },
 
   clearPoolsParams() {
-    this.allPoolsItems.forEach((item, index) => {
-      this.allPoolsItems.splice(index, 1, {
-        ...item,
-        loading: true,
-      });
-    });
-
-    this.$state.allPoolsItems = [...this.allPoolsItems];
+    requests.delete(this);
+    this.poolsWallet = null;
+    this.allPoolsItems = [];
   },
 
   hidePoolsBanner() {
@@ -44,16 +36,31 @@ export const actions: Actions = {
   },
 
   async getPoolsParams(props = { delay: 0 }) {
-    this.clearPoolsParams();
+    const accounts = useAccountsStore();
+    const wallet = accounts.selectedWallet.address;
+    if (this.poolsWallet !== wallet) this.clearPoolsParams();
+    else this.allPoolsItems = this.allPoolsItems.map(item => ({ ...item, loading: true }));
 
-    await new Promise((res) => {
-      setTimeout(async () => {
-        const poolParams = await getPoolsParams({ networks: POOLS_NETWORKS_LIST });
+    const request = Symbol();
+    requests.set(this, request);
+    const current = () => {
+      if (requests.get(this) !== request) return false;
+      if (accounts.selectedWallet.address === wallet) return true;
+      this.clearPoolsParams();
+      return false;
+    };
 
-        this.updatePoolsParams(poolParams);
+    if (props.delay > 0) await new Promise<void>(resolve => setTimeout(resolve, props.delay));
+    if (!current()) return;
 
-        res(true);
-      }, props.delay);
-    });
+    try {
+      const poolParams = await withTimeout(
+        getPoolsParams({ networks: POOLS_NETWORKS_LIST }), 30_000, () => new Error('Pool catalog timed out')
+      );
+      if (current()) this.updatePoolsParams(poolParams);
+    } catch {
+      // Screens await this refresh before leaving their loading state.
+      if (current()) this.clearPoolsParams();
+    }
   },
 };

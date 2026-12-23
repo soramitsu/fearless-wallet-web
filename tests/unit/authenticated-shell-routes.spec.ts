@@ -40,6 +40,20 @@ describe('authenticated shell routes', () => {
     else expect(next).toHaveBeenCalledExactlyOnceWith();
   });
 
+  it('redirects an unknown staking network to the list even for a recovery wallet', async () => {
+    vi.mocked(useAccountsStore).mockReturnValue({
+      accounts: [{ address: 'fixture' }], selectedWallet: { address: 'fixture' },
+    } as ReturnType<typeof useAccountsStore>);
+    vi.mocked(getStakingNetwork).mockResolvedValueOnce(undefined);
+    const { default: routes, Components } = await import('@/router/routes');
+    const router = createRouter({ history: createMemoryHistory(), routes });
+    const target = router.resolve({ name: Components.MyStake, params: { network: 'missing' } });
+    const guard = target.matched.at(-1)!.beforeEnter;
+    const next = vi.fn();
+    if (typeof guard === 'function') await guard.call(undefined, target, target, next);
+    expect(next).toHaveBeenCalledExactlyOnceWith({ name: Components.Staking });
+  });
+
   it('keeps every primary destination and authenticated child under Main', async () => {
     const { default: routes, Components } = await import('@/router/routes');
     const router = createRouter({ history: createMemoryHistory(), routes });

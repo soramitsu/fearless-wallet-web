@@ -9,6 +9,39 @@ yarn audit:dependencies
 yarn audit:dependencies:production
 ```
 
+## Firefox lint selector parser
+
+The development dependency `web-ext` loads `addons-linter` and Cheerio.
+Both `cheerio-select` and its dependency `css-select` request `css-what` through
+`^6.1.0`. The matching Yarn resolution selects 8.1.0 to cover
+[selector escaping](https://github.com/advisories/GHSA-4x64-245j-54h4),
+[parsing](https://github.com/advisories/GHSA-2xp8-p559-r942) and
+[serialization](https://github.com/advisories/GHSA-9j36-46c5-8qff).
+
+The version crosses a major boundary. Run `yarn test:development-dependency-guards`
+on the pinned Node version to check both installed paths and ordinary CSS and
+jQuery selectors. Verify the exact warning set with `yarn lint:webext:firefox:keyless`
+for a local build without provider keys or `yarn lint:webext:firefox` for
+the provider-configured bundle. Revisit the pin when both parents support
+a patched version directly.
+
+## Advisories of 23 December 2026
+
+Both audits failed on advisories published that day, and one published in
+November that npm had just listed. Only `axios` is part of the wallet.
+
+- `axios` 1.20.0 to 1.21.1 ([GHSA-6746-99mh-37fc](https://github.com/advisories/GHSA-6746-99mh-37fc)).
+- `postcss-selector-parser` 7.1.7 to 7.1.8, under `eslint-plugin-vue`
+  ([GHSA-67xj-gfww-g738](https://github.com/advisories/GHSA-67xj-gfww-g738)).
+- `parse5` 7.3.0 to 8.1.1, under Cheerio in the Firefox linter
+  ([GHSA-wp8c-jm64-5g84](https://github.com/advisories/GHSA-wp8c-jm64-5g84)).
+- `domutils` 3.2.2 to 4.1.2, also under Cheerio, through `vendor/domutils`
+  (see its README). domutils 4 dropped exports that Cheerio's selector packages use.
+
+`parse5` 8 and `domutils` 4 cross a major version. `yarn
+test:development-dependency-guards` checks both on every installed path.
+Remove the two resolutions when Cheerio supports these versions itself.
+
 ## Retired `image-size` exception
 
 The former development-only exceptions for npm advisory IDs `1138808`

@@ -5,6 +5,8 @@ import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import { assert } from '@polkadot/util';
 import { PORT_EXTENSION } from '@extension-base/defaults';
 import { chrome } from '@extension-base/utils/crossenv';
+import { siteError } from '@extension-base/utils/siteErrors';
+import { postWebReply } from '@extension-base/utils/webReplies';
 import Extension from '@extension-base/background/handlers/Extension';
 import Tabs from '@extension-base/background/handlers/Tabs';
 import State from '@extension-base/background/handlers/State';
@@ -90,22 +92,22 @@ export function handlers<TMessageType extends MessageTypes>(
 
         port.postMessage({ id, response });
       } else {
-        const channel = new BroadcastChannel('sw-messages');
-
-        channel.postMessage({ id, response });
-        channel.close();
+        // Only the window that asked receives the answer; it may be a phrase or key (webReplies.ts).
+        postWebReply({ id, response });
       }
     })
     .catch((error: Error): void => {
       // console.info(`[err] ${source}:: ${error.message}`);
 
       // only send message back to port if it's still connected
-      if (port && IS_EXTENSION) port.postMessage({ error: error.message, id });
-      else {
-        const channel = new BroadcastChannel('sw-messages');
+      if (!port || !IS_EXTENSION) {
+        postWebReply({ error: error.message, id });
+      } else if (isExtension && isWalletPagePort(port)) {
+        port.postMessage({ error: error.message, id });
+      } else {
+        const { message: text, code, data } = siteError(error, state, request);
 
-        channel.postMessage({ error: error.message, id });
-        channel.close();
+        port.postMessage({ error: text, code, data, id });
       }
     });
 }

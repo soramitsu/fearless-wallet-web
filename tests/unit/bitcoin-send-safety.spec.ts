@@ -1,9 +1,11 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import * as bitcoin from 'bitcoinjs-lib';
 
 import {
   BitcoinBroadcastError,
   BitcoinEsploraClient,
   type BitcoinEsploraUtxo,
+  type BitcoinOutspend,
 } from '@extension-base/services/bitcoin-indexer-service';
 import {
   createStorageBitcoinPendingSendStore,
@@ -22,6 +24,7 @@ import {
   selectBitcoinFeeRateSatPerVbyte,
   summarizeBitcoinSpendable,
 } from '@/util/bitcoinSend';
+import { deriveBitcoinReceiveAddress } from '@/util/bitcoinKeyring';
 import { buildBitcoinP2wpkhTransaction, estimateBitcoinTransactionVSize } from '@/util/bitcoinTransaction';
 
 const mnemonic = vectors.vectors[0].mnemonic;
@@ -105,7 +108,7 @@ const transferClient = ({
   utxos = [utxo(100_000, '11'.repeat(32)), utxo(60_000, '22'.repeat(32), 1)],
 }: {
   broadcast?: (txHex: string, txid?: string) => Promise<string>;
-  outspends?: Record<string, { spent: boolean; txid?: string }>;
+  outspends?: Record<string, BitcoinOutspend>;
   statuses?: Record<string, { confirmed: boolean } | null>;
   utxos?: BitcoinEsploraUtxo[];
 } = {}) => ({
@@ -120,7 +123,7 @@ const transferClient = ({
 const params = (state = createState(), overrides: Record<string, unknown> = {}) => ({
   amount: '0.0005',
   approvedMaxFee: '1',
-  callback: vi.fn(),
+  callback: vi.fn(() => NOTHING_TO_TELL),
   from: 'stored-account',
   networkKey: 'Bitcoin',
   state,
@@ -137,10 +140,23 @@ const pendingRecord = (overrides: Partial<BitcoinPendingSend> = {}): BitcoinPend
   network: 'mainnet',
   outpoints: [{ txid: '22'.repeat(32), vout: 1 }],
   recipient,
+  senderAddress: mainnetAddress,
   txHex: '00',
   txid: 'aa'.repeat(32),
   ...overrides,
 });
+
+/** A record of before 2026-10-13: it names no sender, and the account that it was filed under is gone. */
+const orphanedRecord = (mnemonicOrSeed: string, derivationPath: string): BitcoinPendingSend => {
+  const { txHex, txid } = buildBitcoinP2wpkhTransaction({
+    mnemonicOrSeed,
+    inputs: [{ address: deriveBitcoinReceiveAddress({ mnemonicOrSeed, path: derivationPath }), derivationPath, txid: '22'.repeat(32), value: 100_000, vout: 1 }],
+    outputs: [{ address: recipient, value: 99_000 }],
+    feeSat: 1_000,
+  });
+
+  return pendingRecord({ accountAddress: 'removed-account', senderAddress: undefined, txHex, txid });
+};
 
 const inputsOf = (tx: bitcoin.Transaction) =>
   tx.ins.map(({ hash, index }) => `${Buffer.from(hash).reverse().toString('hex')}:${index}`);
@@ -301,6 +317,36 @@ describe('Bitcoin send kill switch', () => {
 describe('Bitcoin ambiguous broadcast guard', () => {
   // These retry/paired-quote cases perform two complete scans and real HD-key work. Retain that coverage with a bounded
   // per-case crypto budget; the default 5 s remains in force for single-operation and timing/locking tests.
+  it('is not held by the unfinished transaction of a removed account', async () => {
+    const record = orphanedRecord(vectors.vectors[1].mnemonic, "m/84'/0'/0'/0/0");
+    const store = memoryPendingStore([record]);
+    const client = transferClient();
+
+    await expect(quoteBitcoinTransfer(params(), client, discovery, store)).resolves.toMatchObject({ previousSend: undefined });
+    await makeBitcoinTransfer(params(), client, discovery, store);
+
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(client.getTransactionStatus).not.toHaveBeenCalledWith(record.txid);
+    // It still holds its own account, if that is added again.
+    expect(store.records).toEqual([record]);
+  }, 30_000);
+
+  it.each([
+    ['first receive', "m/84'/0'/0'/0/0"],
+    ['later receive', "m/84'/0'/0'/0/7"],
+    ['change', "m/84'/0'/0'/1/12"],
+    ['wrapped', "m/49'/0'/0'/0/3"],
+    ['last searched', "m/49'/0'/0'/1/999"],
+  ])('is held by an unfinished transaction that its %s key signed, whoever filed it', async (_, path) => {
+    const store = memoryPendingStore([orphanedRecord(mnemonic, path)]);
+    // Its coin is not listed any more, so no new transaction can conflict with it.
+    const client = transferClient({ utxos: [utxo(100_000, '11'.repeat(32))] });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_pending');
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+    expect(store.records).toHaveLength(1);
+  }, 30_000);
+
   it.each(['current', 'legacy', 'orphaned legacy'])('keeps the Bitcoin conflict barrier across account aliases for %s records', async recordKind => {
     const firstState = createState();
     const store = memoryPendingStore();
@@ -315,16 +361,9 @@ describe('Bitcoin ambiguous broadcast guard', () => {
       (recordKind === 'legacy' ? [oldAccount, alias] : [alias]) as never
     );
     const second = transferClient();
-    if (recordKind === 'orphaned legacy') {
-      await expect(makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store))
-        .rejects.toThrow('bitcoin_previous_send_pending');
-      expect(second.broadcastTransaction).not.toHaveBeenCalled();
-      expect(store.records).toHaveLength(1);
-    } else {
-      await makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store);
-      const replacement = bitcoin.Transaction.fromHex(second.broadcastTransaction.mock.calls[0][0]);
-      expect(inputsOf(replacement)).toEqual(expect.arrayContaining(earlier.outpoints.map(({ txid, vout }) => `${txid}:${vout}`)));
-    }
+    await makeBitcoinTransfer(params(otherState, { from: alias.address, amount: '0.0001' }), second, discovery, store);
+    const replacement = bitcoin.Transaction.fromHex(second.broadcastTransaction.mock.calls[0][0]);
+    expect(inputsOf(replacement)).toEqual(expect.arrayContaining(earlier.outpoints.map(({ txid, vout }) => `${txid}:${vout}`)));
   }, 15_000);
 
   it.each(['reset', 'rejected'])('preserves an earlier identical ambiguous send when its retry is %s', async boundary => {
@@ -350,10 +389,12 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(client.broadcastTransaction).toHaveBeenCalledTimes(boundary === 'reset' ? 1 : 2);
   }, 15_000);
 
-  it('allows sending after an orphaned legacy Bitcoin record is proven resolved', async () => {
-    const record = pendingRecord({ accountAddress: 'removed primary' });
+  it('allows sending after an orphaned legacy Bitcoin record is proven settled and reported', async () => {
+    const record = orphanedRecord(mnemonic, "m/84'/0'/0'/0/0");
     const store = memoryPendingStore([record]);
     const client = transferClient({ statuses: { [record.txid]: { confirmed: true } } });
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
     await makeBitcoinTransfer(params(), client, discovery, store);
     expect(client.broadcastTransaction).toHaveBeenCalledOnce();
     expect(store.records).toEqual([]);
@@ -388,17 +429,47 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records[0]).toMatchObject({ accountAddress: 'stored-account', amountSat: 50_000, network: 'mainnet' });
   });
 
-  it('forgets a transaction every endpoint definitively rejected', async () => {
+  // A node's own settings decide some verdicts, and a browser sends a POST again when a kept-alive connection drops: the
+  // first copy can have been taken by another node.
+  it('makes the next send spend the coins of a transaction that every endpoint rejected', async () => {
     const store = memoryPendingStore();
+    const broadcasts: string[] = [];
     const client = transferClient({
+      broadcast: async (txHex) => {
+        broadcasts.push(txHex);
+        if (broadcasts.length === 1) throw new BitcoinBroadcastError('bitcoin_broadcast_rejected', false, 'min relay fee not met');
+
+        return bitcoin.Transaction.fromHex(txHex).getId();
+      },
+    });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    expect(store.records).toHaveLength(1);
+    await makeBitcoinTransfer(params(createState(), { amount: '0.0001' }), client, discovery, store);
+
+    const [first, second] = broadcasts.map((hex) => bitcoin.Transaction.fromHex(hex));
+
+    expect(inputsOf(second)).toEqual(expect.arrayContaining(inputsOf(first)));
+    expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('says once that a rejected transaction went through all the same, before the next send', async () => {
+    const store = memoryPendingStore();
+    const rejecting = transferClient({
       broadcast: async () => {
         throw new BitcoinBroadcastError('bitcoin_broadcast_rejected', false, 'min relay fee not met');
       },
     });
 
-    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    await expect(makeBitcoinTransfer(params(), rejecting, discovery, store)).rejects.toThrow('bitcoin_broadcast_rejected');
+    const [{ txid }] = store.records;
+    const broadcast = vi.fn(async (txHex: string) => bitcoin.Transaction.fromHex(txHex).getId());
+    const client = transferClient({ broadcast, statuses: { [txid]: { confirmed: true } } });
+
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(broadcast).not.toHaveBeenCalled();
     expect(store.records).toEqual([]);
-  });
+  }, 15_000);
 
   it('makes a retry spend the same coins so the two transactions conflict', async () => {
     const store = memoryPendingStore();
@@ -425,6 +496,60 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records).toEqual([]);
   }, 15_000);
 
+  it('keeps the record of a relayed send when reporting its success throws, so a retry cannot pay twice', async () => {
+    const store = memoryPendingStore();
+    const relayed: string[] = [];
+    const client = transferClient({
+      broadcast: async (txHex) => {
+        relayed.push(txHex);
+        return bitcoin.Transaction.fromHex(txHex).getId();
+      },
+    });
+    const callback = vi.fn(() => { throw new Error('reply port closed'); });
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store)).rejects.toThrow('reply port closed');
+    const first = bitcoin.Transaction.fromHex(relayed[0]);
+    expect(store.records).toEqual([expect.objectContaining({ txid: first.getId() })]);
+
+    // The first transaction waits in the mempool. A retry for another amount signs nothing.
+    client.getTransactionStatus.mockImplementation(async (txid: string) => (txid === first.getId() ? { confirmed: false } : null));
+    await expect(makeBitcoinTransfer(params(createState(), { amount: '0.0001' }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_unconfirmed');
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+  }, 15_000);
+
+  // balance-privacy supplement: the console gets fixed messages, never the txid, an address or a raw error.
+  it('logs no transaction id, address or raw error after a send', async () => {
+    const logs = (['info', 'warn', 'error'] as const).map(level => vi.spyOn(console, level).mockImplementation(() => undefined));
+    const later: Array<() => void> = [];
+    const schedule = globalThis.setTimeout;
+    const timers = vi.spyOn(globalThis, 'setTimeout').mockImplementation(((work: () => void, delay?: number) => {
+      if (delay === 8000) { later.push(work); return 0; }
+      return schedule(work, delay);
+    }) as typeof setTimeout);
+    try {
+      const store = memoryPendingStore();
+      store.remove.mockRejectedValue(new Error(`storage refused ${'cc'.repeat(32)}`));
+      const state = createState();
+      vi.mocked(state.balanceService.fetchBalance).mockRejectedValue(new Error(`node refused ${mainnetAddress}`));
+      const client = transferClient();
+
+      await makeBitcoinTransfer(params(state), client, discovery, store);
+      later.forEach(work => work());
+      await vi.waitFor(() => expect(console.warn).toHaveBeenCalledWith('Failed to refresh Bitcoin balance after transfer'));
+
+      const txid = bitcoin.Transaction.fromHex(client.broadcastTransaction.mock.calls[0][0]).getId();
+      const printed = logs.flatMap(log => log.mock.calls).flat().map(String).join('\n');
+      expect(console.warn).toHaveBeenCalledWith('Failed to clear a settled Bitcoin pending send');
+      expect(printed).not.toContain(txid);
+      expect(printed).not.toContain(mainnetAddress);
+      expect(printed).not.toContain('refused');
+    } finally {
+      timers.mockRestore();
+      logs.forEach(log => log.mockRestore());
+    }
+  }, 15_000);
+
   it('sends nothing new while the earlier transaction waits in the mempool', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     // Esplora no longer lists a coin spent by a mempool transaction, so a new
@@ -436,9 +561,26 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     expect(store.records).toHaveLength(1);
   });
 
-  it('lets a new send proceed normally once the earlier transaction confirmed', async () => {
+  it('says once that the earlier transaction confirmed, also after a quote, and then sends normally', async () => {
     const store = memoryPendingStore([pendingRecord()]);
     const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
+    const callback = vi.fn(() => NOTHING_TO_TELL);
+
+    // The Send screen quotes several times before the send. A quote says nothing, so it must not forget the record.
+    for (const amount of ['0', '0.0005']) {
+      const quote = await quoteBitcoinTransfer(params(createState(), { amount }), client, discovery, store);
+
+      expect(quote.unavailableReason).toBeUndefined();
+      expect(store.records).toHaveLength(1);
+    }
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(callback).toHaveBeenCalledExactlyOnceWith({
+      status: false, transactionHash: 'aa'.repeat(32), errors: [{ code: 'transferError', message: 'bitcoin_previous_send_confirmed' }],
+    });
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+    expect(store.records).toEqual([]);
 
     await makeBitcoinTransfer(params(), client, discovery, store);
 
@@ -446,6 +588,75 @@ describe('Bitcoin ambiguous broadcast guard', () => {
 
     expect(tx.ins).toHaveLength(1);
     expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('does not say that an earlier transaction went through when a competing spend confirmed', async () => {
+    const record = pendingRecord();
+    const store = memoryPendingStore([record]);
+    const [coin] = record.outpoints;
+    const client = transferClient({
+      outspends: { [`${coin.txid}:${coin.vout}`]: { spent: true, txid: 'ee'.repeat(32), status: { confirmed: true } } },
+      utxos: [utxo(100_000, '11'.repeat(32))],
+    });
+    const callback = vi.fn(() => NOTHING_TO_TELL);
+
+    await makeBitcoinTransfer(params(createState(), { callback }), client, discovery, store);
+    expect(callback).toHaveBeenCalledExactlyOnceWith({ status: true });
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('keeps the record while no page is there to show the report', async () => {
+    const store = memoryPendingStore([pendingRecord()]);
+    const client = transferClient({ statuses: { ['aa'.repeat(32)]: { confirmed: true } }, utxos: [utxo(100_000, '11'.repeat(32))] });
+
+    await expect(makeBitcoinTransfer(params(createState(), { callback: () => undefined }), client, discovery, store))
+      .rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(store.records).toHaveLength(1);
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(store.records).toEqual([]);
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+  }, 15_000);
+
+  it('holds and then reports a send whose page closed before its result', async () => {
+    const store = memoryPendingStore();
+    const statuses: Record<string, { confirmed: boolean } | null> = {};
+    const client = transferClient({ statuses });
+
+    await makeBitcoinTransfer(params(createState(), { callback: () => undefined }), client, discovery, store);
+    expect(store.records).toHaveLength(1);
+
+    const [{ txid }] = store.records;
+
+    statuses[txid] = { confirmed: false };
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_unconfirmed');
+    statuses[txid] = { confirmed: true };
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
+    expect(store.records).toEqual([]);
+  }, 15_000);
+
+  it('keeps the original payment pending while a competing spend is unconfirmed', async () => {
+    const record = pendingRecord();
+    const store = memoryPendingStore([record]);
+    const [coin] = record.outpoints;
+    const competing = { spent: true, txid: 'ee'.repeat(32), status: { confirmed: false } };
+    const client = transferClient({
+      outspends: { [`${coin.txid}:${coin.vout}`]: competing },
+      utxos: [utxo(100_000, '11'.repeat(32))],
+    });
+
+    // Only unrelated coins are listed. The competitor can still disappear.
+    const quote = await quoteBitcoinTransfer(params(), client, discovery, store);
+    expect(quote.unavailableReason).toBe('bitcoin_previous_send_pending');
+    await expect(makeBitcoinTransfer(params(), client, discovery, store)).rejects.toThrow('bitcoin_previous_send_pending');
+    expect(store.records).toEqual([record]);
+    expect(client.broadcastTransaction).not.toHaveBeenCalled();
+
+    competing.status.confirmed = true;
+    await makeBitcoinTransfer(params(), client, discovery, store);
+    expect(store.records).toEqual([]);
+    expect(client.broadcastTransaction).toHaveBeenCalledOnce();
   });
 
   it('never pays twice when the retry follows the first transaction into the mempool', async () => {
@@ -579,21 +790,27 @@ describe('Bitcoin ambiguous broadcast guard', () => {
     };
     const txids = (records: BitcoinPendingSend[]) => records.map(({ txid }) => txid);
 
-    const { inMempool, resolved, unresolved } = await resolveBitcoinPendingSends(
+    const { inMempool, paid, resolved, unresolved } = await resolveBitcoinPendingSends(
       [record('aa'.repeat(32)), record('bb'.repeat(32)), record('cc'.repeat(32)), record('dd'.repeat(32))],
       client
     );
 
-    expect(txids(resolved)).toEqual(['aa'.repeat(32)]);
+    expect(txids(paid)).toEqual(['aa'.repeat(32)]);
+    expect(txids(resolved)).toEqual([]);
     expect(txids(inMempool)).toEqual(['dd'.repeat(32)]);
     expect(txids(unresolved)).toEqual(['bb'.repeat(32), 'cc'.repeat(32)]);
 
-    // A coin spent by a different transaction: this one can never confirm.
+    // Some indexers omit the spending transaction status. Look it up before clearing the record.
     client.getOutspend.mockResolvedValue({ spent: true, txid: 'ee'.repeat(32) });
+    expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).unresolved)).toEqual(['bb'.repeat(32)]);
+    client.getOutspend.mockResolvedValue({ spent: true, txid: 'aa'.repeat(32) });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).resolved)).toEqual(['bb'.repeat(32)]);
     // A coin spent by this very transaction: it is in the mempool.
     client.getOutspend.mockResolvedValue({ spent: true, txid: 'bb'.repeat(32) });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).inMempool)).toEqual(['bb'.repeat(32)]);
+    // The same, in a block, whatever the status lookup said: it went through.
+    client.getOutspend.mockResolvedValue({ spent: true, txid: 'bb'.repeat(32), status: { confirmed: true } } as never);
+    expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).paid)).toEqual(['bb'.repeat(32)]);
     // Spent, but the indexer does not say by what: still unknown.
     client.getOutspend.mockResolvedValue({ spent: true });
     expect(txids((await resolveBitcoinPendingSends([record('bb'.repeat(32))], client)).unresolved)).toEqual(['bb'.repeat(32)]);
@@ -667,6 +884,9 @@ describe('Esplora endpoint failover', () => {
 
   it('classifies broadcast outcomes without ever calling a possibly-relayed transaction failed', async () => {
     const txid = 'ab'.repeat(32);
+    // As Esplora passes on what bitcoind says.
+    const nodeError = (code: number, message: string) =>
+      new Response(`sendrawtransaction RPC error: ${JSON.stringify({ code, message })}`, { status: 400 });
     const respond = (responses: Array<Response | Error>) => {
       let index = 0;
 
@@ -694,7 +914,7 @@ describe('Esplora endpoint failover', () => {
     ).resolves.toBe(txid);
     // Both definitively reject: rejected, nothing relayed.
     await expect(
-      clientWith(respond([new Response('min relay fee not met', { status: 400 })])).broadcastTransaction('00aa', txid)
+      clientWith(respond([nodeError(-26, 'min relay fee not met'), nodeError(-26, 'min relay fee not met')])).broadcastTransaction('00aa', txid)
     ).rejects.toMatchObject({ ambiguous: false, message: 'bitcoin_broadcast_rejected' });
     // One timed out, one rejected: the first may have relayed it, so ambiguous.
     await expect(
@@ -703,5 +923,21 @@ describe('Esplora endpoint failover', () => {
         txid
       )
     ).rejects.toMatchObject({ ambiguous: true, message: 'bitcoin_broadcast_ambiguous' });
+    // A browser sends the POST again when a kept-alive connection drops, and shows only the answer to the second copy.
+    // These can answer it after the first was taken.
+    for (const answer of [
+      () => nodeError(-25, 'bad-txns-inputs-missingorspent'),
+      () => nodeError(-26, 'mempool min fee not met'),
+      () => nodeError(-26, 'txn-mempool-conflict'),
+      () => nodeError(-26, 'insufficient fee, rejecting replacement'),
+      () => new Response('Error', { status: 400 }),
+      () => new Response('blocked', { status: 403 }),
+    ]) {
+      await expect(clientWith(respond([answer(), answer()])).broadcastTransaction('00aa', txid)).rejects.toMatchObject({ ambiguous: true });
+    }
+    // The address, the method or the size is wrong for every copy.
+    await expect(
+      clientWith(respond([new Response('', { status: 404 }), new Response('', { status: 413 })])).broadcastTransaction('00aa', txid)
+    ).rejects.toMatchObject({ ambiguous: false, reason: 'http_413' });
   });
 });

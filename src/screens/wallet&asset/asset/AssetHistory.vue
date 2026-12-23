@@ -35,6 +35,7 @@ import History from './History.vue';
 import AssetActionButtons from '@/screens/wallet&asset/asset/AssetActionButtons.vue';
 import BaseApi from '@/util/BaseApi';
 import { fetchEvmBalance } from '@/extension/messaging';
+import { useNetworksStore } from '@/stores/networks';
 import { useExtensionStore } from '@/stores/extension';
 
 export default defineComponent({ name: 'AssetHistory',
@@ -49,6 +50,7 @@ export default defineComponent({ name: 'AssetHistory',
   data() {
     return {
       extensionStore: useExtensionStore(),
+      networksStore: useNetworksStore(),
       showPopupButton: false,
     };
   },
@@ -76,7 +78,9 @@ export default defineComponent({ name: 'AssetHistory',
     },
   },
   mounted() {
-    if (BaseApi.isEthereumNativeNetwork(this.selectedNetwork)) fetchEvmBalance(this.selectedAssetId);
+    if (BaseApi.isEthereumNativeNetwork(this.selectedNetwork) || this.networksStore.getNetwork(this.selectedNetwork)?.ecosystem === 'ethereum') {
+      fetchEvmBalance(this.selectedAssetId);
+    }
   },
   methods: {
     togglePopupButton() {

@@ -1,7 +1,7 @@
 // A tiny Esplora-compatible HTTP server over a local `bitcoind -regtest`, for
 // the local-chain send tests only. It serves exactly the endpoints the wallet
-// calls: address stats, UTXOs, fee estimates, broadcast, transaction status and
-// outspends.
+// calls: address stats, UTXOs, fee estimates, broadcast, transactions (their id
+// and status) and outspends.
 //
 // The wallet's Bitcoin code knows mainnet and testnet. Regtest shares testnet's
 // Base58 versions and BIP84 coin type 1 and differs only in the bech32 prefix,
@@ -195,7 +195,9 @@ export async function startEsploraShim({ host = '127.0.0.1', port = 0, rpc }) {
     if (parts[0] === 'tx' && parts[1]) {
       const status = index.transactions.get(parts[1]);
 
-      if (parts[2] === 'status') return status ? { json: status } : { body: 'Transaction not found', status: 404 };
+      if (parts.length === 2) return status ? { json: { status, txid: parts[1] } } : { body: 'Transaction not found', status: 404 };
+      // As blockstream.info and mempool.space do: a transaction that does not exist is "unconfirmed" here, not a 404.
+      if (parts[2] === 'status') return { json: status ?? { confirmed: false } };
       if (parts[2] === 'outspend' && parts[3] !== undefined) {
         const spend = index.spends.get(`${parts[1]}:${Number(parts[3])}`);
 

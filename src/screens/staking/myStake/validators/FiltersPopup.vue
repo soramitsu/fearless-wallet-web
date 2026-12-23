@@ -21,9 +21,10 @@
         </div>
 
         <Switcher
-          v-model="syncedOnchainIdentity"
+          :value="syncedOnchainIdentity"
+          :ariaLabel="$t('staking.onchainIdentity')"
           data-testid="identitySwitcher"
-          @change="toggleSyncedOnchainIdentity"
+          @change="syncedOnchainIdentity = $event"
         />
       </div>
 
@@ -38,8 +39,9 @@
 
         <Switcher
           :value="syncedNotOversubscribed"
+          :ariaLabel="$t('staking.notOversubscribed')"
           data-testid="notOversubscribedSwitcher"
-          @change="toggleSyncedNotOversubscribed"
+          @change="syncedNotOversubscribed = $event"
         />
       </div>
 
@@ -117,12 +119,6 @@ export default defineComponent({ name: 'FiltersPopup' ,
   methods: {
     toggleSortByApy() {
       this.syncedSortByApy = !this.syncedSortByApy;
-    },
-    toggleSyncedNotOversubscribed() {
-      this.syncedNotOversubscribed = !this.syncedNotOversubscribed;
-    },
-    toggleSyncedOnchainIdentity() {
-      this.syncedOnchainIdentity = !this.syncedOnchainIdentity;
     },
   },
 });

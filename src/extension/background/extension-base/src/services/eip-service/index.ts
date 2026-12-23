@@ -1,9 +1,12 @@
-import { toBeHex, type JsonRpcPayload } from 'ethers';
+import { toBeHex } from 'ethers';
 import { type RequestEvmProviderSend, type EvmEventType } from '@extension-base/page/types';
 import { CRON_GET_API_MAP_STATUS } from '@extension-base/const/intervals';
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
+import { siteAnswered } from '@extension-base/services/request-service/siteApprovals';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
+import { siteError, SiteError } from '@extension-base/utils/siteErrors';
 import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
+import { SITE_NODE_METHODS } from './nodeMethods';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type State from '@extension-base/background/handlers/State';
 import type { EvmAppState, EvmProvider } from '@extension-base/background/types/types';
@@ -55,6 +58,7 @@ export class EipService {
     { method, params }: RequestArguments,
     callback?: (result: unknown) => void
   ) {
+    if (!SITE_NODE_METHODS.has(method)) throw new Error('Unsupported EVM method');
     const provider = await this.getEvmProvider(url);
 
     if (!provider) throw new Error('EVM provider is unavailable');
@@ -111,7 +115,7 @@ export class EipService {
     const networkJson = this.state.networkService.findNetworkJsonByChainId(chainIdDec.toString());
 
     if (networkJson) await this.state.switchEvmNetworkByUrl(stripUrl(url), networkJson.name);
-    else throw new Error(`Unknown network: ${chainId}`);
+    else throw new SiteError(`Unknown network: ${chainId}`);
 
     return null;
   }
@@ -169,51 +173,107 @@ export class EipService {
 
     // Detect accounts changed
     let currentAccountList = await this.getEvmCurrentAccount(url);
-
-    const onCurrentAccountChanged = async () => {
-      const newAccountList = await this.getEvmCurrentAccount(url);
-
-      // Compare to void looping reload
-      if (JSON.stringify(currentAccountList) !== JSON.stringify(newAccountList)) {
-        emitEvent('accountsChanged', newAccountList);
-
-        currentAccountList = newAccountList;
-      }
-    };
-
-    const accountListSubscription = this.state.keyringService.currentAccountSubject.subscribe(onCurrentAccountChanged);
+    let latest: symbol;
 
     // Detect network chain
-    const evmState = await this.getEvmState(url);
-    let currentChainId = evmState.chainId;
+    let currentChainId = (await this.getEvmState(url)).chainId;
+    let chainLookup: symbol | undefined;
+    let chainSettled: Promise<unknown> = Promise.resolve();
+    // Whether the latest chain lookup failed, and whether a new account waits for one that succeeds.
+    let chainUnknown = false;
+    let accountsWaiting = false;
 
-    const _onAuthChanged = async () => {
-      // Detect network
-      const { chainId } = await this.getEvmState(url);
+    /**
+     * Reads the site's chain and announces a change. Only the latest lookup announces. A failed lookup is tried again
+     * by the next network check, so a change it missed still reaches the site.
+     */
+    const refreshChain = (): Promise<EvmAppState> => {
+      const ticket = Symbol();
+      chainLookup = ticket;
+      const lookup = this.getEvmState(url).then((evmState) => {
+        if (ticket === chainLookup) {
+          chainUnknown = false;
 
-      if (chainId !== currentChainId) {
-        emitEvent('chainChanged', chainId);
+          if (evmState.chainId !== currentChainId) {
+            emitEvent('chainChanged', evmState.chainId);
+            currentChainId = evmState.chainId;
+          }
 
-        currentChainId = chainId;
-      }
+          if (accountsWaiting) {
+            accountsWaiting = false;
+            refreshAccounts();
+          }
+        }
 
-      onCurrentAccountChanged();
+        return evmState;
+      }, (error: unknown) => {
+        if (ticket === chainLookup) chainUnknown = true;
+
+        throw error;
+      });
+
+      chainSettled = lookup.catch(() => undefined);
+
+      return lookup;
     };
 
+    const onCurrentAccountChanged = async () => {
+      const ticket = Symbol();
+      latest = ticket;
+      const newAccountList = await this.getEvmCurrentAccount(url);
+      if (ticket !== latest) return;
+      const publishable = () => newAccountList.every((address) =>
+        this.state.requestService.authRequestHandler.mayPublishAccount(url, 'evmAuthorizedAccount', address)
+      );
+      if (!publishable()) return;
+
+      // Compare to void looping reload
+      if (JSON.stringify(currentAccountList) === JSON.stringify(newAccountList)) return;
+
+      // A removal goes out at once: a slow or failed chain lookup must not delay a revocation. A newly published
+      // account waits for the chain lookups in flight, so the site hears chainChanged first and never sends for the
+      // new account on the chain it is leaving.
+      if (!newAccountList.every((address) => currentAccountList.includes(address))) {
+        let settled: Promise<unknown>;
+        do {
+          settled = chainSettled;
+          await settled;
+        } while (settled !== chainSettled);
+        if (ticket !== latest || !publishable()) return;
+
+        // The latest lookup failed, so the site may be on a chain it has not heard of yet. The new account goes out
+        // after the next lookup that succeeds, which announces that chain first.
+        if (chainUnknown) {
+          accountsWaiting = true;
+
+          return;
+        }
+      }
+
+      emitEvent('accountsChanged', newAccountList);
+      currentAccountList = newAccountList;
+    };
+
+    const refreshAccounts = () => {
+      void onCurrentAccountChanged().catch(() => console.error('[EVM events] Could not read the site accounts'));
+    };
+    const accountListSubscription = this.state.keyringService.currentAccountSubject.subscribe(refreshAccounts);
+
     const authUrlSubscription = this.state.requestService.subscribeAuthorizeUrlSubject.subscribe(() => {
-      _onAuthChanged().catch(console.error);
+      refreshChain().catch(() => console.error('[EVM events] Could not read the site network'));
+      refreshAccounts();
     });
 
-    // Detect network connection
+    // Detect network connection; also the retry of a chain lookup that failed.
     const networkCheck = () => {
-      this.getEvmState(url)
+      refreshChain()
         .then((evmState) => {
           evmState.web3
             ?.getBlock('latest')
             .then(() => emitEvent('connect', { chainId: evmState?.chainId }))
             .catch(() => emitEvent('disconnect', 'Chain disconnectied'));
         })
-        .catch(console.error);
+        .catch(() => console.error('[EVM events] Could not read the site network'));
     };
 
     const networkCheckEntry: NetworkCheck = {
@@ -225,21 +285,9 @@ export class EipService {
 
     const provider = await this.getEvmProvider(url);
 
-    const eventMap: Record<string, (...args: unknown[]) => void> = {};
+    const onProviderError = (error: unknown) => emitEvent('error', siteError(error, this.state));
 
-    eventMap.data = (payload: unknown) => {
-      const { method, params } = payload as JsonRpcPayload;
-
-      emitEvent('message', { type: method, data: params });
-    };
-
-    eventMap.error = (rs: unknown) => {
-      emitEvent('error', rs);
-    };
-
-    Object.entries(eventMap).forEach(([event, callback]) => {
-      provider?.on(event, callback);
-    });
+    void provider?.on('error', onProviderError);
 
     // Add event emitter
     if (!this.evmEventEmitterMap[url]) {
@@ -251,9 +299,7 @@ export class EipService {
     this.state.subscriptionService.setUnsubscriptionHandle(id, () => {
       if (this.evmEventEmitterMap[url][key] === emitEvent) delete this.evmEventEmitterMap[url][key];
 
-      Object.entries(eventMap).forEach(([event, callback]) => {
-        provider?.removeListener(event, callback);
-      });
+      void provider?.removeListener('error', onProviderError);
 
       accountListSubscription.unsubscribe();
       authUrlSubscription.unsubscribe();
@@ -269,15 +315,15 @@ export class EipService {
 
   async handleEvmSend(id: string, url: string, port: chrome.runtime.Port, request: RequestEvmProviderSend) {
     const cb = this.state.subscriptionService.createSubscription<'evm(provider.send)'>(id, port);
-    const evmState = await this.getEvmState(url);
 
-    const provider = evmState.web3!;
-
-    provider.send(request.jsonrpc, []).then((result) => {
-      cb({ error: null, result });
-
-      this.state.subscriptionService.cancelSubscription(id, port);
-    });
+    // The page waits for one answer, whether the node gives a result, refuses or cannot be reached. `provider.send`
+    // never settles for a node that refuses the wallet: ethers asks it for its network again and again first.
+    void this.performWeb3Method(id, url, request as RequestArguments)
+      .then(
+        (result) => cb({ error: null, result }),
+        (error: unknown) => cb({ error: siteError(error, this.state, request) })
+      )
+      .finally(() => this.state.subscriptionService.cancelSubscription(id, port));
 
     port.onDisconnect.addListener(() => this.state.subscriptionService.cancelSubscription(id, port));
 
@@ -310,8 +356,10 @@ export class EipService {
       signal
     );
 
-    if (signResult) return signResult.payload;
-    else throw new Error('Failed to sign message');
+    if (!signResult) throw new Error('Failed to sign message');
+    if (!signal?.aborted) siteAnswered(signResult);
+
+    return signResult.payload;
   }
 
   async evmSendTransaction(id: string, url: string, payload: RequestArguments, signal?: AbortSignal): Promise<string> {
@@ -360,8 +408,8 @@ export class EipService {
         default:
           return this.performWeb3Method(id, url, request);
       }
-    } catch (e) {
-      console.error(e);
+    } catch {
+      console.error('The EVM request failed');
     }
   }
 }

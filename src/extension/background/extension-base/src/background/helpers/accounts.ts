@@ -27,9 +27,6 @@ const IROHA_CHAIN_BY_NETWORK: Record<IrohaNetworkKey, IrohaChainId> = {
 
 const isIrohaNetworkKey = (value: unknown): value is IrohaNetworkKey => value === 'taira' || value === 'nexus';
 
-const isIrohaPublicKeyHex = (value: unknown): value is string =>
-  typeof value === 'string' && /^(?:0x)?[0-9a-fA-F]{64}$/.test(value);
-
 const getSolanaAddress = ({
   json: {
     address,
@@ -126,9 +123,9 @@ function getIrohaAccount(account: SingleAddress, network: IrohaNetworkKey): Iroh
   let resolvedAddress: string | undefined;
   let publicKeyHex: string | undefined;
 
-  if (isIrohaPublicKeyHex(irohaPublicKeyHex)) {
+  if (typeof irohaPublicKeyHex === 'string' && irohaPublicKeyHex) {
     publicKeyHex = irohaPublicKeyHex.replace(/^0x/u, '').toLowerCase();
-    resolvedAddress = encodeIrohaI105Address(publicKeyHex, network);
+    try { resolvedAddress = encodeIrohaI105Address(publicKeyHex, network); } catch { return undefined; }
   } else {
     const candidate = typeof irohaAddress === 'string' && irohaAddress.length > 0 ? irohaAddress : address;
 

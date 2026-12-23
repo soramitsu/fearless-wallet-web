@@ -83,7 +83,7 @@ export class FearlessWalletEvmProvider extends SafeEventEmitter implements FWEvm
         const finalType = type === 'data' ? 'message' : type;
 
         this.emit(finalType, payload);
-      } else console.warn('Can not handle event', type, payload);
+      } else console.warn('Can not handle event');
     })
       .catch(() => {
         this.subscribed = false;

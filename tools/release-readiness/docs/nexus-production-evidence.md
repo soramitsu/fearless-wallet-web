@@ -93,8 +93,21 @@ fields before the signer boundary, require Nexus plus the canonical Minamoto
 origin, and leave ordinary transfers metadata-free. None of those seams enables
 production send: mobile defaults still use unavailable signers, the staged
 Android codec remains Taira-only and rejects wallet-smoke metadata, and the web
-release flag remains disabled. A reviewed Nexus codec and funded live receipt
+Minamoto release flag remains disabled. Taira has separate controls. A reviewed Nexus codec and funded live receipt
 are still required independently on every platform.
+
+For web, `makeIrohaWalletSmokeTransfer` in
+[`irohaWalletSmoke.ts`](../irohaWalletSmoke.ts) takes an explicit approval and
+signature callback and a submission callback. Neither has a default. The
+operator must verify the governance action and the exact wallet commit before
+approval. The frozen review includes the accounts, network, amount, fee limit,
+creation time and metadata. An acknowledgement must match the signed hash.
+Only the separate evidence verifier can establish settlement. The extension
+does not import this tool.
+
+Run `vitest run tests/unit/iroha-wallet-smoke.spec.ts` from the web checkout
+using the local Vitest installation. This uses fixed test data and an in-memory
+submission callback. It produces no live receipt.
 
 The instruction page must use the real `{pagination,items}` response with one
 item, `total_items=1`, index zero, and the same hash, authority, creation time,

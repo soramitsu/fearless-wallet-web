@@ -1,15 +1,26 @@
-import { type BasicTxResponse } from '@extension-base/background/types/types';
-import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
+import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import {
+  forgetIrohaSend,
+  getDefaultIrohaPendingSendStore,
+  IROHA_TRANSFER_TTL_MS,
+  requireNoIrohaSendInDoubt,
+  type IrohaPendingSendStore,
+} from '@extension-base/api/iroha/pendingSends';
+import { type ReportTransfer } from '@extension-base/api/previousSend';
+import { IrohaToriiWalletClient, IrohaTransactionStatusUnknownError } from '@extension-base/services/iroha-torii-service';
+import { forgetOnceShown } from '@extension-base/utils/onceShown';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
+import { isIrohaSendNetwork, isIrohaTransfersEnabled } from '@/util/releaseFeatures';
 import {
   IROHA_TRANSACTION_WIRE,
   UNIVERSAL_WALLET_DERIVATION_PATHS,
   UNIVERSAL_WALLET_IROHA_NETWORKS,
 } from '@/consts/universalWallet';
 import { WalletEcosystem, type NetworkName } from '@/interfaces';
-import { encodeIrohaI105Address, parseIrohaI105Address } from '@/util/iroha';
+import { allowsNexusKey } from '@/util/nexusKey';
+import { encodeIrohaI105Address, irohaKeyAlgorithm, parseIrohaI105Address } from '@/util/iroha';
 import {
   addIrohaQuantities,
   canonicalizeIrohaQuantity,
@@ -18,12 +29,10 @@ import {
   multiplyIrohaQuantity,
 } from '@/util/irohaQuantity';
 
-type HandleBasicTx = (data: BasicTxResponse) => void;
 type IrohaNetworkKey = 'taira' | 'nexus';
 
 // A transaction that has not applied by creation time + TTL can never apply, so waiting
 // past the TTL gives a definitive answer instead of an ambiguous one.
-const IROHA_TRANSFER_TTL_MS = 60_000;
 const IROHA_TRANSFER_WAIT_MS = IROHA_TRANSFER_TTL_MS + 30_000;
 // Fixed native gas for one asset transfer (iroha_core `gas::BASE_TRANSFER`).
 const IROHA_TRANSFER_GAS_UNITS = 180;
@@ -35,7 +44,7 @@ type IrohaTransferParams = {
   amount: string;
   approvedMaxFee?: string;
   assetId: string;
-  callback?: HandleBasicTx;
+  callback?: ReportTransfer;
   from: string;
   networkKey: NetworkName;
   state: State;
@@ -113,7 +122,7 @@ function isIrohaTransferNetwork(network: NetworkJson | undefined): boolean {
 }
 
 function isIrohaTransferEnabled(): boolean {
-  return process.env.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true';
+  return isIrohaTransfersEnabled();
 }
 
 async function estimateIrohaTransferFee(
@@ -121,7 +130,7 @@ async function estimateIrohaTransferFee(
   frameSizer: IrohaTransferFrameSizer,
   client?: IrohaToriiWalletClient
 ): Promise<string> {
-  if (!isIrohaTransferEnabled()) throw new Error('iroha_transfer_disabled');
+  if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');
 
   const prepared = prepareIrohaFeeEstimate(params);
   const torii = client ?? createTransferClient(prepared);
@@ -134,9 +143,9 @@ async function estimateIrohaTransferFee(
 // depend on either, so an incomplete form is priced as a transfer of 1 unit to the sender.
 function prepareIrohaFeeEstimate(params: IrohaTransferParams): PreparedIrohaTransfer {
   const network = getIrohaNetworkKey(params.state.networkService.networkMap[params.networkKey]);
-  const source = resolveIrohaTransferSource(params.state, params.from, network);
+  // The placeholder needs only the public address: the phrase is read once, by prepareIrohaTransfer.
   const amount = isValidIrohaAmount(params.amount) ? params.amount : '1';
-  const to = isIrohaRecipientFor(params.to, network) ? params.to : source.irohaAddress;
+  const to = isIrohaRecipientFor(params.to, network) ? params.to : resolveIrohaTransferAccount(params.state, params.from, network).irohaAddress;
 
   return prepareIrohaTransfer({ ...params, amount, to });
 }
@@ -165,40 +174,63 @@ async function makeIrohaTransfer(
   params: IrohaTransferParams,
   codec: IrohaTransferCodec | undefined,
   frameSizer: IrohaTransferFrameSizer,
-  client?: IrohaToriiWalletClient
+  client?: IrohaToriiWalletClient,
+  pendingStore: IrohaPendingSendStore = getDefaultIrohaPendingSendStore()
 ): Promise<void> {
-  if (!isIrohaTransferEnabled()) throw new Error('iroha_transfer_disabled');
+  if (!isIrohaSendNetwork(params.state.networkService.networkMap[params.networkKey]?.chainId)) throw new Error('iroha_transfer_disabled');
 
   const prepared = prepareIrohaTransfer(params);
 
   if (!codec) throw new Error('iroha_transfer_codec_unavailable');
 
   const torii = client ?? createTransferClient(prepared);
-  const creationTimeMs = Date.now();
-  const quote = await quoteIrohaTransfer(torii, prepared, frameSizer, creationTimeMs);
+  const { network, source } = prepared;
 
-  if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
-  const approvedMaxFee = canonicalizeIrohaQuantity(params.approvedMaxFee);
+  await withLocalTransferLock(`iroha:${network}:${source.irohaAddress}`, 'iroha_previous_send_pending', async () => {
+    const creationTimeMs = Date.now();
+    // The quote also proves that the node serves the pinned network: only its answers settle an earlier send.
+    const quote = await quoteIrohaTransfer(torii, prepared, frameSizer, creationTimeMs);
 
-  if (compareIrohaQuantities(quote.fee, approvedMaxFee) > 0) throw new Error('transfer_fee_changed');
+    await requireNoIrohaSendInDoubt({
+      address: source.irohaAddress, client: torii, network, report: params.callback, store: pendingStore,
+    });
 
-  await assertIrohaTransferFunded(torii, prepared, quote);
+    if (typeof params.approvedMaxFee !== 'string') throw new Error('transfer_fee_approval_required');
+    const approvedMaxFee = canonicalizeIrohaQuantity(params.approvedMaxFee);
 
-  const result = await codec.buildAndSignTransfer({
-    ...transferPayloadInput(prepared, quote, creationTimeMs),
-    derivationPath: prepared.source.derivationPath,
-    mnemonicOrSeed: prepared.source.mnemonicOrSeed,
-    passphrase: prepared.source.passphrase,
+    if (compareIrohaQuantities(quote.fee, approvedMaxFee) > 0) throw new Error('transfer_fee_changed');
+
+    await assertIrohaTransferFunded(torii, prepared, quote);
+
+    const result = await codec.buildAndSignTransfer({
+      ...transferPayloadInput(prepared, quote, creationTimeMs),
+      derivationPath: source.derivationPath,
+      mnemonicOrSeed: source.mnemonicOrSeed,
+      passphrase: source.passphrase,
+    });
+    const hash = normalizeSignedTransactionHash(result.signedTransactionHashHex);
+
+    if (!(result.signedTransaction instanceof Uint8Array) || result.signedTransaction.byteLength === 0) {
+      throw new Error('invalid_iroha_signed_transaction');
+    }
+
+    const record = { address: source.irohaAddress, createdAt: creationTimeMs, hash, network };
+
+    // Recorded before it leaves, so that a worker stopped while it waits still finds it on the next send.
+    // A fixed code: storage errors can carry the address or the hash.
+    await pendingStore.save(record).catch(() => { throw new Error('iroha_send_record_unavailable'); });
+
+    try {
+      await torii.submitTransactionAndWait(result.signedTransaction, hash, { timeoutMs: IROHA_TRANSFER_WAIT_MS });
+    } catch (error) {
+      // Refused by Torii, or rejected by the ledger: it was not applied and never will be.
+      if (!(error instanceof IrohaTransactionStatusUnknownError)) await forgetIrohaSend(pendingStore, record);
+      throw error;
+    }
+
+    // A page closed before the result leaves the record, so the next send says that this one went through.
+    await forgetOnceShown(params.callback?.({ status: true }), () => forgetIrohaSend(pendingStore, record));
   });
-  const hash = normalizeSignedTransactionHash(result.signedTransactionHashHex);
-
-  if (!(result.signedTransaction instanceof Uint8Array) || result.signedTransaction.byteLength === 0) {
-    throw new Error('invalid_iroha_signed_transaction');
-  }
-
-  await torii.submitTransactionAndWait(result.signedTransaction, hash, { timeoutMs: IROHA_TRANSFER_WAIT_MS });
-
-  params.callback?.({ status: true });
 
   params.state.balanceService
     .fetchBalance({
@@ -208,9 +240,8 @@ async function makeIrohaTransfer(
       irohaNetworks: [prepared.networkKey],
       walletEcosystem: WalletEcosystem.Iroha,
     })
-    .catch((error) => console.warn('Failed to refresh Iroha balance after transfer', error));
-
-  console.info(`Iroha transfer applied: ${hash}`);
+    // A fixed message: the transaction hash and node errors identify the account and are not logged.
+    .catch(() => console.warn('Failed to refresh Iroha balance after transfer'));
 }
 
 function createTransferClient(prepared: PreparedIrohaTransfer): IrohaToriiWalletClient {
@@ -246,9 +277,6 @@ async function quoteIrohaTransfer(
   creationTimeMs: number
 ): Promise<IrohaTransferQuote> {
   const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[prepared.network];
-  const pinnedNetworkId = 'networkId' in profile ? profile.networkId : undefined;
-
-  if (!pinnedNetworkId) throw new Error('iroha_network_identity_unavailable');
 
   const [networkId, capabilities, parameters, definition] = await Promise.all([
     client.getNetworkId(),
@@ -257,12 +285,19 @@ async function quoteIrohaTransfer(
     client.getAssetDefinition<unknown>(prepared.assetDefinitionId),
   ]);
 
-  if (networkId !== pinnedNetworkId) throw new Error('iroha_network_reset');
+  if (networkId !== profile.networkId) throw new Error('iroha_network_reset');
   assertSupportedWire(capabilities.body);
+  const recipient = parseIrohaI105Address(prepared.destinationAccountId, prepared.network);
+  if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(prepared.source.publicKeyHex))) {
+    throw new Error('iroha_signing_algorithm_unavailable');
+  }
+  if (!allowsNexusKey(capabilities.body, irohaKeyAlgorithm(recipient.publicKeyHex))) {
+    throw new Error('iroha_recipient_algorithm_unavailable');
+  }
   assertAmountPrecision(prepared, definition.body);
 
   const schedule = parseFeeSchedule(parameters.body);
-  if (schedule.assetDefinitionId !== UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id) {
+  if (schedule.assetDefinitionId !== profile.nativeAsset.id) {
     throw new Error('iroha_fee_estimation_unavailable');
   }
   let quote: IrohaTransferQuote = {
@@ -348,14 +383,26 @@ async function assertIrohaTransferFunded(
   quote: IrohaTransferQuote
 ): Promise<void> {
   const balances = new Map<string, string>();
+  const seenScopes = new Set<string>();
   let cursor: string | undefined;
 
-  for (let page = 0; page < MAX_BALANCE_PAGES; page += 1) {
+  // The same walk as IrohaBalanceService.fetchAllAccountAssets: a walk that has not ended by the last page, or that
+  // lists an asset's scope twice, is not a balance, so the send stops instead of trusting part of it or a sum of
+  // repeated rows.
+  for (let page = 0; ; page += 1) {
+    if (page >= MAX_BALANCE_PAGES) throw new Error('iroha_incomplete_account_asset_snapshot');
+
     const { body } = await client.getAccountAssets<Record<string, unknown>>(prepared.source.irohaAddress, { cursor });
 
     for (const item of body.items) {
-      if (item.account_id !== prepared.source.irohaAddress || item.scope !== 'global') continue;
+      if (item.account_id !== prepared.source.irohaAddress) continue;
       if (typeof item.asset !== 'string' || typeof item.quantity !== 'string') continue;
+
+      const scopeKey = `${item.asset}\u0000${String(item.scope)}`;
+
+      if (seenScopes.has(scopeKey)) throw new Error('iroha_duplicate_account_asset_scope');
+      seenScopes.add(scopeKey);
+      if (item.scope !== 'global') continue;
 
       balances.set(item.asset, addIrohaQuantities(balances.get(item.asset) ?? '0', item.quantity));
     }
@@ -384,22 +431,30 @@ function prepareIrohaTransfer({ amount, assetId, from, networkKey, state, to }: 
 
   if (!configuredToriiBaseUrl) throw new Error('iroha_network_unavailable');
 
-  const source = resolveIrohaTransferSource(state, from, network);
-  const assetDefinitionId = normalizeIrohaAssetDefinitionId(assetId, network);
+  // Every public input is checked before the phrase is read, so a request that cannot be sent never exports it.
+  const toriiBaseUrl = normalizeIrohaToriiBaseUrl(configuredToriiBaseUrl);
+  const account = resolveIrohaTransferAccount(state, from, network);
+  const assetDefinitionId = normalizeIrohaAssetDefinitionId(assetId);
+  const normalizedAmount = normalizeIrohaTransferAmount(amount);
+  const destinationAccountId = normalizeIrohaRecipient(to, network);
+  const source = exportIrohaTransferSource(state, account);
 
   return {
-    amount: normalizeIrohaTransferAmount(amount),
+    amount: normalizedAmount,
     assetDefinitionId,
-    destinationAccountId: normalizeIrohaRecipient(to, network),
+    destinationAccountId,
     network,
     networkKey,
     source,
     sourceAssetId: `${assetDefinitionId}#${source.irohaAddress}`,
-    toriiBaseUrl: normalizeIrohaToriiBaseUrl(configuredToriiBaseUrl),
+    toriiBaseUrl,
   };
 }
 
-function resolveIrohaTransferSource(state: State, from: string, network: IrohaNetworkKey): IrohaTransferSource {
+type IrohaTransferAccount = Omit<IrohaTransferSource, 'mnemonicOrSeed' | 'passphrase'> & { meta: FWKeyringMeta };
+
+// The sending account and its public Iroha identity, without reading its phrase.
+function resolveIrohaTransferAccount(state: State, from: string, network: IrohaNetworkKey): IrohaTransferAccount {
   const account = state.keyringService.getAllAccounts().find(({ address, meta }) => {
     const { irohaAddress } = meta as FWKeyringMeta;
 
@@ -411,24 +466,32 @@ function resolveIrohaTransferSource(state: State, from: string, network: IrohaNe
   const meta = account.meta as FWKeyringMeta;
   const irohaAddress = resolveIrohaAccountAddress(meta, account.address, network);
   const details = parseIrohaI105Address(irohaAddress, network);
+
+  return {
+    accountAddress: account.address,
+    derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
+    irohaAddress: details.i105,
+    meta,
+    publicKeyHex: details.publicKeyHex,
+    walletEcosystem: meta.walletEcosystem,
+  };
+}
+
+function exportIrohaTransferSource(state: State, { meta, ...account }: IrohaTransferAccount): IrohaTransferSource {
   const { seed, passphrase } = exportUniversalWalletSecret(
     state.keyringService,
-    { address: account.address, walletEcosystem: meta.walletEcosystem },
+    { address: account.accountAddress, walletEcosystem: meta.walletEcosystem },
     'iroha',
     meta
   );
 
   if (!seed) throw new Error('iroha_mnemonic_unavailable');
 
-  return {
-    accountAddress: account.address,
-    derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
-    irohaAddress: details.i105,
-    mnemonicOrSeed: seed,
-    passphrase,
-    publicKeyHex: details.publicKeyHex,
-    walletEcosystem: meta.walletEcosystem,
-  };
+  return { ...account, mnemonicOrSeed: seed, passphrase };
+}
+
+function resolveIrohaTransferSource(state: State, from: string, network: IrohaNetworkKey): IrohaTransferSource {
+  return exportIrohaTransferSource(state, resolveIrohaTransferAccount(state, from, network));
 }
 
 function resolveIrohaAccountAddress(meta: FWKeyringMeta, fallbackAddress: string, network: IrohaNetworkKey): string {
@@ -536,10 +599,8 @@ function normalizeIrohaTransferAmount(amount: string): string {
   return canonical;
 }
 
-function normalizeIrohaAssetDefinitionId(assetId: string, network: IrohaNetworkKey = 'taira'): string {
-  const valid = network === 'taira'
-    ? /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(assetId)
-    : /^[^\s%/?:#]+#[^\s%/?:#]+$/u.test(assetId);
+function normalizeIrohaAssetDefinitionId(assetId: string): string {
+  const valid = /^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(assetId);
 
   if (assetId !== assetId.trim() || !valid) {
     throw new Error('invalid_iroha_asset_id');

@@ -1,5 +1,6 @@
 import { type EvmRequests, type SolanaRequests } from '@extension-base/services/request-service/types';
 import type {
+  BasicTxResponse,
   SigningRequest,
   ResponseAuthorizeList,
   AuthorizeRequest,
@@ -43,7 +44,8 @@ export function cancelSignRequest(id: string, kind: SigningRequestKind): Promise
   return sendMessage('pri(signing.cancel)', { id, kind });
 }
 
-export function approveSign(id: string, kind: SigningRequestKind): Promise<boolean> {
+/** Whether it was signed, or the earlier TON transfer that stopped it: the request then still waits. */
+export function approveSign(id: string, kind: SigningRequestKind): Promise<boolean | BasicTxResponse> {
   return sendMessage('pri(signing.approve)', { id, kind });
 }
 

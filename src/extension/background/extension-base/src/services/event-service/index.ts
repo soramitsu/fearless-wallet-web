@@ -41,8 +41,8 @@ export class EventService extends EventEmitter<EventRegistry> {
         this.pendingEvents,
         this.pendingEvents.map((e) => e.type)
       );
-    } catch (e) {
-      console.error('Get error in some listener of lazy event', e);
+    } catch {
+      console.error('Get error in some listener of lazy event');
     }
 
     this.pendingEvents = [];

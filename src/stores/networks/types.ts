@@ -92,6 +92,7 @@ export type FetchHistory = {
 };
 
 export type FetchTonHistory = {
+  assetId?: string;
   address: string;
   networkName: NetworkName;
 };

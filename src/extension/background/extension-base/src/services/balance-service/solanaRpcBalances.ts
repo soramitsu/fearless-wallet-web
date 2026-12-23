@@ -1,4 +1,5 @@
-import type { SolanaParsedAccount, SolanaRpcClient } from '@extension-base/services/solana-rpc-service';
+import { validateTokenGroups, filterDiscoveredTokens } from '@extension-base/services/solana-rpc-service/tokenDiscovery';
+import type { SolanaParsedAccount, SolanaRpcClient, SolanaTokenAccountEntry } from '@extension-base/services/solana-rpc-service';
 import type {
   SolanaTokenBalance,
   SolanaTokenMetadata,
@@ -118,6 +119,22 @@ const toTokenMetadata = (mint: string, account: SolanaParsedAccount | null, sync
   };
 };
 
+async function readTokenGroups(rpc: SolanaRpcBalanceSource, wallet: string): Promise<SolanaTokenAccountEntry[][]> {
+  // Some nodes throttle parallel owner requests. If either lookup needs
+  // discovery, use the complete inventory from that request for both programs.
+  // Keep this local to the scan so concurrent refreshes cannot share results.
+  let inventory: SolanaTokenAccountEntry[] | undefined;
+  const capture = (entries: SolanaTokenAccountEntry[]) => { inventory = entries; };
+  const spl = await rpc.getTokenAccountsByOwner(wallet, SPL_TOKEN_PROGRAM_ADDRESS, 'confirmed', capture);
+  const newer = inventory ? [] : await rpc.getTokenAccountsByOwner(wallet, TOKEN_2022_PROGRAM_ADDRESS, 'confirmed', capture);
+  if (inventory) {
+    return [filterDiscoveredTokens(inventory, SPL_TOKEN_PROGRAM_ADDRESS), filterDiscoveredTokens(inventory, TOKEN_2022_PROGRAM_ADDRESS)];
+  }
+  const groups = [spl, newer];
+  validateTokenGroups(wallet, groups);
+  return groups;
+}
+
 /**
  * Wallet balances read straight from Solana JSON-RPC (native SOL plus SPL Token
  * and Token-2022 accounts), in the same shape the indexer used, so balances
@@ -131,16 +148,11 @@ const toTokenMetadata = (mint: string, account: SolanaParsedAccount | null, sync
  */
 export function createSolanaRpcBalanceClient(rpc: SolanaRpcBalanceSource) {
   return {
-    async getBalances(wallet: string): Promise<SolanaWalletBalancesResponse> {
+    async getBalances(wallet: string, nativeLamports?: number): Promise<SolanaWalletBalancesResponse> {
       const [lamports, tokenAccounts] = await Promise.all([
-        rpc.getBalance(wallet),
-        // One program after the other: the public node that serves token accounts throttles requests that arrive
-        // together.
-        (async () => [
-          await rpc.getTokenAccountsByOwner(wallet, SPL_TOKEN_PROGRAM_ADDRESS),
-          await rpc.getTokenAccountsByOwner(wallet, TOKEN_2022_PROGRAM_ADDRESS),
-        ])().catch((error: unknown) => {
-          console.warn('Failed to read Solana token accounts', error);
+        nativeLamports ?? rpc.getBalance(wallet),
+        readTokenGroups(rpc, wallet).catch(() => {
+          console.warn('Solana token accounts unavailable');
 
           return undefined;
         }),
@@ -167,9 +179,32 @@ export function createSolanaRpcBalanceClient(rpc: SolanaRpcBalanceSource) {
       };
     },
 
+    /**
+     * Reads the given token accounts directly, not through the owner listing, to check what a listing left out. Null
+     * where an account is closed or is not a token account. Same batch size as the mint reads below.
+     */
+    async getTokenAccounts(addresses: string[]): Promise<Array<SolanaTokenBalance | null>> {
+      const accounts: Array<SolanaParsedAccount | null> = [];
+      for (let start = 0; start < addresses.length; start += 10) {
+        accounts.push(...await rpc.getMultipleAccounts(addresses.slice(start, start + 10)));
+      }
+      if (accounts.length !== addresses.length) throw new Error('solana_token_accounts_unavailable');
+
+      return addresses.map((address, index) => {
+        const account = accounts[index];
+        if (!account || (account.owner !== SPL_TOKEN_PROGRAM_ADDRESS && account.owner !== TOKEN_2022_PROGRAM_ADDRESS)) return null;
+
+        return toTokenBalance(address, account, account.owner);
+      });
+    },
+
     async getTokenMetadataBatch(mints: string[]): Promise<SolanaTokenMetadataBatchResponse> {
       const syncedAt = Date.now();
-      const accounts = await rpc.getMultipleAccounts(mints);
+      // Mainnet PublicNode rejects larger requests. Preserve request order across batches.
+      const accounts: Array<SolanaParsedAccount | null> = [];
+      for (let start = 0; start < mints.length; start += 10) {
+        accounts.push(...await rpc.getMultipleAccounts(mints.slice(start, start + 10)));
+      }
 
       return {
         syncedAt,

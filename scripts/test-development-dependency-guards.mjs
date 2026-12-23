@@ -17,8 +17,69 @@ function check(name, action) {
   console.log(`PASS ${name}`);
 }
 
+// Exercise both parser paths under Firefox's linter, even if Yarn stops hoisting one of them.
+check('Firefox lint uses the reviewed css-what on both selector paths', () => {
+  const webExt = createRequire(require.resolve('web-ext'));
+  const linter = createRequire(webExt.resolve('addons-linter'));
+  const cheerio = createRequire(linter.resolve('cheerio'));
+  const selectors = createRequire(cheerio.resolve('cheerio-select'));
+  const cssSelect = createRequire(selectors.resolve('css-select'));
+  for (const consumer of [selectors, cssSelect]) {
+    assert.equal(consumer('css-what/package.json').version, '8.1.0');
+  }
+
+  const $ = linter('cheerio').load('<main><p class="item">one</p><p class="item">two</p></main>');
+  assert.equal($('main > p.item:not(:first-child)').text(), 'two');
+  assert.equal($('main > p.item:eq(0)').text(), 'one');
+  assert.throws(() => $('main['), Error);
+});
+
+// GHSA-wp8c-jm64-5g84: two low surrogates in a row stopped parse5 7.0.0 to 8.1.0 with a RangeError.
+check('Firefox lint parses HTML with the patched parse5 on every path', () => {
+  const webExt = createRequire(require.resolve('web-ext'));
+  const linter = createRequire(webExt.resolve('addons-linter'));
+  const cheerio = createRequire(linter.resolve('cheerio'));
+  const parsers = [cheerio, ...['parse5-htmlparser2-tree-adapter', 'parse5-parser-stream'].map((name) => createRequire(cheerio.resolve(name)))];
+  for (const consumer of parsers) assert.doesNotThrow(() => consumer('parse5').parse('<p>\uDC00\uDC00</p>'));
+  assert.deepEqual(
+    [...new Set(installedPackages('parse5').map((location) => JSON.parse(readFileSync(path.join(location, 'package.json'), 'utf8')).version))],
+    ['8.1.1'],
+  );
+
+  const $ = linter('cheerio').load('<!doctype html><title>a</title><script src="x.js"></script><table><tr><td>1<select><option>2</select></table>');
+  assert.equal($('script').attr('src'), 'x.js');
+  assert.equal($('table > tbody > tr > td > select > option').text(), '2');
+  assert.equal($.html(), '<!DOCTYPE html><html><head><title>a</title><script src="x.js"></script></head><body><table><tbody><tr><td>1<select><option>2</option></select></td></tr></tbody></table></body></html>');
+});
+
+// domutils resolves to vendor/domutils: the published 4.1.2, with the node checks that cheerio-select and css-select
+// still take from domutils 3. Every domutils up to 4.0.2 overflowed the call stack on deeply nested documents.
+check('Firefox lint walks deeply nested documents with the patched domutils on every path', () => {
+  const webExt = createRequire(require.resolve('web-ext'));
+  const cheerio = createRequire(createRequire(webExt.resolve('addons-linter')).resolve('cheerio'));
+  const selectors = createRequire(cheerio.resolve('cheerio-select'));
+  const consumers = [cheerio, selectors, createRequire(selectors.resolve('css-select')), createRequire(cheerio.resolve('htmlparser2'))];
+  let node = { type: 'text', data: 'deep' };
+  for (let depth = 0; depth < 50_000; depth++) {
+    const parent = { type: 'tag', name: 'div', attribs: {}, children: [node] };
+    node.parent = parent;
+    node = parent;
+  }
+  for (const consumer of consumers) {
+    const domutils = consumer('domutils');
+    assert.equal(domutils.textContent(node), 'deep');
+    assert.equal(domutils.existsOne((element) => element.name === 'none', [node]), false);
+    assert.deepEqual([domutils.isTag(node), domutils.isText(node), domutils.hasChildren(node)], [true, false, true]);
+  }
+  assert.deepEqual(
+    [...new Set(installedPackages('domutils').map((location) => JSON.parse(readFileSync(path.join(location, 'package.json'), 'utf8')).version))],
+    ['4.1.2'],
+  );
+  assert.equal(createRequire(consumers[0].resolve('domutils'))('domutils-upstream').textContent(node), 'deep');
+});
+
 // Verify executable installed sources, including direct lib entrypoints.
-for (const name of ['braces', 'node-forge', 'minimatch']) {
+for (const name of ['braces', 'node-forge', 'minimatch', 'domutils']) {
   const installed = path.dirname(require.resolve(`${name}/package.json`));
   const vendored = path.join(root, 'vendor', name);
   function compare(directory = '') {
@@ -172,10 +233,10 @@ check('real ADB public key parser cannot reach RSA verification', () => {
   assert.throws(() => require('@devicefarmer/adbkit/dist/src/adb/auth').default.readPublicKeyFromStruct(struct, 'test'), disabled);
 });
 
-// minimatch resolves to vendor/minimatch: the patched upstream 11.0.9, with the removed makeRe kept as a refusing stub.
+// minimatch resolves to vendor/minimatch: the patched upstream 11.0.10, with the removed makeRe kept as a refusing stub.
 const minimatchModule = require('minimatch');
 const minimatchEsm = await import('minimatch');
-check('minimatch wraps the patched upstream 11.0.9', () => assert.equal(require('minimatch-upstream/package.json').version, '11.0.9'));
+check('minimatch wraps the patched upstream 11.0.10', () => assert.equal(require('minimatch-upstream/package.json').version, '11.0.10'));
 check('minimatch matches through its CommonJS and ES module entries', () => {
   assert.equal(minimatchModule.minimatch('src/a/b.ts', 'src/**/*.ts'), true);
   assert.equal(new minimatchModule.Minimatch('*.js').match('a.ts'), false);

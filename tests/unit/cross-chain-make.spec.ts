@@ -1,4 +1,5 @@
-import { makeCrossChain } from '@extension-base/api/substrate/crossChain';
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
+import { assertCrossChainSendAvailable, crossChainSendOrigin, makeCrossChain } from '@extension-base/api/substrate/crossChain';
 import { BasicTxErrorCode, TransferErrorCode } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import type { MakeCrossChainProps } from '@extension-base/api/substrate/types';
@@ -8,6 +9,7 @@ import {
   CrossChainPreviousSendUnresolvedError,
   CrossChainSendLedger,
   crossChainSendRecordKey,
+  sendOriginKey,
   type CrossChainSendRecords,
 } from '@/cross-chain/sendLedger';
 
@@ -86,12 +88,14 @@ function harness({
     isConnected: true,
     isReady: Promise.resolve(),
     isReadyOrError: Promise.resolve(),
-    rpc: { chain: { getHeader: vi.fn(async () => ({ number: { toNumber: () => chain.head } })) } },
-    query: { system: { account: vi.fn(async () => ({ nonce: { toNumber: () => chain.nonce } })) } },
+    rpc: { chain: { getFinalizedHead: async () => '0xf1', getHeader: vi.fn(async () => ({ number: { toNumber: () => chain.head } })) } },
+    query: { system: { account: Object.assign(
+      vi.fn(async () => ({ nonce: { toNumber: () => chain.nonce } })), { at: async () => ({ nonce: { toNumber: () => chain.nonce } }) }
+    ) } },
   };
   const extrinsic = {
     paymentInfo: vi.fn(async () => ({ partialFee: { toString: () => '100000000' } })),
-    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 } } },
+    era: { isMortalEra: true, asMortalEra: { period: { toNumber: () => 64 }, death: (block: number) => Math.floor((block - 40) / 64) * 64 + 104 } },
     nonce: { toNumber: () => 7 },
     hash: { toHex: () => `0x${HASH}` },
     registry: { findMetaError: () => ({ section: 'balances', name: 'InsufficientBalance' }) },
@@ -146,7 +150,7 @@ function harness({
     order.push('sign');
   });
 
-  const callback = vi.fn((_response: BasicTxResponse) => undefined);
+  const callback = vi.fn((_response: BasicTxResponse) => NOTHING_TO_TELL);
   const props = (overrides: Partial<MakeCrossChainProps> = {}): MakeCrossChainProps =>
     ({
       assetId: DOT,
@@ -207,6 +211,34 @@ describe('makeCrossChain', () => {
     expect(response).toEqual({ status: true, transactionHash: HASH });
     expect(h.callback).toHaveBeenCalledExactlyOnceWith(response);
     expect(h.order).toEqual(['quote', 'unlock', 'quote', 'guard', 'sign', 'record', 'send', 'clear']);
+    expect(stored()).toEqual({});
+  });
+
+  it('reports an included send once when its page closed before the result, then sends', async () => {
+    const { ledger, stored } = memoryLedger();
+    const h = harness();
+    const kept = () => expect(Object.values(stored() as CrossChainSendRecords)).toEqual([expect.objectContaining({ hash: HASH })]);
+
+    await expect(makeCrossChain(h.props({ callback: () => undefined }), h.state, ledger)).resolves.toMatchObject({ status: true });
+    kept();
+
+    h.chain.nonce = 8;
+    // What the form asks before it offers to send settles nothing: it has no way to tell anyone.
+    await assertCrossChainSendAvailable(crossChainSendOrigin(ADDRESS, h.props()), h.api, ledger);
+
+    for (const open of [false, true]) {
+      kept();
+      const callback = vi.fn(() => (open ? NOTHING_TO_TELL : undefined));
+      await expect(makeCrossChain(h.props({ callback }), h.state, ledger)).rejects.toMatchObject({ transactionHash: HASH });
+      expect(callback).toHaveBeenCalledExactlyOnceWith({
+        status: false, outcome: 'unknown', transactionHash: HASH,
+        errors: [{ code: 'crossChainError', message: 'cross_chain_previous_send_unresolved' }],
+      });
+    }
+    expect(stored()).toEqual({});
+    expect(h.extrinsic.send).toHaveBeenCalledOnce();
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
     expect(stored()).toEqual({});
   });
 
@@ -393,6 +425,55 @@ describe('makeCrossChain', () => {
     await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toMatchObject({ status: true });
   });
 
+  // A direct transfer takes the account's next nonce on the origin chain too: an edited retry on the other screen would
+  // be signed with the next nonce, and both could be included.
+  it('refuses while a direct transfer from the account on the origin chain may still be included, and signs nothing', async () => {
+    const { ledger, stored } = memoryLedger();
+    const h = harness();
+    const DIRECT = 'cd'.repeat(32);
+    // As a direct transfer records itself: the account and `substrate:<genesis>`.
+    const direct = {
+      address: ADDRESS, routeId: `substrate:${POLKADOT}`, originNet: POLKADOT, nonce: 7, hash: DIRECT,
+      expiresAtBlock: 1_064, recordedAt: Date.now(),
+    };
+    await ledger.record(direct);
+
+    const refused = makeCrossChain(h.props(), h.state, ledger);
+    await expect(refused).rejects.toBeInstanceOf(CrossChainPreviousSendUnresolvedError);
+    await expect(refused).rejects.toMatchObject({ message: 'cross_chain_previous_send_unresolved', transactionHash: DIRECT });
+    expect(mocks.signExtrinsic).not.toHaveBeenCalled();
+    expect(h.extrinsic.send).not.toHaveBeenCalled();
+    expect(Object.values(stored() ?? {})).toEqual([direct]);
+
+    // The transfer used its nonce: reported once, with its hash, and forgotten; then the route goes.
+    h.chain.nonce = 8;
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toMatchObject({ transactionHash: DIRECT });
+    expect(stored()).toEqual({});
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
+  });
+
+  it('is not held back by a direct transfer from the account on another chain', async () => {
+    const { ledger } = memoryLedger();
+    const h = harness();
+    const kusama = 'b0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe';
+    await ledger.record({
+      address: ADDRESS, routeId: `substrate:${kusama}`, originNet: kusama, nonce: 7, hash: 'cd'.repeat(32),
+      expiresAtBlock: 1_064, recordedAt: Date.now(),
+    });
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).resolves.toEqual({ status: true, transactionHash: HASH });
+  });
+
+  it('waits for a direct transfer from the account on the origin chain that is being sent', async () => {
+    const { ledger } = memoryLedger();
+    const h = harness();
+    const release = ledger.beginSend(sendOriginKey({ address: ADDRESS, genesis: POLKADOT }), 'substrate_send_in_progress');
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toThrow('cross_chain_send_in_progress');
+    expect(mocks.signExtrinsic).not.toHaveBeenCalled();
+    release();
+  });
+
   it('does not send when the record cannot be written', async () => {
     const { ledger, store } = memoryLedger();
     store.save.mockRejectedValueOnce(new Error('QuotaExceededError'));
@@ -400,6 +481,26 @@ describe('makeCrossChain', () => {
 
     await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toThrow('QuotaExceededError');
     expect(h.extrinsic.send).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['locks', { keyringIsLocked: true }],
+    ['locks and unlocks again', { walletAuthenticationRevision: 1 }],
+    ['is reset', { walletResetRevision: 1 }],
+  ])('does not send the signed extrinsic when the wallet %s while the send is recorded', async (_, change) => {
+    const { ledger, store, stored } = memoryLedger();
+    const h = harness();
+    const save = store.save.getMockImplementation()!;
+    store.save.mockImplementationOnce(async (records: CrossChainSendRecords) => {
+      await save(records);
+      Object.assign(h.state.keyringService, change);
+    });
+
+    await expect(makeCrossChain(h.props(), h.state, ledger)).rejects.toThrow('Wallet changed during transfer');
+    expect(h.extrinsic.send).not.toHaveBeenCalled();
+    expect(h.callback).not.toHaveBeenCalled();
+    // It never left, so the route is not blocked by its record.
+    expect(stored()).toEqual({});
   });
 
   it('does not sign when the fee changed after the user confirmed it', async () => {

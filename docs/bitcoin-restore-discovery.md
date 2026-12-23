@@ -1,39 +1,52 @@
-# Bitcoin Restore Discovery
+# Bitcoin restore and discovery
 
-Fearless Bitcoin support is scoped to BIP84 native SegWit wallets. Restore and
-manual rescan flows discover receive addresses only under account `0`:
+The browser wallet uses account `0` and native SegWit (BIP84) by default.
+It scans both the receive branch `0` and the change branch `1`. New receive
+and change addresses always come from BIP84.
 
-| Network | Account path | Receive path template |
+| Network | Default account | Optional wrapped SegWit account |
 | --- | --- | --- |
-| Mainnet | `m/84'/0'/0'` | `m/84'/0'/0'/0/{index}` |
-| Testnet | `m/84'/1'/0'` | `m/84'/1'/0'/0/{index}` |
+| Mainnet | `m/84'/0'/0'` | `m/49'/0'/0'` |
+| Testnet | `m/84'/1'/0'` | `m/49'/1'/0'` |
 
-## Scan Behavior
+## Recover older addresses
 
-Wallet clients must scan receive addresses from index `0` upward and query the
-configured Esplora-compatible Bitcoin indexer for each derived address. An
-address is treated as used when the indexer reports at least one confirmed or
-mempool transaction.
+Open Bitcoin history, expand **Older Bitcoin addresses** and enable
+**Scan wrapped SegWit addresses (BIP49)**. Unlock the wallet for initial
+discovery. This setting applies only to the selected wallet and network.
+The provider can associate the extra addresses with the wallet. Spending
+native and wrapped coins together can also link the addresses on chain.
 
-The default restore gap limit comes from the shared Universal Wallet registry:
-`UNIVERSAL_WALLET_BITCOIN_NETWORKS[network].defaultGapLimit`. The current value
-is `20` for both mainnet and testnet. Callers may pass an explicit `gapLimit`
-only for recovery, support, or test tooling.
+The wallet checks the [BIP49](https://bips.dev/49/) receive and change
+branches independently. Only single-key P2SH-P2WPKH outputs at matching
+paths can fund a payment. The fee estimate includes the 23 extra
+non-witness bytes per wrapped input. Changing the setting invalidates a
+previous review. It never moves coins on its own.
 
-The scan stops after observing `gapLimit` consecutive unused receive addresses.
-The next receive address is always `lastUsedIndex + 1`, or index `0` for an empty
-wallet. The returned `nextReceivePath` must be persisted with the next receive
-index so repeated rescans are deterministic.
+Disabling recovery stops additional wrapped address lookups and excludes
+wrapped coins from the spendable balance. The wallet retains previously
+discovered public descriptors locally so it can recognize change on mixed
+payments in native address history. Disabling the scan cannot undo earlier
+provider requests or public transactions.
+
+## Scan behavior
+
+For each branch, begin at index `0` and query the configured Esplora-compatible
+Bitcoin indexer. A confirmed or mempool transaction marks an address used.
+Stop after the configured number of consecutive unused addresses. The default
+comes from `UNIVERSAL_WALLET_BITCOIN_NETWORKS[network].defaultGapLimit`
+and is `20` on both networks. The next index is one after the last used
+address on the corresponding native branch, or zero for an unused branch.
 
 ## Safety Limits
 
 Runtime callers should keep `maxLookahead` at the default `1,000` unless a user
-is in an explicit recovery flow. The discovery helper rejects:
+is in an explicit recovery flow. The discovery helper rejects the following inputs.
 
-- blank mnemonics;
-- gap limits below `1` or above `100`;
-- lookahead values below the gap limit;
-- lookahead values above `10,000`;
+- blank mnemonics
+- gap limits below `1` or above `100`
+- lookahead values below the gap limit
+- lookahead values above `10,000`
 - impossible transaction counts from malformed indexer responses.
 
 If the helper raises `bitcoin_discovery_lookahead_exhausted`, clients must not

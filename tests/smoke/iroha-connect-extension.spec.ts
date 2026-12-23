@@ -305,6 +305,8 @@ describe('IrohaConnect in the built extension against live Taira', () => {
           webSocketImpl: WebSocket,
           appMeta: { name: 'Fearless smoke dApp', url: 'https://fearlesswallet.io' },
           permissions: { methods: ['sign_transaction', 'sign_raw'], events: [], resources: ['iroha:torii:canonical-request:v1'] },
+          // The SDK sends a raw request only for an account with a registered signing key. The wallet must decline it itself.
+          resolveAccountSigningKey: async () => ({ publicKey: new Uint8Array(32).fill(7), generation: 1 }),
         } as never);
         const approval = app.waitForApproval();
         approval.catch(() => undefined);

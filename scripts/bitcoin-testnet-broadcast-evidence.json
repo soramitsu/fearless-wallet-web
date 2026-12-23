@@ -3,7 +3,7 @@
   "scope": "web-bitcoin-testnet-broadcast-readiness",
   "status": "ready",
   "releaseEnabled": true,
-  "lastReviewed": "2026-12-19",
+  "lastReviewed": "2026-12-23",
   "blockers": [],
   "smokeCommand": "yarn test:smoke:bitcoin",
   "readyVerificationCommands": [
@@ -44,15 +44,15 @@
   ],
   "evidence": [
     {
-      "txid": "4483ac1155c90facdf16f021742d110248c8b17a1cd93de4fac7305a387c89db",
+      "txid": "02a024318bb22b76a5bae05104e02426bd2feee52d4bce42ad3ae77a47dbe4a4",
       "sourceAddress": "tb1q77es2gt0mkz32yxser2w3t78r2y20f7s3xqptf",
       "recipientAddress": "tb1q9x084ta6myvtcy697px3axazyhm6hpkp2dxze9",
       "amountSat": "1000",
-      "outpoint": "a48ef03f4ff7cc88787d4bf8b1940b1cf62b811f41af47b89f830358b63f81d9:1",
+      "outpoint": "4483ac1155c90facdf16f021742d110248c8b17a1cd93de4fac7305a387c89db:1",
       "indexerUrl": "https://blockstream.info/testnet/api",
-      "timestamp": "2026-12-19T12:37:03Z",
-      "commit": "a102acd834bdd3e24cfe94c1a36d14636aee67e6",
-      "operator": "Claude (Fearless Wallet QA live smoke)"
+      "timestamp": "2026-12-23T01:36:46Z",
+      "commit": "caf6c6a727aa576460450bd295cf360dde2feac7",
+      "operator": "Repository owner (Fearless Wallet QA live smoke)"
     }
   ]
 }

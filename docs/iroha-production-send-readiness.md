@@ -104,6 +104,14 @@ against tampered and stale fixtures.
 
 ## After a Taira reset
 
+Current state (23 December 2026): sends are blocked. Taira restarted on
+22 December with genesis `hash:2536F596…EE5B#21F5` and data model 5. Account
+IDs are now 50-byte commitments to the controller, so the node refuses the
+earlier `testu…` addresses with `ERR_INVALID_NORM_VERSION`, and a transaction
+carries its controller as a witness. The bundled SDK encodes data model 4.
+SORA Minamoto still runs data model 4. Step 2 below applies: sends stay off
+until an SDK release with the new format is vendored.
+
 1. Read the new genesis hash from `/v1/explorer/blocks/1` and update
    `networkId` in `src/consts/universalWallet.ts` and the manifest.
 2. Confirm `/v1/node/capabilities` still matches the manifest `wire` section;

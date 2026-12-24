@@ -99,7 +99,9 @@ function getProviderUrl(name: BuyProvider, asset: string, address: string) {
   const { MOONPAY, RAMP } = BASE_URLS_PREFIX;
 
   const provider = {
-    moonpay: `${MOONPAY}/?apiKey=${MOONPAY_API_KEY}&currencyCode=${asset.toLowerCase()}&walletAddress=${address}&showWalletAddressForm=true`,
+    // MoonPay ignores a `walletAddress` that comes without a server-made signature, so the link leaves it out and
+    // MoonPay asks for the address. BuyPopup copies it for the user first.
+    moonpay: `${MOONPAY}/?apiKey=${MOONPAY_API_KEY}&currencyCode=${asset.toLowerCase()}&showWalletAddressForm=true`,
     ramp: `${RAMP}/?swapAsset=${asset.toUpperCase()}&userAddress=${address}&hostApiKey=${RAMP_API_KEY}`,
   };
 

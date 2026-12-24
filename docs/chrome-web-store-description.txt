@@ -1,12 +1,16 @@
 Fearless Wallet is a browser extension for creating crypto accounts, viewing balances and transaction history, and connecting to compatible decentralized apps. You review requests before approving them. Available features depend on the selected network and account.
 
+New in 4.2.13: the wallet works with SORA's Taira testnet again after its restart on 22 December 2026. Your recovery phrase and keys stay the same, but your Taira address is new and starts with testQ. Copy it again from Receive before you share it. Balances from before the restart do not exist on the new network. SORA Nexus addresses and balances stay as they are.
+
+Also includes 4.2.12: you can choose TON Mainnet or TON Testnet, send a Solana token held in several token accounts in one payment, and scan for coins on older Bitcoin addresses. A Bitcoin payment that never reached the network no longer blocks later ones. Also includes 4.2.11: the current Ethereum XOR contract, with balances held in the retired contract shown as XOR (legacy), TON Connect for TON apps, and WalletConnect sessions that stay connected when the wallet locks.
+
 Existing or imported wallets remain limited to recovery actions: backup export, supported transfers out, unstaking, withdrawals and claims. Deposits, swaps, new staking and other normal use are blocked on those wallets. Create a fresh wallet in the updated extension, back up its recovery phrase, and move supported assets to its new addresses. Importing an old recovery phrase does not create new keys. Keep old backups until recovery is complete; network fees and unstaking waiting periods still apply.
 
 Bitcoin support covers viewing addresses, balances and transaction history, and sending BTC.
 
 Solana support covers viewing your address, SOL and token balances, sending SOL and standard tokens, and connecting to compatible Solana apps, where you approve each request. Balances and sends use public Solana nodes with automatic failover, you can add your own node under Switch node, and history links to a block explorer.
 
-SORA Nexus Taira testnet supports account balances, transaction history and sending testnet XOR. Iroha dapp connections and SORA Nexus mainnet are disabled in this release.
+SORA Nexus support covers viewing your address, balances and transaction history on SORA Minamoto Mainnet and the Taira testnet, and connecting to compatible apps through IrohaConnect, where you approve each transaction. Sending XOR from the wallet is off on both networks in this release.
 
 You can export password-encrypted backups and optionally store them in your private Google Drive application-data folder. See the linked privacy notice for local storage, network requests, app permissions and backup details.
 

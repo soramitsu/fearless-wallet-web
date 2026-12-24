@@ -153,16 +153,6 @@
       "count": 1
     },
     {
-      "path": "src/components/QR.vue",
-      "source": "background: '#FFFFFF',",
-      "count": 1
-    },
-    {
-      "path": "src/components/QR.vue",
-      "source": "foreground: '#0A0C1B',",
-      "count": 1
-    },
-    {
       "path": "src/components/Row.vue",
       "source": "if (props.icon === 'check') return '#00ee77';",
       "count": 1

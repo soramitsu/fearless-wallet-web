@@ -1,7 +1,7 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { describe, expect, it, vi } from 'vitest';
 const encode = vi.hoisted(() => vi.fn());
-vi.mock('qrcode', () => ({ default: { toDataURL: encode } }));
+vi.mock('@/util/qrCode', () => ({ drawQRCode: encode }));
 import QR from '@/components/QR.vue';
 
 describe('QR account consistency', () => {

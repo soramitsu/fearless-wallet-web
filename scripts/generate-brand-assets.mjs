@@ -80,7 +80,6 @@ export const SOURCE_MARKS = [
 // Icon-sprite names that other code refers to; each is a copy of a mark.
 export const ALIASES = {
   'src/assets/icons/fw-logo.svg': 'fearless-crest.svg',
-  'src/assets/icons/logo-qr.svg': 'crest-badge.svg',
   'src/assets/icons/wallet-logo.svg': 'crest-badge.svg',
   'src/assets/icons/wallet-logo-transaction.svg': 'crest-badge.svg',
 };

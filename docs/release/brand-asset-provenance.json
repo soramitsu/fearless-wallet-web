@@ -179,10 +179,6 @@
       "master": "fearless-crest.svg",
       "sha256": "0dddb03fc97971d0c9226e6ed052565dfe52e75681b1df99f5b3c356f75bede5"
     },
-    "src/assets/icons/logo-qr.svg": {
-      "master": "crest-badge.svg",
-      "sha256": "7bb8f75f8df17f72b36fe783bf5f35f31f7d9e53b1025b7d8fe2ae42824e240c"
-    },
     "src/assets/icons/wallet-logo.svg": {
       "master": "crest-badge.svg",
       "sha256": "7bb8f75f8df17f72b36fe783bf5f35f31f7d9e53b1025b7d8fe2ae42824e240c"

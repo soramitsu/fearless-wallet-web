@@ -18,7 +18,7 @@ const mocks = vi.hoisted(() => ({
 }));
 vi.mock('@/helpers', async (importOriginal) => ({ ...(await importOriginal<object>()), setClipboard: mocks.copy }));
 vi.mock('file-saver', () => ({ saveAs: mocks.save }));
-vi.mock('qrcode', () => ({ default: { toDataURL: mocks.encode } }));
+vi.mock('@/util/qrCode', () => ({ drawQRCode: mocks.encode }));
 vi.mock('@/helpers/numbers', async (importOriginal) => ({ ...(await importOriginal<object>()), addNumbers: () => '1.1' }));
 vi.mock('@/helpers/currencies', async (importOriginal) => ({ ...(await importOriginal<object>()), getUtilityAsset: () => ({ symbol: 'DOT' }) }));
 vi.mock('@/util/BaseApi', () => ({

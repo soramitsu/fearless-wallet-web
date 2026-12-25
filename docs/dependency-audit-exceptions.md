@@ -25,6 +25,12 @@ for a local build without provider keys or `yarn lint:webext:firefox` for
 the provider-configured bundle. Revisit the pin when both parents support
 a patched version directly.
 
+## Browser wallet 4.2.14
+
+The extension now pins Axios 1.22.0 to address
+[GHSA-26pv-57r2-4g6r](https://github.com/advisories/GHSA-26pv-57r2-4g6r).
+The same version applies to the direct dependency and the Yarn resolution.
+
 ## Advisories of 23 December 2026
 
 Both audits failed on advisories published that day, and one published in

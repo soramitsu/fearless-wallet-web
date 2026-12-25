@@ -41,6 +41,10 @@ type Negative = {
   parsed?: { class: string; curve_id: number };
 };
 
+// Taira as it will be on data model 5, as the ledger of 22 December 2026 was; SORA Nexus as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'taira'));
+
 // hyperledger-iroha/iroha fixtures/account/id_commitment_vectors.json, copied byte for byte.
 const vectors = JSON.parse(
   readFileSync(resolve(__dirname, '../fixtures/iroha/account-id-commitment-vectors.json'), 'utf8')
@@ -50,7 +54,7 @@ const vectors = JSON.parse(
   negative: Negative[];
 };
 
-// An account of the live Taira ledger and its recorded key, read from GET /v1/accounts on 2026-12-23.
+// An account of the Taira ledger of 22 December 2026 and its recorded key, read from GET /v1/accounts the next day.
 const LIVE_TAIRA_ACCOUNT = {
   address: 'testQﾏｽjｺaｲヰ3ﾘYJzySdｴｺﾇﾒｸKjｱﾐﾄｼfkｴﾃcMSuiVヰ3jAAｼﾑﾀﾊｦDPﾀmykﾏNｳｸusLCCHMY',
   publicKeyHex: '28d8e89aedb292a7e5e4b5494122653600f27e9fe8d7ed9eb8800c5b9259b7d2',

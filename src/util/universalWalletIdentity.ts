@@ -139,7 +139,7 @@ function validateUniversalWalletPublicAccount(account: UniversalWalletPublicAcco
     errors.add('invalidEcosystem');
   }
   // ML-DSA keys, and the addresses of data model 4 that embed them, are oversized. Only admit such a descriptor if
-  // its checksummed address belongs to this exact key on its own network, now or before the network changed format.
+  // its checksummed address belongs to this exact key on its own network, in the present or the other format.
   const extended = account.ecosystem === WalletEcosystem.Iroha &&
     (account.address?.length > 256 || (account.publicKeyHex?.length ?? 0) > 260);
   if (extended) {
@@ -147,7 +147,7 @@ function validateUniversalWalletPublicAccount(account: UniversalWalletPublicAcco
       const network = resolveCanonicalIrohaAddressNetwork(account.chainId);
       const { address, publicKeyHex = '' } = account;
       if (!/^[0-9a-f]+$/.test(publicKeyHex) || !irohaAddressBelongsTo(address, publicKeyHex)) errors.add('invalidPublicKeyHex');
-      if (!['current', 'retired'].includes(irohaAddressFormat(address, network) ?? '')) errors.add('invalidAddress');
+      if (!irohaAddressFormat(address, network)) errors.add('invalidAddress');
     } catch {
       errors.add('invalidAddress');
     }

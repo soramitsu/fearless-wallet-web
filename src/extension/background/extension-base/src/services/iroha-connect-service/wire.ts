@@ -14,9 +14,9 @@ import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 // `javascript/iroha_js/src/connect.browser.js` and `crates/iroha_torii_shared/examples/connect_wallet.rs`.
 //
 // The ledger's data model fixes the key agreement, so the link's network picks it and nothing in a frame can change it:
-// - data model 4 (SORA Nexus): X25519, and the approval names the account, whose address holds its key;
-// - data model 5 (Taira): ML-KEM-768, and the approval also carries the account's key, because the address no longer
-//   holds it (specs/account_id_commitment.md, section 6.4).
+// - data model 4 (both pinned ledgers today): X25519, and the approval names the account, whose address holds its key;
+// - data model 5 (no pinned ledger yet): ML-KEM-768, and the approval also carries the account's key, because the
+//   address no longer holds it (specs/account_id_commitment.md, section 6.4).
 
 export type IrohaConnectNetwork = 'taira' | 'nexus';
 export type IrohaConnectBinaryInput = Uint8Array | ArrayBuffer | ArrayBufferView;

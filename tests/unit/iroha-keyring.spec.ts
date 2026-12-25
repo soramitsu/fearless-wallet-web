@@ -13,7 +13,6 @@ type Vector = {
         publicKeyHex: string;
         canonicalHex: string;
         i105: string;
-        retired: { canonicalHex: string; i105: string };
       };
       nexus: {
         publicKeyHex: string;
@@ -48,8 +47,8 @@ describe('Iroha SLIP-0010 key derivation', () => {
         });
       }
       expect(iroha.taira.publicKeyHex).toBe(iroha.nexus.publicKeyHex);
-      // One key: SORA Nexus still names the account by it, Taira by its commitment.
-      expect(iroha.taira.retired.canonicalHex).toBe(iroha.nexus.canonicalHex);
+      // One key: both networks name the account by it.
+      expect(iroha.taira.canonicalHex).toBe(iroha.nexus.canonicalHex);
     }
   });
 

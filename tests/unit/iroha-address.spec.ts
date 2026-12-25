@@ -9,6 +9,7 @@ import {
   IrohaAddressError,
   isIrohaI105Address,
   parseIrohaI105Address,
+  presentIrohaAddress,
   resolveCanonicalIrohaAddressNetwork,
   type IrohaAddressErrorCode,
 } from '@/util/iroha';
@@ -19,8 +20,6 @@ type IrohaNetworkVector = {
   canonicalHex: string;
   chainDiscriminant: number;
   i105: string;
-  /** The same key's address on Taira before it moved to data model 5. */
-  retired?: { canonicalHex: string; i105: string };
 };
 
 type Vector = {
@@ -76,12 +75,14 @@ describe('Iroha I105 address codec', () => {
     for (const vector of fixture.vectors) {
       const { taira, nexus } = vector.expected.iroha;
 
-      expect(getIrohaCanonicalHex(taira.publicKeyHex, 5)).toBe(taira.canonicalHex);
+      expect(getIrohaCanonicalHex(taira.publicKeyHex, 4)).toBe(taira.canonicalHex);
       expect(getIrohaCanonicalHex(nexus.publicKeyHex, 4)).toBe(nexus.canonicalHex);
       expect(encodeIrohaI105Address(taira.publicKeyHex, 'taira')).toBe(taira.i105);
       expect(encodeIrohaI105Address(nexus.publicKeyHex, 'nexus')).toBe(nexus.i105);
-      expect(encodeIrohaI105Address(taira.publicKeyHex, 'taira', 4)).toBe(taira.retired?.i105);
-      expect(errorCodeOf(() => parseIrohaI105Address(taira.retired!.i105, 'taira'))).toBe('ERR_INVALID_NORM_VERSION');
+      for (const network of ['taira', 'nexus'] as const) {
+        const newer = encodeIrohaI105Address(taira.publicKeyHex, network, 5);
+        expect(errorCodeOf(() => parseIrohaI105Address(newer, network))).toBe('ERR_INVALID_NORM_VERSION');
+      }
     }
   });
 
@@ -93,9 +94,10 @@ describe('Iroha I105 address codec', () => {
         chainDiscriminant: taira.chainDiscriminant,
         network: 'taira',
         canonicalHex: taira.canonicalHex,
-        dataModel: 5,
+        dataModel: 4,
         accountClass: 'single',
         algorithm: 'ed25519',
+        publicKeyHex: taira.publicKeyHex,
         i105: taira.i105,
       });
       expect(parseIrohaI105Address(nexus.i105, 'nexus')).toEqual({
@@ -202,5 +204,24 @@ describe('Iroha I105 address codec', () => {
     expect(errorCodeOf(() => parseIrohaI105Address(encodeIrohaI105CanonicalHex(`${valid}00`, 'nexus')))).toBe(
       'ERR_UNEXPECTED_TRAILING_BYTES'
     );
+  });
+
+  it('shows the live address of an account that 4.2.13 saved in the format of data model 5', () => {
+    // As 4.2.13 wrote them for the golden mnemonics.
+    const saved = [
+      'testQﾌｹﾛ3ﾁwMﾘJPTﾉyk5ﾗDﾅｴxｳW9RﾐdEDjZyﾇ3ｼﾘﾂLfbﾘijｺcxyヱr8Sc8ﾖnjujf4KGWM1',
+      'testQｹaAdoexHヰXfKｵﾜVｴヱxﾏuAｦTM9ｼｾﾄ28XｱSｷpﾈSﾇﾛtvﾄﾃﾒﾇ6GiFVKｳpnｦﾛﾉr5QC54C',
+    ];
+    const [first, second] = fixture.vectors.map(({ expected }) => expected.iroha.taira);
+
+    for (const [index, { publicKeyHex, i105 }] of [first, second].entries()) {
+      expect(presentIrohaAddress({ address: saved[index], publicKeyHex }, 'taira')).toBe(i105);
+      expect(presentIrohaAddress({ address: i105, publicKeyHex }, 'taira')).toBe(i105);
+      expect(presentIrohaAddress({ address: i105 }, 'taira')).toBe(i105);
+    }
+    // A saved address of data model 5 names no key, and one of another key is not this account's.
+    expect(presentIrohaAddress({ address: saved[0] }, 'taira')).toBeUndefined();
+    expect(presentIrohaAddress({ address: saved[0], publicKeyHex: second.publicKeyHex }, 'taira')).toBeUndefined();
+    expect(presentIrohaAddress({ address: saved[0], publicKeyHex: first.publicKeyHex }, 'nexus')).toBeUndefined();
   });
 });

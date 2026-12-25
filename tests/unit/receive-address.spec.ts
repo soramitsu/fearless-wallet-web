@@ -1,5 +1,6 @@
 import { base58Encode, encodeAddress } from '@polkadot/util-crypto';
 import { Address } from '@ton/core';
+import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { EVM_ADDRESS, SUBSTRATE_ADDRESS, TON_ADDRESS } from '../fixtures/legacy-305/generate';
 import type { NetworkJson } from '@extension-base/types';
 import type { SelectedWallet } from '@/stores/accounts/types';
@@ -131,6 +132,22 @@ describe('the receiving address for a network', () => {
     expect(receive(`${raw}:extra`)).toBe('');
     expect(receive(`0extra:${raw.split(':')[1]}`)).toBe('');
     expect(receive(`256:${raw.split(':')[1]}`)).toBe('');
+  });
+
+  it('shows the live Taira address of an account that 4.2.13 saved in the format of data model 5', () => {
+    const { publicKeyHex, i105 } = vectors.vectors[0].expected.iroha.taira;
+    const saved = 'testQﾌｹﾛ3ﾁwMﾘJPTﾉyk5ﾗDﾅｴxｳW9RﾐdEDjZyﾇ3ｼﾘﾂLfbﾘijｺcxyヱr8Sc8ﾖnjujf4KGWM1';
+    const taira = network('iroha', UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId);
+    const account = accountWith(WalletEcosystem.Iroha, saved, taira.chainId);
+    const member = account.universalWallet.publicAccounts.at(-1)!;
+
+    // On its own the saved address names no key, so there is nothing to show.
+    expect(receiveAddressForNetwork(wallet, account, taira)).toBe('');
+    expect(receiveAddressForNetwork({ ...wallet, irohaAddress: saved, irohaPublicKeyHex: publicKeyHex }, undefined, taira)).toBe(i105);
+    member.publicKeyHex = publicKeyHex;
+    expect(receiveAddressForNetwork(wallet, account, taira)).toBe(i105);
+    member.publicKeyHex = '11'.repeat(32);
+    expect(receiveAddressForNetwork(wallet, account, taira)).toBe('');
   });
 
   it('uses the requested Iroha discriminant and rejects unrecognized chains', () => {

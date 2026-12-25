@@ -3,7 +3,7 @@ import { resolve } from 'node:path';
 
 import { getNativeBinding } from '@/util/irohaSdkBrowserBinding';
 import { getNativeBinding as getNativeBindingV5 } from '@/util/irohaSdkBrowserBindingV5';
-import { getIrohaCanonicalHex } from '@/util/iroha';
+import { encodeIrohaI105Address, getIrohaCanonicalHex } from '@/util/iroha';
 import { irohaSdk } from '@/util/irohaSdk';
 import {
   addIrohaQuantities,
@@ -14,15 +14,28 @@ import {
 } from '@/util/irohaQuantity';
 import { IROHA_TRANSACTION_WIRES, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
-type Account = { i105: string; canonicalHex: string; publicKeyHex: string; retired?: { i105: string; canonicalHex: string } };
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
+type Address = { i105: string; canonicalHex: string };
+type Account = Address & { publicKeyHex: string; retired?: Address };
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
-  vectors: Array<{ expected: { iroha: { nexus: Account; taira: Account } } }>;
+  vectors: Array<{ expected: { iroha: Record<'nexus' | 'taira', Account> } }>;
 };
 
-const [SENDER, RECIPIENT] = fixture.vectors.map(({ expected }) => expected.iroha);
+const [SENDER, RECIPIENT] = fixture.vectors.map(({ expected: { iroha: { nexus, taira } } }): Record<'nexus' | 'taira', Account> => ({
+  taira,
+  nexus: {
+    publicKeyHex: nexus.publicKeyHex,
+    canonicalHex: getIrohaCanonicalHex(nexus.publicKeyHex, 5),
+    i105: encodeIrohaI105Address(nexus.publicKeyHex, 'nexus', 5),
+    retired: nexus,
+  },
+}));
 const NETWORKS = [
-  { network: 'taira', other: 'nexus', binding: getNativeBindingV5() },
-  { network: 'nexus', other: 'taira', binding: getNativeBinding() },
+  { network: 'taira', other: 'nexus', binding: getNativeBinding() },
+  { network: 'nexus', other: 'taira', binding: getNativeBindingV5() },
 ] as const;
 const hex = (value: Uint8Array) => `0x${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 

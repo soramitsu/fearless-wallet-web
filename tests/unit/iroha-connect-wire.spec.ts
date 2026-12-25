@@ -30,6 +30,10 @@ import relayFrames from '../fixtures/iroha-connect/relay_frames_v1.json';
 import sessionVectors from '../fixtures/iroha-connect/session_vectors.json';
 import signResult from '../fixtures/iroha-connect/sign_result_ok_v1.json';
 
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
 const TAIRA = IROHA_CONNECT_PROFILES.taira;
 const NEXUS = IROHA_CONNECT_PROFILES.nexus;
 const TOKEN = toBase64Url(new Uint8Array(32).fill(0x55));
@@ -40,7 +44,7 @@ type LinkFields = Record<string, string | null>;
 
 const makeLink = (overrides: LinkFields = {}, scheme = 'iroha', network: IrohaConnectNetwork = 'taira') => {
   const profile = IROHA_CONNECT_PROFILES[network];
-  const preview = network === 'taira'
+  const preview = network === 'nexus'
     ? createConnectSessionPreviewV5({ networkId: NetworkIdV5.parse(profile.networkId!), node: profile.toriiBaseUrl })
     : createConnectSessionPreview({ networkId: NetworkId.parse(profile.networkId!), node: profile.toriiBaseUrl });
   const fields: LinkFields = {
@@ -81,7 +85,7 @@ describe('IrohaConnect current v1 wire', () => {
 
     expect(parsed).toMatchObject({
       network: 'taira',
-      kem: 'ml-kem-768',
+      kem: 'x25519',
       networkId: TAIRA.networkId,
       networkPrefix: TAIRA.networkPrefix,
       node: 'https://taira.sora.org',
@@ -100,14 +104,14 @@ describe('IrohaConnect current v1 wire', () => {
 
   it('binds Minamoto sessions to the mainnet genesis, address prefix and Torii host', () => {
     expect(parseIrohaConnectUri(makeLink({}, 'iroha', 'nexus').uri)).toMatchObject({
-      network: 'nexus', kem: 'x25519', networkPrefix: 753, node: 'https://minamoto.sora.org',
+      network: 'nexus', kem: 'ml-kem-768', networkPrefix: 753, node: 'https://minamoto.sora.org',
     });
     expect(errorCode(() => parseIrohaConnectUri(makeLink({ node: TAIRA.toriiBaseUrl }, 'iroha', 'nexus').uri)))
       .toBe('iroha_connect_wrong_node');
   });
 
   it('takes the key agreement from the network, never from the link', () => {
-    expect([TAIRA.kem, NEXUS.kem]).toEqual(['ml-kem-768', 'x25519']);
+    expect([TAIRA.kem, NEXUS.kem]).toEqual(['x25519', 'ml-kem-768']);
     const taira = makeLink();
     const nexus = makeLink({}, 'iroha', 'nexus');
     const key = ({ preview }: typeof taira) => toBase64Url(preview.appKeyPair.publicKey);
@@ -123,14 +127,13 @@ describe('IrohaConnect current v1 wire', () => {
     }
 
     // An ML-KEM key whose coefficients are not reduced is no key, although the session ID binds it.
-    const noncanonical = taira.preview.appKeyPair.publicKey.slice();
+    const noncanonical = nexus.preview.appKeyPair.publicKey.slice();
     noncanonical.set([0xff, 0xff, 0xff]);
     const sid = deriveIrohaConnectSessionId(
-      'ml-kem-768', NetworkId.parse(TAIRA.networkId!).toBytes(), noncanonical, taira.preview.nonce
+      'ml-kem-768', NetworkId.parse(NEXUS.networkId!).toBytes(), noncanonical, nexus.preview.nonce
     );
-    expect(errorCode(() => parseIrohaConnectUri(
-      makeLink({ app_pk: toBase64Url(noncanonical), nonce: toBase64Url(taira.preview.nonce), sid: toBase64Url(sid) }).uri
-    ))).toBe('iroha_connect_invalid_link');
+    const fields = { app_pk: toBase64Url(noncanonical), nonce: toBase64Url(nexus.preview.nonce), sid: toBase64Url(sid) };
+    expect(errorCode(() => parseIrohaConnectUri(makeLink(fields, 'iroha', 'nexus').uri))).toBe('iroha_connect_invalid_link');
   });
 
   it('refuses links that are not exact current Taira wallet invitations', () => {
@@ -171,14 +174,14 @@ describe('IrohaConnect current v1 wire', () => {
 
   it('decodes the Open frame captured from the live Taira relay', () => {
     const sidBytes = Uint8Array.from(Buffer.from(`${openCapture.sid.replace(/-/gu, '+').replace(/_/gu, '/')}=`, 'base64'));
-    // Captured before Taira restarted with data model 5: the frames SORA Nexus still relays.
-    const kem = 'x25519' as const;
+    const { kem } = TAIRA;
     const frame = decodeIrohaConnectFrame(hex(openCapture.frameHex), { sidBytes, kem });
 
     expect(frame).toMatchObject({ kind: 'control', direction: 'app-to-wallet', sequence: 1 });
     if (frame.kind !== 'control' || frame.control.type !== 'open') throw new Error('expected Open');
     expect(Buffer.from(frame.control.appPublicKey).toString('hex')).toBe(openCapture.appPublicKeyHex);
     expect(Buffer.from(frame.control.networkIdBytes).toString('hex')).toBe(openCapture.networkIdHex);
+    expect(openCapture.networkIdHex).toBe(Buffer.from(NetworkId.parse(TAIRA.networkId!).toBytes()).toString('hex'));
     expect(frame.control.appMeta).toEqual(openCapture.appMeta);
     expect(frame.control.permissions).toEqual(openCapture.permissions);
     expect(() => decodeIrohaConnectFrame(hex(openCapture.frameHex), { sidBytes: new Uint8Array(32).fill(1), kem })).toThrow(

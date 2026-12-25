@@ -530,6 +530,7 @@ export class IrohaConnectService {
         networkPrefix: session.parsed.networkPrefix,
         authority: account.address,
         signingPublicKeyHex: account.publicKeyHex,
+        now: this.now(),
       });
     } catch (error) {
       const code = error instanceof IrohaConnectTransactionError ? error.code : 'invalid_transaction';
@@ -541,9 +542,12 @@ export class IrohaConnectService {
     }
 
     const createdAt = this.now();
-    const expiresAt = createdAt + SIGNING_REQUEST_TTL_MS;
+    const { bridge, creationTimeMs, ttlMs } = reviewed.review;
+    // Nobody approves a bridge transfer that the ledger already refuses as too old.
+    const transactionExpiry = bridge ? Number(creationTimeMs) + Number(ttlMs) : Infinity;
+    const expiresAt = Math.min(createdAt + SIGNING_REQUEST_TTL_MS, transactionExpiry);
     const requestId = this.makeRequestId();
-    const timer = this.setTimer(() => this.expirePendingRequest(requestId), SIGNING_REQUEST_TTL_MS);
+    const timer = this.setTimer(() => this.expirePendingRequest(requestId), expiresAt - createdAt);
     this.pendingSignature = {
       accountId: account.address,
       expiresAt,

@@ -30,7 +30,7 @@ import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
-import { encodeIrohaI105CanonicalHex, retiredIrohaAddress } from '@/util/iroha';
+import { encodeIrohaI105Address, encodeIrohaI105CanonicalHex } from '@/util/iroha';
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { WalletEcosystem } from '@/interfaces';
 
@@ -43,18 +43,22 @@ const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal
     expected: {
       iroha: {
         nexus: { i105: string; publicKeyHex: string };
-        taira: { i105: string; publicKeyHex: string; retired?: { i105: string } };
+        taira: { publicKeyHex: string };
       };
     };
   }>;
 };
 
 const MNEMONIC = fixture.vectors[0].mnemonic;
-const TAIRA_ACCOUNT_ID = fixture.vectors[0].expected.iroha.taira.i105;
 const IROHA_PUBLIC_KEY = fixture.vectors[0].expected.iroha.taira.publicKeyHex;
-const TAIRA_COUNTERPARTY = fixture.vectors[1].expected.iroha.taira.i105;
-const NEXUS_COUNTERPARTY = fixture.vectors[1].expected.iroha.nexus.i105;
 const OTHER_PUBLIC_KEY = fixture.vectors[1].expected.iroha.taira.publicKeyHex;
+const TAIRA_ACCOUNT_ID = encodeIrohaI105Address(IROHA_PUBLIC_KEY, 'taira');
+const TAIRA_COUNTERPARTY = encodeIrohaI105Address(OTHER_PUBLIC_KEY, 'taira');
+const NEXUS_COUNTERPARTY = fixture.vectors[1].expected.iroha.nexus.i105;
+// This file also runs with Taira on data model 5: iroha-background-transfer-dm5.spec.ts.
+const TAIRA_DATA_MODEL: number = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.transactionWire.dataModelVersion;
+const ON_DATA_MODEL_5 = TAIRA_DATA_MODEL === 5;
+const OTHER_DATA_MODEL = ON_DATA_MODEL_5 ? 4 : 5;
 const STORED_ACCOUNT = 'stored-substrate-account';
 const TAIRA_CHAIN_ID = 'fc56984b-2be7-431d-840e-21514d1883f0';
 const TAIRA_XOR_ASSET_ID = '6TEAJqbb8oEPmLncoNiMRbLEK6tw';
@@ -268,17 +272,17 @@ describe('background Iroha transfer', () => {
 
   it('refuses a recipient address in another format of the network, before the phrase is read', async () => {
     const digest = 'ab'.repeat(48);
-    const retired = retiredIrohaAddress(OTHER_PUBLIC_KEY, 'taira')!;
+    const other = encodeIrohaI105Address(OTHER_PUBLIC_KEY, 'taira', OTHER_DATA_MODEL);
     const nexus = (hex: string) => encodeIrohaI105CanonicalHex(hex, 'nexus');
+    // Multisig and protocol accounts exist on data model 5, but the wallet has no reviewed way to pay them.
+    const shared = ON_DATA_MODEL_5 ? 'iroha_recipient_algorithm_unavailable' : 'iroha_recipient_address_newer';
 
-    expect(retired).toBe(fixture.vectors[1].expected.iroha.taira.retired!.i105);
     for (const [networkKey, assetId, to, code] of [
-      ['Taira', TAIRA_XOR_ASSET_ID, retired, 'iroha_recipient_address_retired'],
+      ['Taira', TAIRA_XOR_ASSET_ID, other, ON_DATA_MODEL_5 ? 'iroha_recipient_address_retired' : 'iroha_recipient_address_newer'],
       // SORA Nexus has not changed its format: an address of the next one is not a mistyped address.
       ['Nexus', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id, nexus(`0x0401${digest}`), 'iroha_recipient_address_newer'],
-      // Multisig and protocol accounts exist, but the wallet has no reviewed way to pay them.
-      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x0c00${digest}`, 'taira'), 'iroha_recipient_algorithm_unavailable'],
-      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x1400${digest}`, 'taira'), 'iroha_recipient_algorithm_unavailable'],
+      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x0c00${digest}`, 'taira'), shared],
+      ['Taira', TAIRA_XOR_ASSET_ID, encodeIrohaI105CanonicalHex(`0x1400${digest}`, 'taira'), shared],
     ] as const) {
       const state = createState();
 
@@ -287,7 +291,7 @@ describe('background Iroha transfer', () => {
     }
   });
 
-  it('refuses a recipient whose key suite it does not know before it signs', async () => {
+  it.runIf(ON_DATA_MODEL_5)('refuses a recipient whose key suite it does not know before it signs', async () => {
     const { client, submitted } = scriptedTorii();
     const codec = { buildAndSignTransfer: vi.fn() };
     const to = encodeIrohaI105CanonicalHex(`0x0463${'ab'.repeat(48)}`, 'taira');
@@ -298,19 +302,27 @@ describe('background Iroha transfer', () => {
     expect(submitted).toHaveLength(0);
   });
 
-  it('signs with the new address of a wallet that stored only its address from before the reset', async () => {
-    const retired = retiredIrohaAddress(IROHA_PUBLIC_KEY, 'taira')!;
+  it('signs with the present address of a wallet that stored its address in the other format', async () => {
+    const irohaAddress = encodeIrohaI105Address(IROHA_PUBLIC_KEY, 'taira', OTHER_DATA_MODEL);
     const state = createState();
+    const stored = (meta: Record<string, string>) =>
+      vi.mocked(state.keyringService.getAllAccounts).mockReturnValue([
+        { address: STORED_ACCOUNT, meta: { irohaAddress, ...meta, walletEcosystem: WalletEcosystem.Iroha } },
+      ] as never);
 
-    vi.mocked(state.keyringService.getAllAccounts).mockReturnValue([
-      { address: STORED_ACCOUNT, meta: { irohaAddress: retired, walletEcosystem: WalletEcosystem.Iroha } },
-    ] as never);
-    for (const from of [TAIRA_ACCOUNT_ID, STORED_ACCOUNT]) {
-      expect(prepareIrohaTransfer(transferParams(state, { from }))).toMatchObject({
-        source: { irohaAddress: TAIRA_ACCOUNT_ID, publicKeyHex: IROHA_PUBLIC_KEY },
-        sourceAssetId: `${TAIRA_XOR_ASSET_ID}#${TAIRA_ACCOUNT_ID}`,
-      });
+    // An address of data model 4 holds its key. One of data model 5, which 4.2.13 wrote for Taira, needs the stored key.
+    for (const meta of [{ irohaPublicKeyHex: IROHA_PUBLIC_KEY }, ...(ON_DATA_MODEL_5 ? [{}] : [])]) {
+      stored(meta);
+      for (const from of [TAIRA_ACCOUNT_ID, STORED_ACCOUNT]) {
+        expect(prepareIrohaTransfer(transferParams(state, { from }))).toMatchObject({
+          source: { irohaAddress: TAIRA_ACCOUNT_ID, publicKeyHex: IROHA_PUBLIC_KEY },
+          sourceAssetId: `${TAIRA_XOR_ASSET_ID}#${TAIRA_ACCOUNT_ID}`,
+        });
+      }
     }
+    if (ON_DATA_MODEL_5) return;
+    stored({});
+    expect(() => prepareIrohaTransfer(transferParams(state, { from: STORED_ACCOUNT }))).toThrow();
   });
 
   it('rejects an increased or missing approved fee before signing or submitting', async () => {
@@ -478,14 +490,15 @@ describe('background Iroha transfer', () => {
   });
 
   // On data model 5 the first transaction of an account also pays for writing its key to the ledger. A cap without that
-  // gas is refused before the key is written, so the account could never pay.
+  // gas is refused before the key is written, so the account could never pay. On data model 4 there is no such record.
   it.each(['absent', 'no account'] as const)('prices the key record of an account that never signed: %s', async (keyRecord) => {
     const { client } = scriptedTorii({ keyRecord });
 
-    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client)).resolves.toBe('0.01715');
+    await expect(estimateIrohaTransferFee(transferParams(), getIrohaTransferFrameBytes, client))
+      .resolves.toBe(ON_DATA_MODEL_5 ? '0.01715' : '0.01');
   });
 
-  it('signs a fee cap that covers the key record of a first payment', async () => {
+  it.runIf(ON_DATA_MODEL_5)('signs a fee cap that covers the key record of a first payment', async () => {
     const { client } = scriptedTorii({ keyRecord: 'absent' });
     const buildAndSignTransfer = vi.fn(browserIrohaTransferCodec.buildAndSignTransfer);
     const send = (approvedMaxFee: string) => makeIrohaTransfer(
@@ -498,7 +511,7 @@ describe('background Iroha transfer', () => {
     expect(buildAndSignTransfer).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ maxFee: '0.01715' }));
   });
 
-  it('does not price an account whose state the node could not read', async () => {
+  it.runIf(ON_DATA_MODEL_5)('does not price an account whose state the node could not read', async () => {
     const { client, fetchFn } = scriptedTorii();
     const answer = fetchFn.getMockImplementation()!;
     fetchFn.mockImplementation(async (input, init) =>
@@ -534,8 +547,8 @@ describe('background Iroha transfer', () => {
       quoteIrohaTransfer(scriptedTorii({ ...script, ...overrides }).client, prepareIrohaTransfer(params), getIrohaTransferFrameBytes, Date.now());
     await expect(quote({})).resolves.toMatchObject({ fee: '0.01' });
     await expect(quote({ genesis: NETWORK_ID })).rejects.toThrow('iroha_network_reset');
-    // Its own genesis with Taira's data model: SORA Nexus has migrated and needs a wallet update.
-    await expect(quote({ capabilities: irohaNodeCapabilities('taira') })).rejects.toThrow('iroha_node_protocol_unsupported');
+    // Its own genesis with the next data model: SORA Nexus has migrated and needs a wallet update.
+    await expect(quote({ capabilities: { ...irohaNodeCapabilities('nexus'), data_model_version: 5 } })).rejects.toThrow('iroha_node_protocol_unsupported');
     await expect(quote({ fees: TAIRA_FEES })).rejects.toThrow('iroha_fee_estimation_unavailable');
     expect(() => prepareIrohaTransfer({ ...params, to: TAIRA_COUNTERPARTY })).toThrow();
   });
@@ -602,8 +615,8 @@ describe('background Iroha transfer', () => {
       'iroha_node_protocol_unsupported',
     ],
     [
-      'the pinned genesis under the data model of the other network',
-      { capabilities: { ...irohaNodeCapabilities(), data_model_version: irohaNodeCapabilities('nexus').data_model_version } },
+      'the pinned genesis under the other data model that the wallet speaks',
+      { capabilities: { ...irohaNodeCapabilities(), data_model_version: OTHER_DATA_MODEL } },
       'iroha_node_protocol_unsupported',
     ],
     ['a missing fee schedule', { fees: { fee_asset_id: TAIRA_XOR_ASSET_ID } }, 'iroha_fee_estimation_unavailable'],

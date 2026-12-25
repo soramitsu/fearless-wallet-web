@@ -1,14 +1,25 @@
 import { blake3 } from '@noble/hashes/blake3';
 import { sha256 } from '@noble/hashes/sha256';
-import type { BrowserFeePayment, BrowserTransactionMetadataValue } from '@iroha/iroha-js/transaction-codec';
 
+import {
+  BRIDGE_TON_TESTNET,
+  WIRE_ID_BRIDGE,
+  bridgeMessageError,
+  bridgeRecipient,
+  encodeBridgeExecutable,
+  encodeField,
+  type BridgeMessage,
+} from './bridgeTransfer';
+import { bytesEqual, concatBytes } from './wire';
+import type { BrowserFeePayment, BrowserTransactionMetadataValue } from '@iroha/iroha-js/transaction-codec';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { encodeIrohaI105Address, encodeIrohaI105CanonicalHex, irohaDataModel, parseIrohaAccountId } from '@/util/iroha';
 import { irohaSdk } from '@/util/irohaSdk';
 
 // A Connect `SignRequestTx` carries an unsigned transaction payload. The wallet signs its hash only after decoding
 // every signature-bound field into a review and proving the review is the payload: the decoded values are rebuilt
-// with the SDK's canonical builders and must reproduce the exact bytes. Anything the browser codec cannot rebuild
+// with the SDK's canonical builders and must reproduce the exact bytes. The one instruction the wallet writes itself is
+// the bridge transfer (bridgeTransfer.ts); the SDK still writes everything around it. Anything that cannot be rebuilt
 // (instructions that need the SDK's native decoder, proof attachments, foreign authorities) is refused, never signed.
 
 export type IrohaConnectTransactionErrorCode =
@@ -55,7 +66,7 @@ export interface IrohaConnectReviewContractCall {
 }
 
 export interface IrohaConnectTransactionReview {
-  kind: 'transfer' | 'contract-calls';
+  kind: 'transfer' | 'bridge' | 'contract-calls';
   authority: string;
   networkId: string;
   payloadBytes: number;
@@ -72,6 +83,15 @@ export interface IrohaConnectTransactionReview {
     quantity: string;
     destination: string;
   };
+  /** Taira locks the amount, and the bridge pays it out to the recipient on the other network. */
+  bridge?: {
+    network: 'ton-testnet';
+    asset: IrohaConnectReviewAsset;
+    quantity: string;
+    recipient: string;
+    /** The ledger refuses the transfer when the route has moved on to another revision. */
+    routeRevision: string;
+  };
   calls?: IrohaConnectReviewContractCall[];
 }
 
@@ -86,6 +106,8 @@ export interface IrohaConnectTransactionExpectation {
   networkPrefix: number;
   authority: string;
   signingPublicKeyHex: string;
+  /** The present time, for a transaction that must not be signed too early or too late. */
+  now?: number;
 }
 
 const MAX_PAYLOAD_BYTES = 1024 * 1024;
@@ -93,6 +115,9 @@ const MAX_REVIEW_TEXT = 512;
 const MAX_METADATA_TEXT = 2048;
 const MAX_ENTRIES = 64;
 const WIRE_ID_TRANSFER = 'iroha.transfer';
+const EXECUTABLE_FIELD = 3;
+const MAX_BRIDGE_TTL_MS = 3_600_000n;
+const MAX_CLOCK_SKEW_MS = 30_000n;
 const ASSET_DEFINITION_VERSION = 1;
 const BASE58_ALPHABET = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
 const UNSAFE_TEXT = /[\p{Cc}\p{Cf}\u2028\u2029]/gu;
@@ -119,9 +144,6 @@ const bytesToHex = (bytes: Uint8Array): string =>
   Array.from(bytes, (byte) => byte.toString(16).padStart(2, '0')).join('');
 
 const hexToBytes = (hex: string): Uint8Array => Uint8Array.from(hex.match(/../gu) ?? [], (pair) => parseInt(pair, 16));
-
-const bytesEqual = (left: Uint8Array, right: Uint8Array): boolean =>
-  left.length === right.length && left.every((byte, index) => byte === right[index]);
 
 const compactLengthSize = (value: bigint): number => {
   let size = 1;
@@ -182,7 +204,7 @@ class Reader {
     return invalid(`${this.label}.${label} length prefix is invalid`);
   }
 
-  /** The transfer instruction's frame container keeps a fixed u64 length prefix. */
+  /** An instruction's frame container keeps a fixed u64 length prefix. */
   readFieldU64(label: string): Uint8Array {
     const length = this.readU64(`${label}.length`);
     if (length > BigInt(this.remaining)) return invalid(`${this.label}.${label} is truncated`);
@@ -427,6 +449,7 @@ type DecodedExecutable =
       quantity: string;
       destination: string;
     }
+  | { kind: 'bridge'; message: BridgeMessage }
   | {
       kind: 'contract-calls';
       calls: Array<{
@@ -437,10 +460,12 @@ type DecodedExecutable =
       }>;
     };
 
-const readTransferInstruction = (archive: Uint8Array, networkPrefix: number): DecodedExecutable => {
+const readInstruction = (archive: Uint8Array, networkPrefix: number): DecodedExecutable => {
   const instruction = new Reader(archive, 'instruction');
   const wireId = readText(instruction.readField('wireId'), 'instruction.wireId');
-  if (wireId !== WIRE_ID_TRANSFER) {
+  // The bridge from Taira is the only one the wallet knows.
+  const isBridge = wireId === WIRE_ID_BRIDGE && networkPrefix === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainDiscriminant;
+  if (wireId !== WIRE_ID_TRANSFER && !isBridge) {
     return unsupported(`instruction ${sanitizeIrohaConnectReviewText(wireId, 96)} needs the native decoder`);
   }
   const container = new Reader(instruction.readField('frameContainer'), 'instruction.frameContainer');
@@ -449,8 +474,37 @@ const readTransferInstruction = (archive: Uint8Array, networkPrefix: number): De
   container.done();
   // NRT0 header: magic(4) version(2) schema(16) reserved(1) length(8) crc64(8) flags(1). The rebuild below checks
   // the schema hash, checksum and flags byte for byte.
-  if (frame.length < 40) invalid('transfer frame is truncated');
-  const transfer = new Reader(frame.subarray(40), 'transfer');
+  if (frame.length < 40) invalid('instruction frame is truncated');
+  const body = frame.subarray(40);
+
+  return isBridge ? readBridgeMessage(body) : readTransfer(body, networkPrefix);
+};
+
+const readU32Field = (bytes: Uint8Array, label: string): number => {
+  const reader = new Reader(bytes, label);
+  const value = reader.readU32('value');
+  reader.done();
+  return value;
+};
+
+const readBridgeMessage = (archive: Uint8Array): DecodedExecutable => {
+  const reader = new Reader(archive, 'bridge');
+  const networkTag = readU32Field(reader.readField('network'), 'bridge.network');
+  if (networkTag !== BRIDGE_TON_TESTNET) return unsupported(`bridge route ${networkTag} is not reviewable`);
+  const routeRevision = readU32Field(reader.readField('expectedRevision'), 'bridge.expectedRevision');
+  const quantity = readQuantity(reader.readField('amount'), 'bridge.amount');
+  const recipient = new Reader(reader.readField('recipient'), 'bridge.recipient');
+  reader.done();
+  const account = recipient.readFieldU64('account').slice();
+  recipient.done();
+  const message = { networkTag, routeRevision, quantity, account };
+  const error = bridgeMessageError(message);
+
+  return error ? invalid(error) : { kind: 'bridge', message };
+};
+
+const readTransfer = (archive: Uint8Array, networkPrefix: number): DecodedExecutable => {
+  const transfer = new Reader(archive, 'transfer');
   if (transfer.readU32('variant') !== 2) unsupported('only Transfer::Asset is reviewable');
   const body = new Reader(transfer.readField('body'), 'transfer.body');
   transfer.done();
@@ -496,8 +550,8 @@ const readExecutable = (archive: Uint8Array, networkPrefix: number): DecodedExec
   if (count === 0n || count > BigInt(MAX_ENTRIES)) invalid('executable has no or too many entries');
 
   if (variant === 0) {
-    if (count !== 1n) unsupported('instruction lists other than one asset transfer need the native decoder');
-    const decoded = readTransferInstruction(list.readField('[0]'), networkPrefix);
+    if (count !== 1n) unsupported('lists of several instructions need the native decoder');
+    const decoded = readInstruction(list.readField('[0]'), networkPrefix);
     list.done();
     return decoded;
   }
@@ -514,6 +568,27 @@ const readExecutable = (archive: Uint8Array, networkPrefix: number): DecodedExec
   }
   list.done();
   return { kind: 'contract-calls', calls };
+};
+
+/** The same payload with another executable. The SDK wrote every other field. */
+const withExecutable = (payload: Uint8Array, executable: Uint8Array): Uint8Array => {
+  const before = new Reader(payload, 'payload');
+  for (let index = 0; index < EXECUTABLE_FIELD; index += 1) before.readField(`[${index}]`);
+  const start = payload.length - before.remaining;
+  before.readField('executable');
+
+  return concatBytes(
+    payload.subarray(0, start),
+    encodeField(executable),
+    payload.subarray(payload.length - before.remaining)
+  );
+};
+
+/** A signature on a bridge transfer must not be usable long after, or long before, the person approved it. */
+const requireBridgeTime = (creationTimeMs: bigint, ttlMs: bigint | null, now: bigint): void => {
+  if (ttlMs === null || ttlMs === 0n || ttlMs > MAX_BRIDGE_TTL_MS) return invalid('bridge transfer has no short lifetime');
+  if (creationTimeMs > now + MAX_CLOCK_SKEW_MS) return invalid('bridge transfer was created in the future');
+  if (creationTimeMs + ttlMs <= now) return invalid('bridge transfer has expired');
 };
 
 const codecDetail = (error: unknown): string => {
@@ -564,33 +639,44 @@ export const reviewIrohaConnectTransaction = (
     nonce: nonce === null ? null : nonce.toString(),
   };
 
-  let rebuilt: Uint8Array;
+  const bridgeAsset = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset;
+  if (executable.kind === 'bridge') requireBridgeTime(creationTimeMs, ttlMs, BigInt(expected.now ?? Date.now()));
+
+  // What the SDK writes and validates. For a bridge transfer it is a plain transfer with the same surrounding fields.
+  let sdkPayload: Uint8Array;
   try {
-    rebuilt =
-      executable.kind === 'transfer'
-        ? sdk.buildBrowserTransferPayload({
-            ...common,
-            sourceAssetHoldingId: [executable.asset.definitionId, executable.sourceOwner, executable.scope]
-              .filter((part): part is string => part !== null)
-              .join('#'),
-            quantity: executable.quantity,
-            destinationAccountId: executable.destination,
-          })
-        : sdk.buildBrowserExecutableBatchPayload({
+    sdkPayload = new Uint8Array(
+      executable.kind === 'contract-calls'
+        ? sdk.buildBrowserExecutableBatchPayload({
             ...common,
             entries: executable.calls.map((call) => ({ kind: 'contractCall' as const, ...call })),
-          });
+          })
+        : sdk.buildBrowserTransferPayload({
+            ...common,
+            ...(executable.kind === 'transfer'
+              ? {
+                  sourceAssetHoldingId: [executable.asset.definitionId, executable.sourceOwner, executable.scope]
+                    .filter((part): part is string => part !== null)
+                    .join('#'),
+                  quantity: executable.quantity,
+                  destinationAccountId: executable.destination,
+                }
+              : { sourceAssetHoldingId: `${bridgeAsset.id}#${authority}`, quantity: '1', destinationAccountId: authority }),
+          })
+    );
   } catch (error) {
     return invalid(`payload is not canonical: ${codecDetail(error)}`);
   }
-  if (!bytesEqual(new Uint8Array(rebuilt), txBytes)) invalid('payload is not the canonical encoding of its fields');
+  const rebuilt =
+    executable.kind === 'bridge' ? withExecutable(sdkPayload, encodeBridgeExecutable(executable.message)) : sdkPayload;
+  if (!bytesEqual(rebuilt, txBytes)) invalid('payload is not the canonical encoding of its fields');
 
   let payloadHashHex: string;
   try {
     const signable = {
       networkId,
       networkPrefix: expected.networkPrefix,
-      payloadBytes: txBytes,
+      payloadBytes: sdkPayload,
       authority,
       signingPublicKey: expected.signingPublicKeyHex,
       signatureAlgorithm: 'ed25519' as const,
@@ -602,12 +688,11 @@ export const reviewIrohaConnectTransaction = (
       signingPublicKey: expected.signingPublicKeyHex,
     };
     const validate =
-      executable.kind === 'transfer' ? sdk.validateBrowserTransferSignable : sdk.validateBrowserExecutableBatchSignable;
+      executable.kind === 'contract-calls' ? sdk.validateBrowserExecutableBatchSignable : sdk.validateBrowserTransferSignable;
+    const hashOf = (payload: Uint8Array) => sdk.browserTransactionPayloadHashHex(payload, expected.networkPrefix);
     // The validator recomputes the hash from the bytes and refuses a mismatching assertion.
-    payloadHashHex = validate(
-      { ...signable, payloadHashHex: sdk.browserTransactionPayloadHashHex(txBytes, expected.networkPrefix) },
-      constraints
-    ).payloadHashHex;
+    const validated = validate({ ...signable, payloadHashHex: hashOf(sdkPayload) }, constraints).payloadHashHex;
+    payloadHashHex = executable.kind === 'bridge' ? hashOf(txBytes) : validated;
   } catch (error) {
     if (error instanceof IrohaConnectTransactionError) throw error;
     return invalid(`payload does not validate: ${codecDetail(error)}`);
@@ -639,6 +724,15 @@ export const reviewIrohaConnectTransaction = (
       scope: executable.scope,
       quantity: executable.quantity,
       destination: executable.destination,
+    };
+  } else if (executable.kind === 'bridge') {
+    const { message } = executable;
+    review.bridge = {
+      network: 'ton-testnet',
+      asset: { definitionId: bridgeAsset.id, symbol: bridgeAsset.symbol },
+      quantity: message.quantity,
+      recipient: bridgeRecipient(message),
+      routeRevision: String(message.routeRevision),
     };
   } else {
     review.calls = executable.calls.map((call) => ({

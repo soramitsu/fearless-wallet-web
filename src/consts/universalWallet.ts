@@ -60,10 +60,12 @@ const UNIVERSAL_WALLET_DERIVATION_PATHS = {
 // How a ledger writes account IDs and signed transactions, by data model. In 4 an account ID holds the public key. In 5
 // it is a commitment to the key, and a signed transaction carries the key beside the signature. Both report the same
 // schema hash, so a node's format is known only from its data model together with the pinned genesis of its network.
-const IROHA_TRANSACTION_WIRES = {
+type IrohaTransactionWire = Readonly<{ dataModelVersion: 4 | 5; signedTransactionSchemaHash: string }>;
+
+const IROHA_TRANSACTION_WIRES: Readonly<Record<4 | 5, IrohaTransactionWire>> = {
   4: { dataModelVersion: 4, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
   5: { dataModelVersion: 5, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
-} as const;
+};
 
 const UNIVERSAL_WALLET_IROHA_NETWORKS = {
   taira: {
@@ -71,10 +73,10 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
     chainId: 'fc56984b-2be7-431d-840e-21514d1883f0',
     chainDiscriminant: 369,
     toriiBaseUrl: 'https://taira.sora.org',
-    // Genesis hash of the deployed Taira ledger (2026-12-22 reset). Transfers are signed for this
-    // exact network and refused when the node reports another genesis; update it after a reset.
-    networkId: 'hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5',
-    transactionWire: IROHA_TRANSACTION_WIRES[5],
+    // Genesis hash of the ledger that taira.sora.org answers for (founded 2026-10-22, checked 2026-12-25). Transfers
+    // are signed for this exact network and refused when the node reports another genesis; update it after a reset.
+    networkId: 'hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774',
+    transactionWire: IROHA_TRANSACTION_WIRES[4],
     enabledByDefault: true,
     nativeAsset: {
       id: '6TEAJqbb8oEPmLncoNiMRbLEK6tw',

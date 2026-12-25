@@ -25,7 +25,7 @@ describe('Native wallet transfer bytes', () => {
     });
     const sha256 = createHash('sha256').update(result.signedTransaction).digest('hex');
     const expected = network === 'taira'
-      ? ['82553f5cc11e454fe7157cb4e62369c0445a687b40370dd5be09511964d0405b','b30ef0d29b10d8e0090e882a498f1fd07b808ce3edd19a4022c4289b74652efb']
+      ? ['dc851263d6f0b45626b82aa40475ca01a2e30beb455c72e78bd8410c3bf7ae38', '0d13b33099738791e497d16c64d90115d3ddab50abffff887821ffd3c6d4ccd5']
       : ['5162f631cd46186c28a235dab5323c380647e64cc5753a27779eecb1d09b384c', 'da852fde6ccab6a8b39c4afade04d37d71df4e6038bb8d43964aa0bf3a1dbf93'];
 
     expect([sha256, result.signedTransactionHashHex]).toEqual(expected);

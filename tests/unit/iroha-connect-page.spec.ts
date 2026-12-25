@@ -203,6 +203,32 @@ describe('IrohaConnect page', () => {
     expect(mocks.approveRequest).toHaveBeenCalledWith({ requestId: 'sign-1' });
   });
 
+  it('shows where a bridge transfer goes, with the whole recipient', async () => {
+    const wrapper = await mountPage();
+    const recipient = '0QDxAUFadQXDd3EXGa3TLF_EF66gMc9h3_aZ0j0zXNoIYfsW';
+
+    mocks.subscriber?.(
+      requestSnapshot({
+        ...baseReview,
+        kind: 'bridge',
+        metadata: null,
+        transfer: undefined,
+        bridge: { network: 'ton-testnet', asset: XOR, quantity: '12.375', recipient, routeRevision: '3' },
+      })
+    );
+    await nextTick();
+
+    expect(wrapper.get('[data-testid="iroha-connect-request-title"]').text()).toBe('Bridge 12.375 XOR to TON Testnet');
+    expect(wrapper.get('[data-testid="iroha-connect-bridge-recipient"]').text()).toBe(recipient);
+    const facts = wrapper.get('[data-testid="iroha-connect-review"]').findAll('dl > div').map((row) => row.text());
+    expect(facts).toEqual(expect.arrayContaining([
+      'Amount12.375 XOR', 'To networkTON Testnet', `To${recipient}`, 'Bridge route revision3', 'Max fee0.25 XOR',
+    ]));
+    expect(wrapper.get('[data-testid="iroha-connect-bridge-note"]').text()).toBe(
+      'Taira locks this XOR, and the bridge pays it out to the recipient on TON Testnet.'
+    );
+  });
+
   it('names a contract call by its entrypoint and shows its sponsor and gas bound', async () => {
     const wrapper = await mountPage();
 

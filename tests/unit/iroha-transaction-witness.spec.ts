@@ -1,14 +1,19 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
+import { createHash } from 'node:crypto';
 import { ed25519 } from '@noble/curves/ed25519';
 import { blake2b } from '@noble/hashes/blake2b';
 
 import { browserIrohaTransferCodec, getIrohaTransferFrameBytes } from '@extension-base/api/iroha/productionTransferCodec';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
-import { encodeIrohaI105CanonicalHex } from '@/util/iroha';
+import { encodeIrohaI105Address, encodeIrohaI105CanonicalHex, getIrohaCanonicalHex } from '@/util/iroha';
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { irohaSdk } from '@/util/irohaSdk';
+
+// Taira as it will be on data model 5, as the ledger of 22 December 2026 was; SORA Nexus as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'taira'));
 
 // The transaction format of data model 5: specs/account_id_commitment.md, section 5.2.
 type Admission = {
@@ -30,18 +35,20 @@ const accountOf = (id: string) => spec.positive.find(({ case_id }) => case_id ==
 const taira = UNIVERSAL_WALLET_IROHA_NETWORKS.taira;
 const [sender, recipient] = vectors.vectors;
 const key = sender.expected.iroha.taira.publicKeyHex;
+const addressOf = ({ expected }: typeof sender, network: 'taira' | 'nexus') =>
+  encodeIrohaI105Address(expected.iroha.taira.publicKeyHex, network);
 const hex = (value: Uint8Array) => Buffer.from(value).toString('hex');
 
 function transfer(network: 'taira' | 'nexus' = 'taira', overrides: { authority?: string; signingPublicKeyHex?: string } = {}) {
   const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[network];
-  const authority = overrides.authority ?? sender.expected.iroha[network].i105;
+  const authority = overrides.authority ?? addressOf(sender, network);
 
   return {
     amount: '0.5',
     authority,
     creationTimeMs: 1797033600000,
     derivationPath: sender.expected.iroha.derivationPath,
-    destinationAccountId: recipient.expected.iroha[network].i105,
+    destinationAccountId: addressOf(recipient, network),
     feeAssetDefinitionId: profile.nativeAsset.id,
     maxFee: '0.01',
     mnemonicOrSeed: sender.mnemonic,
@@ -84,7 +91,7 @@ describe('the authority witness of a signed transaction', () => {
     expect(hex(witness)).toBe(`0000000004000000002820${'00'.repeat(7)}${key}`);
     expect(hex(multisig)).toBe('00');
     // The payload holds the account ID, which commits to the key, and not the key.
-    expect(hex(payload)).toContain(sender.expected.iroha.taira.canonicalHex.slice(2));
+    expect(hex(payload)).toContain(getIrohaCanonicalHex(key, 5).slice(2));
     expect(hex(payload)).not.toContain(key);
 
     const digest = blake2b(payload, { dkLen: 32 });
@@ -95,6 +102,16 @@ describe('the authority witness of a signed transaction', () => {
     // The hash names the payload, so another copy with another witness is the same transaction.
     expect(irohaSdk(369).browserTransactionPayloadHashHex(payload, 369)).toBe(hex(digest));
     expect(signedTransactionHashHex).toMatch(/^[0-9a-f]{63}[13579bdf]$/u);
+  });
+
+  it('gives the bytes of the native wallets on the ledger of 22 December 2026', async () => {
+    const { signedTransaction, signedTransactionHashHex } = await browserIrohaTransferCodec.buildAndSignTransfer({
+      ...transfer(), networkId: 'hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5',
+    });
+
+    expect([createHash('sha256').update(signedTransaction).digest('hex'), signedTransactionHashHex]).toEqual([
+      '82553f5cc11e454fe7157cb4e62369c0445a687b40370dd5be09511964d0405b', 'b30ef0d29b10d8e0090e882a498f1fd07b808ce3edd19a4022c4289b74652efb',
+    ]);
   });
 
   it('is absent on SORA Nexus, whose accounts hold their key', async () => {

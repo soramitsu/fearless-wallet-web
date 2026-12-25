@@ -10,6 +10,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 import type { UntilShown } from '@extension-base/utils/onceShown';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { encodeIrohaI105Address, irohaDataModel } from '@/util/iroha';
 import { WalletEcosystem } from '@/interfaces';
 
 const journal = vi.hoisted(() => ({ saved: {} as Record<string, unknown>, fail: false }));
@@ -26,7 +27,11 @@ vi.mock('@extension-base/stores/Storage', () => ({
 
 const TAIRA = UNIVERSAL_WALLET_IROHA_NETWORKS.taira;
 const XOR = TAIRA.nativeAsset.id;
-const [sender, recipient] = vectors.vectors.map(({ expected }) => expected.iroha.taira);
+const [sender, recipient] = vectors.vectors.map(({ expected: { iroha: { taira: { publicKeyHex } } } }) => ({
+  publicKeyHex,
+  i105: encodeIrohaI105Address(publicKeyHex, 'taira'),
+  retired: encodeIrohaI105Address(publicKeyHex, 'taira', 4),
+}));
 const START = 1_792_674_000_000;
 /** Its time to live and the margin for the clocks. */
 const HOLD_MS = 120_000;
@@ -245,11 +250,12 @@ describe('an Iroha transfer whose outcome the user has not seen', () => {
     expect(submitted).toHaveLength(1);
   });
 
-  it('holds the account for a transfer recorded under its address from before the network changed format', async () => {
+  // This file also runs with Taira on data model 5: iroha-send-in-doubt-dm5.spec.ts.
+  it.runIf(irohaDataModel('taira') === 5)('holds the account for a transfer recorded under its address from before the network changed format', async () => {
     const { confirm, signed, submitted, torii } = wallet();
-    const retired = sender.retired.i105;
+    const retired = sender.retired;
     const record = { address: retired, network: 'taira', hash: `${'ab'.repeat(31)}a1`, createdAt: START };
-    const other = { ...record, address: recipient.retired.i105 };
+    const other = { ...record, address: recipient.retired };
 
     journal.saved = { irohaSendsInDoubt: {
       [JSON.stringify(['taira', retired])]: record, [JSON.stringify(['taira', other.address])]: other,

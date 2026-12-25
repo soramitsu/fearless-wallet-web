@@ -6,11 +6,15 @@ import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import FInput from '@/components/FInput.vue';
 import ValidatedInput from '@/components/ValidatedInput.vue';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
-import { encodeIrohaI105CanonicalHex } from '@/util/iroha';
+import { encodeIrohaI105Address } from '@/util/iroha';
 import EditAddressBook from '@/screens/wallet&asset/EditAddressBook.vue';
 import HistoryBook from '@/screens/wallet&asset/HistoryBook.vue';
 
 const storage = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn() }));
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
 vi.mock('@extension-base/stores/Storage', () => ({ storage }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ selectedWallet: { address: 'owner', isTon: false } }) }));
 vi.mock('@/stores/networks', () => ({ useNetworksStore: () => networks }));
@@ -33,7 +37,9 @@ const networks = {
 };
 const btc = 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr';
 const solana = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk';
-const { taira: { i105: taira, retired, canonicalHex: accountId }, nexus: { i105: nexus } } = vectors.vectors[0].expected.iroha;
+const { taira: { i105: taira, publicKeyHex }, nexus: { i105: retiredNexus } } = vectors.vectors[0].expected.iroha;
+const nexus = encodeIrohaI105Address(publicKeyHex, 'nexus');
+const newerTaira = encodeIrohaI105Address(publicKeyHex, 'taira', 5);
 const evm = '0x00000000000000000000000000000000000000ab';
 const ss58 = encodeAddress(new Uint8Array(32).fill(1), 42);
 const ton = Address.parseRaw('0:' + 'ab'.repeat(32));
@@ -90,8 +96,8 @@ describe('saved transfer recipients', () => {
   });
 
   it.each([
-    ['Taira Testnet', 'from before the network changed format', retired.i105],
-    ['SORA Nexus', 'in the format the network will move to', encodeIrohaI105CanonicalHex(accountId, 'nexus')],
+    ['SORA Nexus', 'from before the network changed format', retiredNexus],
+    ['Taira Testnet', 'in the format the network will move to', newerTaira],
   ])('keeps a saved %s contact %s, unchanged, but saves no new one', async (network, _case, address) => {
     storage.get.mockResolvedValue({ addressBook: { [network]: [{ name: 'Old friend', address }] } });
     const view = picker(network);
@@ -111,7 +117,8 @@ describe('saved transfer recipients', () => {
 
   it('never lists a contact of the other Iroha network', async () => {
     storage.get.mockResolvedValue({ addressBook: {
-      'Taira Testnet': [{ name: 'Mainnet', address: nexus }], 'SORA Nexus': [{ name: 'Testnet', address: taira }, { name: 'Old', address: retired.i105 }],
+      'Taira Testnet': [{ name: 'Mainnet', address: nexus }, { name: 'Old', address: retiredNexus }],
+      'SORA Nexus': [{ name: 'Testnet', address: taira }, { name: 'New', address: newerTaira }],
     } });
     for (const network of ['Taira Testnet', 'SORA Nexus']) {
       const view = picker(network);

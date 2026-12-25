@@ -215,7 +215,17 @@ async function auditSource(root, manifest) {
   }
 }
 
-function validatePayment(entry, taira, label) {
+// What a payment looks like on the ledger's data model: its account IDs, and the fees the Taira smoke test accepts. On
+// data model 5 the first payment of an account costs more, because it also records the account's key.
+const PAYMENT_FORMATS = {
+  4: { account: /^testu\S+$/u, fees: ['0.01'] },
+  5: { account: /^testQ\S+$/u, fees: ['0.01', '0.01715'] },
+};
+
+function validatePayment(entry, { networks: { taira }, wire }, label) {
+  const format = PAYMENT_FORMATS[wire.dataModelVersion] ?? fail(`no payment format is known for data model ${wire.dataModelVersion}`);
+
+
   requireRecord(entry, label);
   if (entry.network !== 'taira') fail(`${label}.network must be taira`);
   if (entry.networkId !== taira.networkId) fail(`${label} was recorded on another Taira genesis; record fresh evidence`);
@@ -224,24 +234,22 @@ function validatePayment(entry, taira, label) {
   requireString(entry.amount, `${label}.amount`, QUANTITY);
   requireString(entry.fee, `${label}.fee`, QUANTITY);
   if (entry.amount === '0' || (entry.amount.split('.')[1]?.length ?? 0) > 9) fail('invalid Taira XOR amount');
-  // The fees the Taira smoke test accepts: any payment, and the first one of an account, which also records its key.
-  if (!['0.01', '0.01715'].includes(entry.fee)) fail('evidence fee differs from the Taira smoke test');
+  if (!format.fees.includes(entry.fee)) fail('evidence fee differs from the Taira smoke test');
   if (entry.assetDefinitionId !== taira.feeAssetDefinitionId) fail(`${label}.assetDefinitionId must be Taira XOR`);
-  // The account IDs of data model 5: an address from before the reset is no account of this ledger.
-  requireString(entry.source, `${label}.source`, /^testQ\S+$/u);
-  requireString(entry.recipient, `${label}.recipient`, /^testQ\S+$/u);
+  // An address in the format of another data model is no account of this ledger.
+  requireString(entry.source, `${label}.source`, format.account);
+  requireString(entry.recipient, `${label}.recipient`, format.account);
   if (entry.source === entry.recipient) fail(`${label} must transfer between distinct accounts`);
 }
 
 function auditEvidenceEntries(root, manifest, now) {
-  const { taira } = manifest.networks;
   const maxAgeMs = manifest.evidencePolicy.maxAgeDays * DAY_MS;
   const seen = new Set();
 
   for (const [index, entry] of manifest.evidence.entries()) {
     const label = `evidence[${index}]`;
 
-    validatePayment(entry, taira, label);
+    validatePayment(entry, manifest, label);
     if (seen.has(entry.transactionHash)) fail(`${label}.transactionHash is duplicated`);
     seen.add(entry.transactionHash);
     requireString(entry.commit, `${label}.commit`, COMMIT);
@@ -386,7 +394,7 @@ export async function verifyTairaSettlement(entry, fetchFn = globalThis.fetch) {
   const manifest = JSON.parse(await readText(ROOT_DIR, MANIFEST_PATH));
 
   validateManifestShape(manifest);
-  validatePayment(entry, manifest.networks.taira, 'receipt');
+  validatePayment(entry, manifest, 'receipt');
   await auditLive({ ...manifest, evidence: [entry] }, fetchFn);
 }
 

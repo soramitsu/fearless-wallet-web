@@ -10,6 +10,10 @@ import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { encodeIrohaI105Address } from '@/util/iroha';
 
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
   vectors: Array<{ expected: { iroha: { nexus: { i105: string }; taira: { i105: string } } } }>;
 };

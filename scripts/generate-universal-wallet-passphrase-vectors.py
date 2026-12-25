@@ -389,20 +389,29 @@ def account_id(public: bytes) -> bytes:
     return bytes([0x04, 0x01]) + digest.digest()
 
 
+# Networks whose pinned ledger runs data model 5: neither, since taira.sora.org answers for its October 2026 ledger. A
+# network named here also gets 'retired', the same key's address before it moved.
+DATA_MODEL_5_NETWORKS = frozenset()
+
+
 def iroha(seed: bytes):
     path = "m/44'/617'/0'/0'"
     public = ed_public_key(slip10_ed25519(seed, path))
     embedded = bytes([0x02, 0x00, 0x01, 0x20]) + public
-    entry = lambda canonical, sentinel, discriminant: {
-        'publicKeyHex': public.hex(),
-        'canonicalHex': '0x' + canonical.hex(),
-        'i105': i105(canonical, sentinel),
-        'chainDiscriminant': discriminant,
-    }
-    # Taira runs data model 5 since its restart on 22 December 2026. 'retired' is the same key's address before it.
-    taira = entry(account_id(public), 'test', 369)
-    taira['retired'] = {'canonicalHex': '0x' + embedded.hex(), 'i105': i105(embedded, 'test')}
-    return {'derivationPath': path, 'taira': taira, 'nexus': entry(embedded, 'sora', 753)}
+
+    def entry(network: str, sentinel: str, discriminant: int):
+        moved = network in DATA_MODEL_5_NETWORKS
+        canonical = account_id(public) if moved else embedded
+        retired = {'canonicalHex': '0x' + embedded.hex(), 'i105': i105(embedded, sentinel)}
+        return {
+            'publicKeyHex': public.hex(),
+            'canonicalHex': '0x' + canonical.hex(),
+            'i105': i105(canonical, sentinel),
+            'chainDiscriminant': discriminant,
+            **({'retired': retired} if moved else {}),
+        }
+
+    return {'derivationPath': path, 'taira': entry('taira', 'test', 369), 'nexus': entry('nexus', 'sora', 753)}
 
 
 def solana(seed: bytes):
@@ -466,7 +475,7 @@ PASSPHRASE_SOURCES = [
 def document():
     return {
         'version': 1,
-        'generatedAt': '2026-12-23',
+        'generatedAt': '2026-10-31',
         'derivationSpec': 'Fearless Universal Wallet V2 with the wallet password as the BIP39 passphrase',
         'passphraseRule': (
             "The BIP39 passphrase is the password after '///' in the wallet's Substrate derivation path, "

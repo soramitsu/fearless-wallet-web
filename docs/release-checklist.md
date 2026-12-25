@@ -83,9 +83,9 @@ bash ./scripts/test-iroha-production-send-readiness-audit.sh && bash ./scripts/a
   Production builds enable Iroha (Taira) sends exactly when
   `config/iroha-production-send-readiness.json` is ready and release-enabled;
   the environment cannot override it. The gate requires the vendored
-  `@iroha/iroha-js-dm5` 0.0.3 archive (1,373,284 bytes, 304 files, SHA-256
-  `7fb8d3064823860f513ca9be4433aee9ce733c81919342e370c79d7a1401b1b7`, packed
-  from Hyperledger Iroha `cf0ee26667fbf9a2fd8214e4104f4fee0846b923`), the
+  `@iroha/iroha-js` 0.0.3 archive (1,227,729 bytes, 285 files, SHA-256
+  `6f62067af914ca5ed8b450ac7928daae4080972854e30a419f76b14ca4f822ba`, packed
+  from Hyperledger Iroha `0326eeb00625586512592b3970803255a96f2e4d`), the
   pinned Taira network ID and wire constants, direct Torii REST transport, and
   live `yarn test:smoke:taira` evidence from an ancestor commit with unchanged
   transfer-path files. `prepare:chrome-release` reruns it with

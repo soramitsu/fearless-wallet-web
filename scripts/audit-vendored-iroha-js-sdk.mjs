@@ -25,7 +25,7 @@ const WALLET = {
   digest: VENDORED_IROHA_ARCHIVE_SHA256,
   files: VENDORED_IROHA_FILE_COUNT,
 };
-// Writes data model 5 (Taira since 2026-12-22), packed from cf0ee26667fbf9a2fd8214e4104f4fee0846b923.
+// Writes data model 5, which no pinned network runs yet. Packed from cf0ee26667fbf9a2fd8214e4104f4fee0846b923.
 const WALLET_DM5 = {
   name: '@iroha/iroha-js-dm5',
   archive: 'vendor/iroha-js/iroha-iroha-js-0.0.3-cf0ee26667.tgz',

@@ -1,12 +1,12 @@
 # Vendored Iroha JavaScript SDK 0.0.3
 
-The wallet bundles one SDK release for each data model its networks run, and
+The wallet bundles one SDK release for each data model it supports, and
 `src/util/irohaSdk.ts` picks one from the network's pinned profile:
 
 | Package | Data model | Network | Archive |
 | --- | ---: | --- | --- |
-| `@iroha/iroha-js` | 4 | SORA Minamoto | `iroha-iroha-js-0.0.3.tgz` |
-| `@iroha/iroha-js-dm5` | 5 | Taira | `iroha-iroha-js-0.0.3-cf0ee26667.tgz` |
+| `@iroha/iroha-js` | 4 | Taira and SORA Minamoto | `iroha-iroha-js-0.0.3.tgz` |
+| `@iroha/iroha-js-dm5` | 5 | none yet; Taira is expected to move first | `iroha-iroha-js-0.0.3-cf0ee26667.tgz` |
 
 A third archive is a test peer only. Remove the data model 4 SDK once no pinned
 network runs data model 4.
@@ -34,7 +34,7 @@ build redirects that import to `src/util/irohaSdkBrowserBinding.ts`, which uses
 the wallet's I105 codec. Every other native operation still fails closed.
 
 This SDK encodes data model 4 with signed-transaction schema hash
-`7ab5ff9c572efb316deac478f19209c5`, the format SORA Minamoto reports
+`7ab5ff9c572efb316deac478f19209c5`, the format both networks report
 (`/v1/node/capabilities`). Transfers check that pair on the node before signing.
 
 ## Data model 5
@@ -94,7 +94,7 @@ repository at `581c49d95995b57b2b0ef3245a6f11b01248ad08` (1,082,778 bytes,
 It is installed as the dev dependency `@iroha/iroha-js-legacy` solely to test
 the dApp side of X25519 Connect sessions, which data model 4 networks use. The
 newer SDKs' Connect peers use ML-KEM; the data model 5 SDK is the test peer for
-Taira. The wallet never imports this archive.
+that key agreement. The wallet never imports this archive.
 
 All archives report version `0.0.3`. Run `yarn audit:vendored-iroha-sdk`
 after an immutable install to compare each archive and installed file against

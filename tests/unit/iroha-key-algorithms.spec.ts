@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { browserSignedTransactionHashHex } from '@iroha/iroha-js-dm5/transaction-codec';
+import { browserSignedTransactionHashHex as hashV4 } from '@iroha/iroha-js/transaction-codec';
+import { browserSignedTransactionHashHex as hashV5 } from '@iroha/iroha-js-dm5/transaction-codec';
 import { browserIrohaTransferCodec } from '@extension-base/api/iroha/productionTransferCodec';
 import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import {
@@ -8,8 +9,11 @@ import {
 import { getNativeBinding } from '@/util/irohaSdkBrowserBinding';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
 const mnemonic = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
-const taira = UNIVERSAL_WALLET_IROHA_NETWORKS.taira;
 
 // From a standalone BIP39 + BIP32 / SLIP-0010 derivation and the upstream SDK at 0326eeb006.
 const vectors = [
@@ -20,40 +24,46 @@ const vectors = [
 ] as const;
 
 describe('Nexus signing keys', () => {
-  it.each(vectors)('restores %s on both networks and signs a transfer offline', async (algorithm, prefix, expected) => {
-    const key = deriveIrohaAddress({ mnemonic, algorithm });
-    const nexus = encodeIrohaI105Address(key.publicKeyHex, 'nexus');
+  const cases = (['taira', 'nexus'] as const).flatMap((network) => vectors.map((vector) => [network, ...vector] as const));
+
+  it.each(cases)('restores on %s a key of %s and signs a transfer offline', async (network, algorithm, prefix, expected) => {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[network];
+    const other = network === 'taira' ? 'nexus' : 'taira';
+    const { dataModelVersion } = profile.transactionWire;
+    const key = deriveIrohaAddress({ mnemonic, algorithm, network });
     const digest = createHash('sha256').update(Buffer.from(key.publicKeyHex, 'hex')).digest('hex');
 
     expect(digest).toBe(expected);
     expect(getIrohaCanonicalHex(key.publicKeyHex, 4)).toBe('0x' + prefix + key.publicKeyHex);
-    expect(key.canonicalHex).toBe(getIrohaCanonicalHex(key.publicKeyHex, 5));
+    expect(dataModelVersion).toBe(network === 'taira' ? 4 : 5);
+    expect(key.canonicalHex).toBe(getIrohaCanonicalHex(key.publicKeyHex, dataModelVersion));
     expect(irohaKeyAlgorithm(key.publicKeyHex)).toBe(algorithm);
-    expect(parseIrohaI105Address(nexus, 'nexus').publicKeyHex).toBe(key.publicKeyHex);
-    expect(parseIrohaI105Address(key.address, 'taira').algorithm).toBe(algorithm);
-    expect(parseIrohaI105Address(key.address, 'taira').publicKeyHex).toBeUndefined();
-    expect(irohaAccountHasKey(key.address, key.publicKeyHex, 'taira')).toBe(true);
-    expect(() => parseIrohaI105Address(nexus, 'taira')).toThrow('ERR_UNEXPECTED_NETWORK_PREFIX');
-    expect(deriveIrohaAddress({ mnemonic, algorithm, passphrase: 'different' }).address).not.toBe(key.address);
+    expect(parseIrohaI105Address(key.address, network).algorithm).toBe(algorithm);
+    // Only an address of data model 4 holds the key.
+    expect(parseIrohaI105Address(key.address, network).publicKeyHex).toBe(dataModelVersion === 4 ? key.publicKeyHex : undefined);
+    expect(irohaAccountHasKey(key.address, key.publicKeyHex, network)).toBe(true);
+    expect(() => parseIrohaI105Address(key.address, other)).toThrow('ERR_UNEXPECTED_NETWORK_PREFIX');
+    expect(deriveIrohaAddress({ mnemonic, algorithm, network, passphrase: 'different' }).address).not.toBe(key.address);
 
     const transfer = {
       amount: '0.5',
       authority: key.address,
       creationTimeMs: 1797033600000,
       derivationPath: key.derivationPath,
-      destinationAccountId: deriveIrohaAddress({ mnemonic, passphrase: 'recipient' }).address,
-      feeAssetDefinitionId: taira.nativeAsset.id,
+      destinationAccountId: deriveIrohaAddress({ mnemonic, network, passphrase: 'recipient' }).address,
+      feeAssetDefinitionId: profile.nativeAsset.id,
       maxFee: '0.01',
       mnemonicOrSeed: mnemonic,
-      networkId: taira.networkId,
-      networkPrefix: taira.chainDiscriminant,
+      networkId: profile.networkId,
+      networkPrefix: profile.chainDiscriminant,
       signingPublicKeyHex: key.publicKeyHex,
-      sourceAssetId: taira.nativeAsset.id + '#' + key.address,
+      sourceAssetId: profile.nativeAsset.id + '#' + key.address,
       ttlMs: 60_000,
     };
     const result = await browserIrohaTransferCodec.buildAndSignTransfer(transfer);
 
-    expect(browserSignedTransactionHashHex(result.signedTransaction, transfer.networkPrefix)).toBe(result.signedTransactionHashHex);
+    const hash = dataModelVersion === 5 ? hashV5 : hashV4;
+    expect(hash(result.signedTransaction, transfer.networkPrefix)).toBe(result.signedTransactionHashHex);
     await expect(browserIrohaTransferCodec.buildAndSignTransfer({ ...transfer, passphrase: 'wrong' })).rejects.toThrow(
       'iroha_signing_key_mismatch'
     );

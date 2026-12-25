@@ -284,8 +284,8 @@ export const irohaAccountHasKey = (address: string, publicKeyHex: string, networ
 
 /**
  * How a well-formed address of this network relates to the network's present format: `retired` when it was written
- * before the ledger moved to a newer data model, `newer` when the ledger has not moved yet. Undefined for text that is
- * no address of this network in either format.
+ * before the ledger moved to a newer data model, `newer` when the ledger does not run that model. Undefined for text
+ * that is no address of this network in either format.
  */
 export const irohaAddressFormat = (
   address: string,
@@ -356,16 +356,15 @@ export const resolveIrohaAddress = (account: StoredIrohaAccount, network: IrohaN
 };
 
 /**
- * The present address of a stored account descriptor. Undefined when the stored address is not its key's in the present
- * or the earlier format: then nothing says which of the two is the account.
+ * The present address of a stored account descriptor. Undefined when the stored address is not its key's in either
+ * format: then nothing says which of the two is the account. A ledger can also go back to its earlier format, as Taira
+ * did in December 2026; an address saved in between holds no key, so it needs the stored one.
  */
 export const presentIrohaAddress = (
   { publicKeyHex, address }: { publicKeyHex?: string; address: string },
   network: IrohaNetworkInput
 ): string | undefined => {
-  const format = irohaAddressFormat(address, network);
-
-  if (format !== 'current' && format !== 'retired') return undefined;
+  if (!irohaAddressFormat(address, network)) return undefined;
   if (publicKeyHex && !irohaAddressBelongsTo(address, publicKeyHex)) return undefined;
 
   return resolveIrohaAddress({ publicKeyHex, addresses: [address] }, network);

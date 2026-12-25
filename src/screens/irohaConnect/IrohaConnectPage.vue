@@ -180,6 +180,24 @@
                   <dd :title="review.transfer.destination">{{ shorten(review.transfer.destination) }}</dd>
                 </div>
               </template>
+              <template v-if="review.bridge">
+                <div>
+                  <dt>{{ t('irohaConnectReview.amount') }}</dt>
+                  <dd>{{ review.bridge.quantity }} {{ assetLabel(review.bridge.asset) }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('irohaConnectReview.bridgeNetwork') }}</dt>
+                  <dd>{{ t('irohaConnectReview.bridgeNetworkName') }}</dd>
+                </div>
+                <div class="wide">
+                  <dt>{{ t('irohaConnectReview.to') }}</dt>
+                  <dd class="wrap" data-testid="iroha-connect-bridge-recipient">{{ review.bridge.recipient }}</dd>
+                </div>
+                <div>
+                  <dt>{{ t('irohaConnectReview.bridgeRevision') }}</dt>
+                  <dd>{{ review.bridge.routeRevision }}</dd>
+                </div>
+              </template>
               <template v-for="(call, index) in review.calls ?? []" :key="`call-${index}`">
                 <div>
                   <dt>{{ t('irohaConnectReview.entrypoint') }}</dt>
@@ -243,6 +261,10 @@
                   <dt>{{ t('irohaConnectReview.asset') }}</dt>
                   <dd>{{ review.transfer.asset.definitionId }}{{ review.transfer.scope ? ` · ${review.transfer.scope}` : '' }}</dd>
                 </div>
+                <div v-if="review.bridge">
+                  <dt>{{ t('irohaConnectReview.asset') }}</dt>
+                  <dd>{{ review.bridge.asset.definitionId }}</dd>
+                </div>
                 <template v-for="(call, index) in review.calls ?? []" :key="`call-detail-${index}`">
                   <div>
                     <dt>{{ t('irohaConnectReview.contract') }}</dt>
@@ -260,6 +282,9 @@
               </dl>
             </details>
 
+            <p v-if="review.bridge" class="security-note" data-testid="iroha-connect-bridge-note">
+              {{ t('irohaConnectReview.bridgeNote', { symbol: assetLabel(review.bridge.asset) }) }}
+            </p>
             <p class="security-note security-note--warning">
               {{ t('irohaConnectReview.decodedNote', { appName: snapshot.session?.appName ?? '' }) }}
             </p>
@@ -386,6 +411,12 @@ const requestTitle = computed(() => {
     return t('irohaConnectReview.sendTitle', {
       quantity: current.transfer.quantity,
       symbol: assetLabel(current.transfer.asset),
+    });
+  }
+  if (current?.bridge) {
+    return t('irohaConnectReview.bridgeTitle', {
+      quantity: current.bridge.quantity,
+      symbol: assetLabel(current.bridge.asset),
     });
   }
   const calls = current?.calls ?? [];

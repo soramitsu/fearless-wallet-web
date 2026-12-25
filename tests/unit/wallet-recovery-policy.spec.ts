@@ -59,14 +59,15 @@ describe('wallet recovery security policy', () => {
     const publicKey = 'ab'.repeat(32);
     const taira = encodeIrohaI105Address(publicKey, 'taira');
     const nexus = encodeIrohaI105Address(publicKey, 'nexus');
-    const retired = encodeIrohaI105Address(publicKey, 'taira', 4);
-    // A SORA Nexus address and an old Taira address hold the key. A current Taira address commits to it, so on its own it
-    // names the account of Taira only.
+    const newer = encodeIrohaI105Address(publicKey, 'taira', 5);
+    // An address of data model 4 holds the key. One of data model 5, which 4.2.13 wrote for Taira, commits to it, so on
+    // its own it names only itself.
     for (const [identifiers, addresses] of [
-      [{ irohaAddress: taira }, [taira]],
-      [{ irohaAddress: nexus }, [taira, nexus, retired]],
-      [{ irohaAddress: retired }, [taira, nexus, retired]],
-      [{ irohaPublicKeyHex: `0x${publicKey.toUpperCase()}` }, [taira, nexus, retired]],
+      [{ irohaAddress: newer }, [newer]],
+      [{ irohaAddress: nexus }, [taira, nexus, newer]],
+      [{ irohaAddress: taira }, [taira, nexus, newer]],
+      [{ irohaAddress: newer, irohaPublicKeyHex: publicKey }, [taira, nexus, newer]],
+      [{ irohaPublicKeyHex: `0x${publicKey.toUpperCase()}` }, [taira, nexus, newer]],
     ] as const) {
       const account = { address: 'iroha-root', meta: { ...identifiers, walletSecurityGeneration: 1 } };
       for (const address of addresses) {
@@ -77,7 +78,7 @@ describe('wallet recovery security policy', () => {
       expect(() => assertWalletAllowsNormalUse([account], differentKey)).toThrow('recovery-only');
     }
     expect(() => assertWalletAllowsNormalUse([{ address: nexus, meta: fresh.meta }], taira)).not.toThrow();
-    expect(() => assertWalletAllowsNormalUse([{ address: taira, meta: fresh.meta }], nexus)).toThrow('recovery-only');
+    expect(() => assertWalletAllowsNormalUse([{ address: newer, meta: fresh.meta }], nexus)).toThrow('recovery-only');
   });
 
   it('does not restrict hardware wallets that keep signing outside the extension', () => {

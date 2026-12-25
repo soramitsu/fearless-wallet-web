@@ -1,13 +1,16 @@
 const { checkTransfer, checkCrossChain } = vi.hoisted(() => ({ checkTransfer: vi.fn(), checkCrossChain: vi.fn() }));
 
 vi.mock('@/extension/messaging', () => ({ checkTransfer, checkCrossChain, checkScamAddress: vi.fn() }));
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
 vi.mock('@/screens/wallet&asset/ConfirmationPasswordPopup.vue', () => ({ default: { template: '<div />' } }));
 
 import { Address } from '@ton/core';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
 import BaseApi from '@/util/BaseApi';
-import { encodeIrohaI105CanonicalHex, irohaAddressFormat } from '@/util/iroha';
+import { encodeIrohaI105Address, irohaAddressFormat } from '@/util/iroha';
 
 type FormMethod = (this: Record<string, unknown>, ...args: unknown[]) => unknown;
 const component = TransferForm as unknown as {
@@ -76,14 +79,16 @@ describe('send form', () => {
   afterEach(() => vi.useRealTimers());
 
   describe('Iroha recipients', () => {
-    const { taira, nexus } = vectors.vectors[0].expected.iroha;
+    const { taira, nexus: retiredNexus } = vectors.vectors[0].expected.iroha;
+    const nexus = encodeIrohaI105Address(taira.publicKeyHex, 'nexus');
 
     it.each([
-      ['Taira Testnet', taira.retired.i105, 'nexusKey.recipientRetired'],
-      ['SORA Nexus', encodeIrohaI105CanonicalHex(taira.canonicalHex, 'nexus'), 'nexusKey.recipientNewer'],
-      ['Taira Testnet', nexus.i105, 'assets.incorrectAddress'],
-      ['SORA Nexus', taira.retired.i105, 'assets.incorrectAddress'],
-      ['Taira Testnet', `${taira.retired.i105}x`, 'assets.incorrectAddress'],
+      ['SORA Nexus', retiredNexus.i105, 'nexusKey.recipientRetired'],
+      ['Taira Testnet', encodeIrohaI105Address(taira.publicKeyHex, 'taira', 5), 'nexusKey.recipientNewer'],
+      ['Taira Testnet', nexus, 'assets.incorrectAddress'],
+      ['Taira Testnet', retiredNexus.i105, 'assets.incorrectAddress'],
+      ['SORA Nexus', taira.i105, 'assets.incorrectAddress'],
+      ['SORA Nexus', `${retiredNexus.i105}x`, 'assets.incorrectAddress'],
     ])('says on %s why it cannot pay %s', (targetNetwork, syncedRecipient, message) => {
       vi.spyOn(BaseApi, 'irohaAddressFormat').mockImplementation((address, network) =>
         irohaAddressFormat(address, network === 'SORA Nexus' ? 'nexus' : 'taira'));

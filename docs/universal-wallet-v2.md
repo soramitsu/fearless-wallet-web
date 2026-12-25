@@ -86,8 +86,8 @@ and result payloads that do not match their status and method.
 The browser wallet is the wallet side of the current Iroha Connect v1 protocol,
 the one Torii relays and that `@iroha/iroha-js/connect-browser` and
 `@iroha/connect-widget` speak on the app side. The network's data model fixes the
-key agreement: ML-KEM-768 on Taira (data model 5) and X25519 on SORA Minamoto
-(data model 4). It lives under **Settings →
+key agreement: X25519 on data model 4, which Taira and SORA Minamoto run today,
+and ML-KEM-768 on data model 5. It lives under **Settings →
 IrohaConnect** and ships enabled; a build with
 `VUE_APP_ENABLE_IROHA_CONNECT=false` compiles it off as a kill switch.
 
@@ -109,7 +109,7 @@ link must carry exactly `sid`, `network_id`, `app_pk`, `nonce`, `node`, `v=1`,
 
 | Network | NetworkId                                                                   | Torii root                  |
 | ------- | --------------------------------------------------------------------------- | --------------------------- |
-| Taira   | `hash:2536F59628AD89451C8B54A43AD37D59C7A002381D38041A682624624FFAEE5B#21F5` | `https://taira.sora.org`    |
+| Taira   | `hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774` | `https://taira.sora.org`    |
 | Minamoto | `hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85` | `https://minamoto.sora.org` |
 
 The retired Uranai link (`chain_id` instead of `network_id`, no `relay`, a
@@ -157,15 +157,23 @@ the NetworkId the session's network. The review shows:
 - an asset transfer: amount and asset, destination, maximum fee and payer;
 - contract calls: entrypoint, contract address, argument size and SHA-256, and
   code hash;
+- a bridge transfer from Taira to TON Testnet, as test.tonswap.org sends it
+  (`iroha.instruction.v1::sccp::RecordSccpMessage`): amount and asset, the whole
+  TON recipient, the network and the route revision;
 - the TTL, any metadata, and (under technical details) the payload hash to sign.
 
 Payloads the browser codec cannot rebuild are refused with
 `UNSUPPORTED_TRANSACTION` and never signed. That covers instructions that need
-the SDK's native decoder, proof attachments and multi-instruction lists. Wrong
+the SDK's native decoder, proof attachments, multi-instruction lists and every
+other bridge route. The SDK has no builder for the bridge instruction, so
+`bridgeTransfer.ts` writes it and the same identical-bytes rule applies. A bridge
+transfer must also have a TTL of at most one hour and be current, and its
+recipient must be an account in TON's basechain. Wrong
 accounts, wrong networks and malformed payloads get `WRONG_ACCOUNT`,
 `WRONG_NETWORK` or `INVALID_TRANSACTION`. Approval signs the marked Blake2b-256
 payload hash with the account key, exactly as the wallet's own transfers do.
-Each request is held for at most 120 seconds. Rejection (`USER_REJECTED`),
+Each request is held for at most 120 seconds, and a bridge transfer no longer
+than its own TTL. Rejection (`USER_REJECTED`),
 expiry (`REQUEST_EXPIRED`), a second request while one is open
 (`REQUEST_IN_FLIGHT`) and an Open that did not ask for `sign_transaction`
 (`PERMISSION_DENIED`) all fail closed. The wallet tells the person when it
@@ -402,10 +410,10 @@ endpoints, never a public indexer endpoint.
 - SORA Minamoto mainnet keeps the stored chain ID `sora:nexus:global` and
   I105 prefix `753`. The address uses the wallet’s existing Iroha public key.
   Its Torii origin is `https://minamoto.sora.org`.
-- The two networks run different data models, so the same key has an address of
-  a different shape on each. Taira (data model 5) account IDs are 50-byte
-  commitments to the key (`testQ…` for Ed25519). Minamoto (data model 4) account
-  IDs contain the key (`sorau…`) until it migrates. See
+- Both networks run data model 4, whose account IDs contain the key (`testu…` on
+  Taira and `sorau…` on Minamoto for Ed25519). On data model 5 an account ID is a
+  50-byte commitment to the key (`testQ…` on Taira). The wallet supports both and
+  shows a saved address in the network's present format. See
   `docs/iroha-production-send-readiness.md`.
 - Both networks support receive, balances and transfer history for admitted keys. Before reading
   an account, the wallet checks the server's genesis, prefix and data model. Each network
@@ -457,8 +465,8 @@ repo must keep an equivalent fixture and test that:
 - rejects wrong Solana paths;
 - rejects TON testnet-only addresses for mainnet receive flows;
 - rejects Taira and Nexus I105 discriminants when used interchangeably;
-- recognizes `taira.retired`, the same key's address from before Taira moved to
-  data model 5, and never accepts it as a current address.
+- recognizes the same key's address in the format of the other data model, and
+  never accepts it as a current address.
 
 The fixture intentionally contains a 12-word import vector and a non-zero
 24-word default-wallet vector so test suites catch both compatibility and new

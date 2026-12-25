@@ -15,17 +15,23 @@ import {
   type IrohaConnectNetwork,
   type IrohaConnectSocket,
 } from '@extension-base/services/iroha-connect-service';
+import bridge from '../fixtures/iroha-connect/bridge-transfer.json';
+import handoff from '../fixtures/iroha-connect/browser-handoff.json';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 import { encodeIrohaI105Address } from '@/util/iroha';
 import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
 const MNEMONIC = 'abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about';
 // The dApp side is the SDK of the network's data model, so each network's session speaks its own protocol.
 const SDKS = {
-  taira: { ...browserV5, ...connectV5, ...codecV5 } as unknown as typeof browserV4 & typeof connectV4 & typeof codecV4,
-  nexus: { ...browserV4, ...connectV4, ...codecV4 },
+  taira: { ...browserV4, ...connectV4, ...codecV4 },
+  nexus: { ...browserV5, ...connectV5, ...codecV5 } as unknown as typeof browserV4 & typeof connectV4 & typeof codecV4,
 };
 const CONTRACT = 'irohac1qyqqqqqqqqqqqq95fes93ygegsv5enq9mqsz6x4lv4vp9gg4yxgjw';
 const TOKEN_APP = toBase64Url(new Uint8Array(32).fill(0x51));
@@ -145,7 +151,13 @@ describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against t
 
   type Permissions = { methods: string[]; events?: string[]; resources?: string[] | null } | null;
 
-  const createHarness = ({ permissions = { methods: ['sign_transaction'], events: [] } }: { permissions?: Permissions } = {}) => {
+  type HarnessOptions = {
+    permissions?: Permissions;
+    /** The dApp's own pairing, for a link that was recorded earlier. */
+    pairing?: { appPrivateKey: Uint8Array; nonce: Uint8Array; relayToken: string };
+  };
+
+  const createHarness = ({ permissions = { methods: ['sign_transaction'], events: [] }, pairing }: HarnessOptions = {}) => {
     relay = new Relay();
     const derived = deriveIrohaSigningKey({ mnemonic: MNEMONIC });
     const accountId = encodeIrohaI105Address(derived.publicKeyHex, network);
@@ -173,11 +185,15 @@ describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against t
     const onStateChange = vi.fn();
     const service = new IrohaConnectService({ keyringService } as never, { createSocket, onStateChange });
 
-    const preview = createConnectSessionPreview({ networkId: NetworkId.parse(PROFILE.networkId!), node: PROFILE.toriiBaseUrl });
+    const preview = createConnectSessionPreview({
+      networkId: NetworkId.parse(PROFILE.networkId!),
+      node: PROFILE.toriiBaseUrl,
+      ...(pairing && { appKeyPair: { privateKey: pairing.appPrivateKey }, nonce: pairing.nonce }),
+    } as never);
     const app = createConnectAppSession({
       baseUrl: PROFILE.toriiBaseUrl,
       preview,
-      session: { sid: preview.sidBase64Url, token_app: TOKEN_APP, token_relay: TOKEN_RELAY },
+      session: { sid: preview.sidBase64Url, token_app: TOKEN_APP, token_relay: pairing?.relayToken ?? TOKEN_RELAY },
       webSocketImpl: AppSocket as never,
       appMeta: { name: 'Hanami Market', url: 'https://hanami.example/market' },
       // The data model 5 SDK asks Torii for this key before it sends a raw request. With one, the wallet must decide.
@@ -191,7 +207,7 @@ describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against t
     return { accountId, app, approval, createSocket, derived, keyringService, onStateChange, preview, service, socket, storedAccount };
   };
 
-  const connectAndApprove = async (options?: { permissions?: Permissions }) => {
+  const connectAndApprove = async (options?: HarnessOptions) => {
     const harness = createHarness(options);
     await settle();
     harness.service.connect(walletUriFor(harness.preview));
@@ -286,7 +302,7 @@ describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against t
   it('approves with a signature and session key the app SDK verifies', async () => {
     const { accountId, approval, service } = await connectAndApprove();
 
-    expect(kem).toBe(network === 'taira' ? 'ml-kem-768' : 'x25519');
+    expect(kem).toBe(network === 'taira' ? 'x25519' : 'ml-kem-768');
 
     expect(service.snapshot).toMatchObject({ phase: 'connected', selectedAccountId: accountId });
     await expect(approval).resolves.toMatchObject({ accountId });
@@ -579,6 +595,109 @@ describe.each(['taira', 'nexus'] as const)('IrohaConnectService on %s, against t
     } finally {
       vi.unstubAllGlobals();
     }
+  });
+
+  // A link and an Open frame written by the SDK that test.tonswap.org pairs with, for the live Taira ledger, and
+  // payloads of that site's own encoder.
+  describe.runIf(network === 'taira')('with the recorded Taira handoff', () => {
+    const link = new URLSearchParams(handoff.walletURI.split('?')[1]);
+    const bytes = (base64: string) => Uint8Array.from(Buffer.from(base64, 'base64'));
+
+    const connectRecorded = async () => {
+      vi.setSystemTime(bridge.created + 1_000);
+      const harness = createHarness({
+        // What the site asks for.
+        permissions: { methods: ['sign_transaction'], events: [], resources: null },
+        // The keys of the recording are public test keys.
+        pairing: { appPrivateKey: new Uint8Array(32).fill(0x33), nonce: new Uint8Array(16).fill(0x11), relayToken: link.get('relay')! },
+      });
+      await settle();
+      harness.service.connect(handoff.walletURI);
+      await settle();
+      await harness.service.approveSession(harness.accountId);
+      await settle();
+      return harness;
+    };
+
+    it('opens the session its website asked for', async () => {
+      const { createSocket, service } = createHarness();
+      await settle();
+      // Only the recording speaks for the website.
+      relay = new Relay();
+      relay.toWallet(bytes(handoff.open));
+      service.connect(handoff.walletURI);
+      await settle();
+
+      expect(link.get('network_id')).toBe(PROFILE.networkId);
+      expect(createSocket).toHaveBeenCalledWith(
+        `wss://taira.sora.org/v1/connect/ws?sid=${link.get('sid')}&role=wallet`,
+        [`iroha-connect.token.v1.${toBase64Url(new TextEncoder().encode(link.get('token')!))}`]
+      );
+      expect(service.snapshot).toMatchObject({
+        phase: 'session-approval',
+        session: {
+          appName: 'Test website', appUrl: 'https://demo.example/app', network: 'taira', networkId: PROFILE.networkId,
+          permissions: { methods: ['sign_transaction', 'sign_raw'] },
+        },
+      });
+    });
+
+    it('reviews the bridge transfer and signs it only after approval', async () => {
+      const { accountId, app, approval, keyringService, preview, service } = await connectRecorded();
+      expect(preview.sidBase64Url).toBe(link.get('sid'));
+      expect(accountId).toBe(bridge.accountID);
+      await expect(approval).resolves.toMatchObject({ accountId });
+      keyringService.exportMnemonic.mockClear();
+
+      const signature = app.signTransaction(bytes(bridge.payload));
+      await settle();
+      const request = service.snapshot.request!;
+      expect(service.snapshot.phase).toBe('request-approval');
+      expect(request.review).toMatchObject({
+        kind: 'bridge',
+        payloadHashHex: bridge.signingHash,
+        bridge: {
+          network: 'ton-testnet', quantity: bridge.amount, recipient: bridge.recipient, routeRevision: String(bridge.routeRevision),
+        },
+      });
+      // The request ends with the transaction, one second earlier than any other request would.
+      expect(request.expiresAt).toBe(bridge.created + 120_000);
+      expect(keyringService.exportMnemonic).not.toHaveBeenCalled();
+
+      service.approveRequest(request.requestId);
+      await settle();
+      expect(ed25519.verify(await signature, Buffer.from(bridge.signingHash, 'hex'), bytes(bridge.publicKey))).toBe(true);
+      expect(service.snapshot).toMatchObject({ phase: 'connected', request: undefined });
+    });
+
+    it.each([
+      ['another route', () => bytes(bridge.otherRoute), 'UNSUPPORTED_TRANSACTION', 'transaction_unsupported'],
+      ['a masterchain recipient', () => bytes(bridge.masterchain), 'INVALID_TRANSACTION', 'transaction_invalid'],
+      ['altered bytes', () => {
+        const altered = bytes(bridge.payload);
+        altered[Buffer.from(altered).indexOf('RecordSccpMessage') + 90] ^= 1;
+        return altered;
+      }, 'INVALID_TRANSACTION', 'transaction_invalid'],
+    ])('refuses a bridge transfer with %s without asking', async (_label, makePayload, code, notice) => {
+      const { app, keyringService, service } = await connectRecorded();
+      keyringService.exportMnemonic.mockClear();
+      const refused = expect(app.signTransaction(makePayload())).rejects.toMatchObject({ code });
+      await settle();
+      await refused;
+      expect(service.snapshot).toMatchObject({ phase: 'connected', notice: { code: notice } });
+      expect(keyringService.exportMnemonic).not.toHaveBeenCalled();
+    });
+
+    it('signs nothing once the bridge transfer has expired', async () => {
+      const { app, service } = await connectRecorded();
+      const expired = expect(app.signTransaction(bytes(bridge.payload))).rejects.toMatchObject({ code: 'REQUEST_EXPIRED' });
+      await settle();
+      const { requestId } = service.snapshot.request!;
+      vi.advanceTimersByTime(119_000);
+      await expired;
+      expect(service.snapshot).toMatchObject({ phase: 'connected', notice: { code: 'request_expired' } });
+      expect(() => service.approveRequest(requestId)).toThrow('That IrohaConnect action is not available.');
+    });
   });
 
   it('times out when the dApp never opens the session', () => {

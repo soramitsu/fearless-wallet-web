@@ -1,6 +1,8 @@
 Fearless Wallet is a browser extension for creating crypto accounts, viewing balances and transaction history, and connecting to compatible decentralized apps. You review requests before approving them. Available features depend on the selected network and account.
 
-New in 4.2.13: the wallet works with SORA's Taira testnet again after its restart on 22 December 2026. Your recovery phrase and keys stay the same, but your Taira address is new and starts with testQ. Copy it again from Receive before you share it. Balances from before the restart do not exist on the new network. SORA Nexus addresses and balances stay as they are.
+In 4.2.14, Taira is back on its October ledger. If you used 4.2.13, open Receive and copy your Taira address again. It starts with testu. Confirm the current address with your recipient before using a saved contact. Your keys and recovery phrase stay the same. Sending on Taira remains off.
+
+Iroha Connect now shows the amount, recipient and route for bridge requests from Taira to TON Testnet. You can copy your wallet address before opening MoonPay. Receive now shows the Fearless logo in wallet QR codes.
 
 Also includes 4.2.12: you can choose TON Mainnet or TON Testnet, send a Solana token held in several token accounts in one payment, and scan for coins on older Bitcoin addresses. A Bitcoin payment that never reached the network no longer blocks later ones. Also includes 4.2.11: the current Ethereum XOR contract, with balances held in the retired contract shown as XOR (legacy), TON Connect for TON apps, and WalletConnect sessions that stay connected when the wallet locks.
 

@@ -31,6 +31,8 @@ export default defineConfig(({ mode }) => {
 
   return {
     ...config,
+    // The browser build supplies a process shim. Pass only the validated number into test code.
+    define: { ...config.define, __FEARLESS_TEST_BUDGET__: String(testTimeout ?? 0) },
     test: {
       globals: true,
       include: ['tests/**/*.{test,spec}.{js,ts,jsx,tsx}'],

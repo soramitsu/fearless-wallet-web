@@ -35,7 +35,8 @@ const taprootRecipient = 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudp
 const legacyRecipient = '1BvBMSEYstWetqTFn5Au4m4GFg7xJaNVN2';
 // Keep the existing per-test floors on normal runs. A loaded release host can
 // set a longer budget through the bounded setting validated in vitest.config.ts.
-const signingTimeout = Math.max(15_000, Number(process.env.FEARLESS_TEST_TIMEOUT_MS ?? 0));
+declare const __FEARLESS_TEST_BUDGET__: number;
+const signingTimeout = Math.max(15_000, __FEARLESS_TEST_BUDGET__);
 const searchTimeout = Math.max(30_000, signingTimeout);
 const originalBitcoinFlag = process.env.VUE_APP_ENABLE_BITCOIN_TRANSFERS;
 

@@ -14,6 +14,7 @@ import {
   assertPopupState,
   createSmokeEnvironment,
   findRuntimeErrors,
+  inspectOfflineUpgrade,
   isPopupUrl,
   processTreeExistsAfterProbeError,
   requireCiFirefoxBinary,
@@ -27,11 +28,14 @@ const webExtCli = path.join(webExtPackageDir, 'bin', 'web-ext.js');
 const rdpClientPath = path.join(webExtPackageDir, 'lib', 'firefox', 'rdp-client.js');
 const { default: FirefoxRDPClient } = await import(pathToFileURL(rdpClientPath));
 
-const CONNECT_TIMEOUT_MS = 30_000;
-const PAGE_TIMEOUT_MS = 20_000;
-const EVALUATION_TIMEOUT_MS = 5_000;
-const RDP_REQUEST_TIMEOUT_MS = 5_000;
-const EXPECTED_EXTENSION_ID = require('../src/extension/makeManifest.cjs')('firefox').browser_specific_settings.gecko.id;
+// A loaded machine may need longer to load two builds and export the fixture.
+const upgrading = process.argv[2] === '--upgrade-from';
+const CONNECT_TIMEOUT_MS = upgrading ? 90_000 : 30_000;
+const PAGE_TIMEOUT_MS = upgrading ? 60_000 : 20_000;
+const EVALUATION_TIMEOUT_MS = upgrading ? 30_000 : 5_000;
+const RDP_REQUEST_TIMEOUT_MS = upgrading ? 30_000 : 5_000;
+const EXPECTED_EXTENSION_ID = require('../src/extension/makeManifest.cjs')('firefox').browser_specific_settings.gecko
+  .id;
 
 const sleep = (milliseconds) => new Promise((resolve) => setTimeout(resolve, milliseconds));
 
@@ -345,7 +349,8 @@ if (args.length && (args.length !== 2 || args[0] !== '--upgrade-from')) {
 const firefoxBinary = await resolveFirefoxBinary();
 const smokeEnvironment = createSmokeEnvironment(process.env);
 verifyFirefoxExecutableVersion(firefoxBinary, smokeEnvironment);
-const output = new BoundedOutput();
+let output = new BoundedOutput();
+let legacyOutput;
 let child;
 let client;
 let rehearsal;
@@ -412,7 +417,16 @@ try {
   const port = await portPromise;
   client = await connectRDP(port, child);
   if (rehearsal) {
-    await rehearsal.verify(client, { requestRDP, waitForAddon, waitForRenderedPopup, evaluateJSON });
+    await rehearsal.verify(client, {
+      requestRDP,
+      waitForAddon,
+      waitForRenderedPopup,
+      evaluateJSON,
+      beforeInstall() {
+        legacyOutput = output.toString();
+        output = new BoundedOutput();
+      },
+    });
   }
 
   await waitForAddon(client);
@@ -457,7 +471,16 @@ try {
   if (child.exitCode !== null || child.signalCode !== null) {
     throw new Error(`web-ext exited during the Firefox smoke test (exit ${child.exitCode ?? child.signalCode})`);
   }
-  const runtimeErrors = findRuntimeErrors(output.toString());
+  const offline = rehearsal && inspectOfflineUpgrade(legacyOutput, output.toString());
+  if (offline) {
+    console.log(
+      '[firefox-upgrade] offline browser messages:',
+      offline.browserMessages,
+      'legacy network failures:',
+      offline.legacyRequests
+    );
+  }
+  const runtimeErrors = offline?.errors ?? findRuntimeErrors(output.toString());
   if (runtimeErrors.length > 0) {
     throw new Error(`Firefox reported runtime errors:\n${runtimeErrors.join('\n')}`);
   }
@@ -468,7 +491,8 @@ try {
 } catch (error) {
   const tail = output.toString().split(/\r?\n/u).slice(-120).join('\n');
   // The legacy popup can include fixture material in its diagnostics.
-  if (args.length) console.error('[firefox-extension-smoke] upgrade failed during', rehearsal?.phase ?? 'fixture validation');
+  if (args.length)
+    console.error('[firefox-extension-smoke] upgrade failed during', rehearsal?.phase ?? 'fixture validation');
   else console.error(`[firefox-extension-smoke] ${error instanceof Error ? error.stack : String(error)}`);
   if (!args.length && tail) console.error(`\nLast Firefox/web-ext output:\n${tail}`);
   process.exitCode = 1;

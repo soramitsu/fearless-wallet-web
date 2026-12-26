@@ -16,6 +16,7 @@ import {
   assertPopupState,
   createSmokeEnvironment,
   findRuntimeErrors,
+  inspectOfflineUpgrade,
   isPopupUrl,
   processTreeExistsAfterProbeError,
   requireCiFirefoxBinary,
@@ -41,7 +42,9 @@ const firefoxInstaller = await readFile(new URL('./ci-install-firefox.sh', impor
 const installerVersions = [...firefoxInstaller.matchAll(/^FIREFOX_VERSION="([^"]*)"$/gmu)].map((match) => match[1]);
 assert.deepEqual(installerVersions, [VERIFIED_FIREFOX_VERSION]);
 assert.ok(firefoxInstaller.includes(`FIREFOX_SHA256="${VERIFIED_FIREFOX_ARCHIVE_SHA256}"`));
-execFileSync('bash', [fileURLToPath(new URL('./ci-install-firefox.sh', import.meta.url)), '--self-test'], { stdio: 'pipe' });
+execFileSync('bash', [fileURLToPath(new URL('./ci-install-firefox.sh', import.meta.url)), '--self-test'], {
+  stdio: 'pipe',
+});
 assert.doesNotMatch(ciWorkflow, /setup-firefox@|firefox-version:/u);
 assertions += 3;
 for (const [label, mutation] of [
@@ -60,13 +63,16 @@ for (const [label, mutation] of [
   ],
   [
     'detached setup and runtime steps',
-    (value) => value.replace('\n\n      - name: Firefox extension runtime', '\n\n      - name: Interposed unpinned step\n        run: true\n\n      - name: Firefox extension runtime'),
+    (value) =>
+      value.replace(
+        '\n\n      - name: Firefox extension runtime',
+        '\n\n      - name: Interposed unpinned step\n        run: true\n\n      - name: Firefox extension runtime'
+      ),
   ],
   [
     'wrong setup output binding',
     (value) => value.replace('steps.setup-firefox.outputs.firefox-path', 'steps.other.outputs.firefox-path'),
   ],
-
 ]) {
   expectFailure(label, () => assertFirefoxWorkflowContract(mutation(ciWorkflow)), /exact contiguous CI block/);
 }
@@ -201,6 +207,29 @@ const runtimeErrors = findRuntimeErrors(
   'ordinary startup\nJavaScript error: moz-extension://id/popup.js, line 1: boom\nUnhandled Promise Rejection: no\nconsole.error: startup failed\n'
 );
 assert.equal(runtimeErrors.length, 3);
+const legacyRequest =
+  'Firefox stderr: JavaScript error: moz-extension://00000000-0000-0000-0000-000000000000/chunks/background-vendor/axios-B0Qh8dB2.js, line 11: AxiosError: Network Error';
+const remoteSettings = 'Firefox stdout: console.error: services.settings:';
+assert.deepEqual(inspectOfflineUpgrade([legacyRequest, legacyRequest, remoteSettings].join('\n'), remoteSettings), {
+  errors: [],
+  browserMessages: 2,
+  legacyRequests: 2,
+});
+assert.deepEqual(inspectOfflineUpgrade('', legacyRequest).errors, [legacyRequest]);
+assert.deepEqual(inspectOfflineUpgrade(Array(3).fill(legacyRequest).join('\n'), '').errors, [legacyRequest]);
+for (const unexpected of [
+  legacyRequest.replace('line 11', 'line 12'),
+  legacyRequest.replace('B0Qh8dB2', 'other'),
+  remoteSettings + ' extension failure',
+  'console.error: unexpected ' + legacyRequest,
+  'Unhandled Promise Rejection: ' + remoteSettings,
+  ...runtimeErrors,
+]) {
+  assert.deepEqual(inspectOfflineUpgrade(unexpected, unexpected).errors, [unexpected, unexpected]);
+  assertions++;
+}
+assert.equal(findRuntimeErrors([legacyRequest, remoteSettings].join('\n')).length, 2);
+assertions += 4;
 assert.equal(findRuntimeErrors('caught CSP EvalError during the intentional probe').length, 0);
 assertions += 2;
 

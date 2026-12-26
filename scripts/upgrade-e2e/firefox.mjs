@@ -154,6 +154,7 @@ async function verifyUpgrade(client, api, { candidate, id, version }, phase) {
   const { addonsActor } = await request('getRoot');
   // Replacement unloads the old background page and starts the new extension.
   // Allow one startup window for that single request. Never retry the install.
+  api.beforeInstall();
   phase('installing the replacement');
   const started = Date.now();
   await requestRDP(

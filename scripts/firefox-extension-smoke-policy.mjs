@@ -50,7 +50,8 @@ export function requireCiFirefoxBinary(environment) {
 export function assertFirefoxVersionResult(result, expectedVersion = VERIFIED_FIREFOX_VERSION) {
   assertPinnedFirefoxVersion(expectedVersion);
   if (!result || typeof result !== 'object') throw new Error('Firefox --version did not return a process result');
-  if (result.error) throw new Error(`Firefox --version failed to execute: ${String(result.error.message ?? result.error)}`);
+  if (result.error)
+    throw new Error(`Firefox --version failed to execute: ${String(result.error.message ?? result.error)}`);
   if (result.signal) throw new Error(`Firefox --version terminated by signal ${String(result.signal)}`);
   if (result.status !== 0) throw new Error(`Firefox --version exited ${String(result.status)}`);
   if (typeof result.stdout !== 'string' || typeof result.stderr !== 'string') {
@@ -63,7 +64,9 @@ export function assertFirefoxVersionResult(result, expectedVersion = VERIFIED_FI
     .map((line) => line.trim())
     .filter((line) => line.startsWith('Mozilla Firefox '));
   if (reportedVersions.length !== 1) {
-    throw new Error(`Firefox --version must report exactly one Mozilla Firefox version line, found ${reportedVersions.length}`);
+    throw new Error(
+      `Firefox --version must report exactly one Mozilla Firefox version line, found ${reportedVersions.length}`
+    );
   }
   const expectedLine = `Mozilla Firefox ${expectedVersion}`;
   if (reportedVersions[0] !== expectedLine) {
@@ -164,6 +167,33 @@ export function findRuntimeErrors(output) {
         line
       )
     );
+}
+
+// The hash-pinned 3.0.9 archive makes two network requests on startup. They
+// fail in the offline profile. No add-on exceptions apply after replacement.
+export function inspectOfflineUpgrade(legacy, replacement) {
+  const browserOnly = /(?:^|Firefox stdout: )console\.error: (?:services\.settings|ASRouter|RSLoader):\s*$/u;
+  const archivedRequest =
+    /(?:^|Firefox stderr: )JavaScript error: moz-extension:\/\/[a-f0-9-]{36}\/chunks\/background-vendor\/axios-B0Qh8dB2\.js, line 11: AxiosError: Network Error\s*$/u;
+  let browserMessages = 0;
+  let legacyRequests = 0;
+  const errors = [];
+  for (const [output, beforeInstall] of [
+    [legacy, true],
+    [replacement, false],
+  ]) {
+    for (const line of findRuntimeErrors(output)) {
+      // Do not accept an earlier error followed by an otherwise expected suffix.
+      const matches = (pattern) => {
+        const match = pattern.exec(line);
+        return match && findRuntimeErrors(line.slice(0, match.index)).length === 0;
+      };
+      if (matches(browserOnly)) browserMessages++;
+      else if (beforeInstall && legacyRequests < 2 && matches(archivedRequest)) legacyRequests++;
+      else errors.push(line);
+    }
+  }
+  return { errors, browserMessages, legacyRequests };
 }
 
 export function createSmokeEnvironment(environment) {

@@ -191,5 +191,10 @@ node scripts/firefox-extension-smoke.mjs --upgrade-from /path/to/fearless-wallet
 The runner starts a new web-ext profile with proxy and DNS restrictions. It creates a public test wallet,
 replaces the temporary add-on with the production build in `dist/extension/firefox`, and checks the origin,
 locked state, two encrypted records and the three A5 exports. It then runs the usual popup and CSP checks.
+The isolated browser reports its offline Firefox Remote Settings, ASRouter and RSLoader messages separately.
+Only the verified 3.0.9 archive may report up to two network failures from its pinned Axios chunk before
+replacement starts. The same errors during installation or in the new wallet fail the run. The ordinary
+smoke test continues to reject all runtime errors.
+
 Do not use an existing profile, personal recovery material or a funded wallet. This rehearsal does not verify
 Mozilla signatures, automatic store updates or dApp permissions.

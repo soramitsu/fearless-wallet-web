@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
     console.info(`Using ${workerOverride} test worker(s) from FEARLESS_TEST_WORKERS`);
   }
   // On a host busy with other work, the default limits (5 s per test, 10 s per hook) can fail correct tests. These raise
-  // the defaults only; limits a test sets itself stay. A release run that sets them records them.
+  // the defaults. The Bitcoin send suite also honors longer test budgets. Release runs record these settings.
   const limit = (name: string): number | undefined => {
     const value = process.env[name];
     if (value === undefined) return undefined;

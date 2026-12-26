@@ -1,9 +1,21 @@
-import { Address, SendMode, beginCell, external, internal, storeMessage } from '@ton/core';
+import { Address, type Cell, SendMode, beginCell, external, internal, storeMessage } from '@ton/core';
 import { sign } from '@ton/crypto';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
-import { TonProviderError, type TonDataProvider } from '@extension-base/services/ton-provider';
+import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
+import {
+  admitTonSend,
+  broadcastTonSend,
+  getDefaultTonPendingSendStore,
+  TON_SEND_HOLD_SECONDS,
+  tonExternalMessageHash,
+  type TonPendingSendStore,
+  type TonTransactionStatusUnknownError,
+} from '@extension-base/api/ton/pendingSends';
+import { type Shown } from '@extension-base/utils/onceShown';
+import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
-import { isTonMainnet } from '@/helpers';
+import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { TonKeyringError } from '@/util/tonKeyring';
 import {
   rawTonAddress,
@@ -34,7 +46,7 @@ export function findTonConnectAccount(state: State, address: string): TonConnect
 }
 
 /** The `ton_addr` reply for a TON keyring wallet. */
-export function tonAddressReply(state: State, address: string) {
+export function tonAddressReply(state: State, address: string, network: TonConnectNetwork = '-239') {
   const account = state.keyringService.tonKeyring.accountSubject.value[address];
 
   if (!account) throw new Error('TON account not found');
@@ -42,54 +54,76 @@ export function tonAddressReply(state: State, address: string) {
   return {
     name: 'ton_addr' as const,
     address: rawTonAddress(account.walletContract.address),
-    network: '-239',
+    network,
     publicKey: Buffer.from(account.publicKey).toString('hex'),
     walletStateInit: walletStateInitBase64(account.walletContract.init),
   };
 }
 
-/**
- * Runs `use` with the wallet's secret key and wipes the key after. The phrase opens only with the current master
- * password and must derive the stored public key, so a session cannot sign as another wallet.
- */
-async function withTonSecretKey<T>(
-  state: State,
-  address: string,
-  use: (secretKey: Buffer, assertCurrent: () => void) => Promise<T> | T
-): Promise<T> {
+// Capture one sender before the first await. A vault migration may replace
+// the record with an equivalent one while the phrase is being verified.
+function captureTonSigner(state: State, address: string) {
   const assertCurrent = captureWalletResetGuard(state);
-  const account = state.keyringService.tonKeyring.accountSubject.value[address];
+  const { tonKeyring } = state.keyringService;
+  const account = tonKeyring.accountSubject.value[address];
+  const sender = Address.parse(address);
 
-  if (!account || !account.walletContract.address.equals(Address.parse(address))) throw new Error('TON account not found');
-
-  const seed = await state.keyringService.tonKeyring.decodeMnemonicVerified(address);
-
-  assertCurrent();
-
-  const { secretKey } = await state.keyringService.tonKeyring
-    .mnemonicToKeyPair(seed.split(' '), undefined, account.publicKey)
-    .catch((error: unknown) => {
-      if (error instanceof TonKeyringError && error.code === 'account_key_mismatch') throw new TonKeyringError('ton_key_mismatch');
-
-      throw error;
-    });
-  const key = Buffer.from(secretKey);
-
-  try {
-    assertCurrent();
-
-    return await use(key, assertCurrent);
-  } finally {
-    key.fill(0);
-    secretKey.fill?.(0);
+  if (!account || account.publicKey.length !== 32 || !account.walletContract.address.equals(sender)) {
+    throw new Error('TON account not found');
   }
+
+  const { walletContract } = account;
+  const publicKey = Buffer.from(account.publicKey);
+  const assertSender = () => {
+    assertCurrent();
+    const current = tonKeyring.accountSubject.value[address];
+    if (state.keyringService.tonKeyring !== tonKeyring || !current || !current.walletContract.address.equals(sender) ||
+      !walletContract.address.equals(sender) || current.publicKey.length !== publicKey.length ||
+      !publicKey.every((byte, i) => byte === current.publicKey[i])) throw new Error('TON account changed');
+  };
+
+  return { address, tonKeyring, walletContract, publicKey, assertSender };
+}
+
+// All three signing callbacks are synchronous. Clear both mutable views
+// before returning a signature or allowing a signed body to be sent.
+async function withTonSecretKey<T extends string | Cell | { name: 'ton_proof' }>(
+  signer: ReturnType<typeof captureTonSigner>,
+  use: (secretKey: Buffer) => T
+): Promise<T> {
+  const { address, tonKeyring, publicKey, assertSender } = signer;
+  const { secretKey } = await tonKeyring.decodeMnemonicVerified(address).then((seed) => {
+    assertSender();
+    return tonKeyring.mnemonicToKeyPair(seed.split(' '), undefined, publicKey)
+      .catch((error: unknown) => {
+        if (error instanceof TonKeyringError && error.code === 'account_key_mismatch') throw new TonKeyringError('ton_key_mismatch');
+
+        throw error;
+      });
+  });
+
+  let signed: T;
+  try {
+    assertSender();
+    const key = Buffer.from(secretKey);
+    try {
+      signed = use(key);
+    } finally {
+      key.fill(0);
+    }
+  } finally {
+    secretKey.fill(0);
+  }
+
+  assertSender();
+  return signed;
 }
 
 export async function signTonProof(
   state: State,
   input: { address: string; domain: string; timestamp: number; payload: string }
 ) {
-  return withTonSecretKey(state, input.address, (secretKey) => {
+  return withTonSecretKey(captureTonSigner(state, input.address), (secretKey) => {
     const hash = tonProofSigningHash({
       address: Address.parse(input.address),
       domain: input.domain,
@@ -113,7 +147,7 @@ export async function signTonData(
   state: State,
   input: { address: string; domain: string; timestamp: number; data: TonConnectSignData }
 ): Promise<string> {
-  return withTonSecretKey(state, input.address, (secretKey) =>
+  return withTonSecretKey(captureTonSigner(state, input.address), (secretKey) =>
     sign(
       Buffer.from(
         signDataSigningHash({
@@ -128,64 +162,90 @@ export async function signTonData(
   );
 }
 
-/** The verified TON mainnet provider that reads wallet state and accepts transactions. */
-export async function tonMainnetBroadcaster(state: State): Promise<TonDataProvider> {
-  const network = state.networkService.networkValues.find(({ name }) => isTonMainnet(name));
-
-  if (!network) throw new TonProviderError('ton_broadcast_unavailable', 'TON mainnet is not in the network list');
-
-  const key = network.name.toLowerCase();
+/** Use the provider for the reviewed connection even if the portfolio is showing another network. */
+async function tonBroadcaster(state: State, approved: TonConnectNetwork): Promise<TonDataProvider> {
+  const key = approved === '-3' ? TON_TESTNET : TON_MAINNET;
+  const network = state.networkService.networkValues.find(({ name }) => name.toLowerCase() === key);
+  if (!network) throw new TonProviderError('ton_broadcast_unavailable', 'The connected TON network is unavailable');
 
   if (!state.getTonApiMap[key]) await state.networkService.tonApiHandler.initApi(network);
 
   const router = state.getTonApiMap[key]?.api;
 
-  if (!router) throw new TonProviderError('ton_broadcast_unavailable', 'no TON mainnet provider');
+  if (!router) throw new TonProviderError('ton_broadcast_unavailable', 'no TON provider');
 
   return router.broadcaster();
 }
 
 /**
  * Signs the reviewed messages with send mode 3 (pay fees separately, ignore errors), as TON Connect specifies, and
- * sends them. The wallet message expires at the request's `valid_until`, so a message held back by the network can
- * never land later than the dApp allowed. `beforeSend` runs right before the message leaves: from then on a cancel
- * cannot stop it. Returns the base64 BoC of the external message, which TON Connect hands back to the dApp.
+ * sends them. The wallet message expires at the request's `valid_until`, but at most `TON_SEND_HOLD_SECONDS` after it was
+ * signed. The dApp gets the signed message and anyone can read it on chain. When another wallet app with the same phrase
+ * sends everything and deletes the account, its seqno starts at 0 again, so a message that is still valid then pays a
+ * second time. `beforeSend` runs right before the message leaves: from then on a cancel cannot stop it. Returns the
+ * base64 BoC of the external message, which TON Connect hands back to the dApp.
+ *
+ * The wallet's Send screen and this path share one record per wallet and network: a message whose broadcast may have
+ * reached the network stops every new send from the wallet until its seqno settles it (see `admitTonSend`).
+ * `reportPrevious` tells the approval window of an earlier message that was processed or may have been, before this
+ * stops for it; `reportSent` names who tells the user of this one.
  */
 export async function sendTonConnectTransaction(
   state: State,
   address: string,
   transaction: TonConnectTransaction,
   beforeSend: () => void,
-  now: () => number = () => Math.floor(Date.now() / 1000)
+  reportPrevious: (error: TonTransactionStatusUnknownError) => Shown,
+  reportSent: () => Shown,
+  now: () => number = () => Math.floor(Date.now() / 1000),
+  approved: TonConnectNetwork = '-239',
+  pendingStore: TonPendingSendStore = getDefaultTonPendingSendStore()
 ): Promise<string> {
-  const broadcaster = await tonMainnetBroadcaster(state);
-  const account = state.keyringService.tonKeyring.accountSubject.value[address];
+  const signer = captureTonSigner(state, address);
+  const { walletContract, assertSender } = signer;
+  if (transaction.network !== undefined && transaction.network !== approved) throw new Error('TON network changed');
+  const broadcaster = await tonBroadcaster(state, approved);
+  const network: TonNetworkKind = approved === '-3' ? 'testnet' : 'mainnet';
+  const sender = walletContract.address.toRawString();
 
-  if (!account) throw new Error('TON account not found');
-
-  const { walletContract } = account;
-  const { seqno, deployed } = await broadcaster.getWalletState(walletContract.address);
-
-  return withTonSecretKey(state, address, async (secretKey, assertCurrent) => {
-    const timeout = transaction.validUntil ?? now() + 5 * 60;
-
-    if (timeout <= now()) throw new Error('The request has expired');
-
-    const body = walletContract.createTransfer({
-      seqno,
-      secretKey,
-      timeout,
-      sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
-      messages: transaction.messages.map((message) =>
-        internal({
-          to: message.destination,
-          value: message.amount,
-          bounce: message.bounce,
-          body: message.payload,
-          init: message.stateInit,
-        })
-      ),
+  return withLocalTransferLock(`ton:${network}:${sender}`, 'ton_previous_send_pending', async () => {
+    assertSender();
+    const { seqno, deployed } = await admitTonSend({
+      store: pendingStore,
+      network,
+      address: sender,
+      lookup: () => broadcaster.getWalletState(walletContract.address),
+      afterLookup: assertSender,
+      nowSeconds: now,
+      report: reportPrevious,
     });
+    assertSender();
+
+    let validUntil = 0;
+    const body = await withTonSecretKey(signer, (secretKey) => {
+      const signedAt = now();
+      const timeout = Math.min(transaction.validUntil ?? Infinity, signedAt + TON_SEND_HOLD_SECONDS);
+
+      if (timeout <= signedAt) throw new Error('The request has expired');
+      validUntil = timeout;
+
+      return walletContract.createTransfer({
+        seqno,
+        secretKey,
+        timeout,
+        sendMode: SendMode.PAY_GAS_SEPARATELY + SendMode.IGNORE_ERRORS,
+        messages: transaction.messages.map((message) =>
+          internal({
+            to: message.destination,
+            value: message.amount,
+            bounce: message.bounce,
+            body: message.payload,
+            init: message.stateInit,
+          })
+        ),
+      });
+    });
+
     const externalMessage = beginCell()
       .store(
         storeMessage(
@@ -198,9 +258,17 @@ export async function sendTonConnectTransaction(
       )
       .endCell();
 
-    assertCurrent();
-    beforeSend();
-    await broadcaster.sendMessage(externalMessage);
+    assertSender();
+    await broadcastTonSend({
+      store: pendingStore,
+      record: { address: sender, network, seqno, validUntil, hash: tonExternalMessageHash(walletContract.address, body), recordedAt: now() * 1000 },
+      beforeSend: () => {
+        assertSender();
+        beforeSend();
+      },
+      send: () => broadcaster.sendMessage(externalMessage),
+      report: reportSent,
+    });
 
     return externalMessage.toBoc().toString('base64');
   });

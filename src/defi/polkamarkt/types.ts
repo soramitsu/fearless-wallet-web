@@ -135,7 +135,14 @@ export interface PolkamarktQuote {
 }
 
 export type PolkamarktMutationRequest =
-  | (PolkamarktQuoteRequest & { action: 'buy' | 'sell'; minimumResult: string; disclaimerAccepted: boolean })
+  | (PolkamarktQuoteRequest & {
+      action: 'buy' | 'sell';
+      minimumResult: string;
+      // Older extension pages only supplied the minimum result.
+      feeAmount?: string;
+      networkFee?: string;
+      disclaimerAccepted: boolean;
+    })
   | { action: 'claimMarket' | 'claimCreatorFees'; marketId: string; disclaimerAccepted: boolean };
 
 export interface PolkamarktMutationResponse {

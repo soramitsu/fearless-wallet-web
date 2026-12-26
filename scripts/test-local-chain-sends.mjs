@@ -154,7 +154,7 @@ async function startSolanaValidator(dataDir) {
       });
       const body = await response.json();
 
-      if (body.result?.value > 0) return { mint: genesis.mint, rpcUrl, walletTokenAccount: genesis.walletTokenAccount };
+      if (body.result?.value > 0) return { ...genesis, rpcUrl };
     } catch {
       // still starting
     }
@@ -218,6 +218,8 @@ try {
 
     Object.assign(env, {
       FEARLESS_E2E_SOLANA_MINT: solana.mint,
+      FEARLESS_E2E_SOLANA_SPLIT_MINT: solana.splitMint,
+      FEARLESS_E2E_SOLANA_SPLIT_MINT_2022: solana.splitMint2022,
       FEARLESS_E2E_SOLANA_RPC_URL: solana.rpcUrl,
       FEARLESS_E2E_SOLANA_WALLET_TOKEN_ACCOUNT: solana.walletTokenAccount,
     });

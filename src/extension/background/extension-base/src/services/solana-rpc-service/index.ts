@@ -1,10 +1,14 @@
 import { base58Encode } from '@polkadot/util-crypto';
+import { WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
+import { DISCOVERY_PROGRAMS, DiscoveryUnavailable, discoverTokenAccounts, filterDiscoveredTokens, readPortfolioReply } from './tokenDiscovery';
+import { SOLANA_DISCOVERY_ENDPOINT, SOLANA_PORTFOLIO_RPC } from '@/consts/solanaDiscovery';
 import { UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS } from '@/consts/solanaRpc';
 import {
   EndpointFailover,
+  isRequestRefusal,
   isRetryableHttpStatus,
   parseRetryAfterMs,
-  withTimeout,
+  withRequestTimeout,
   type EndpointFailoverOptions,
 } from '@/util/endpointFailover';
 import { parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
@@ -133,6 +137,8 @@ type SolanaRpcClientOptions = {
 };
 
 const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
+// For the witness's whole round, its cluster check included. It comes after the pool has answered, so it is kept short.
+const SIGNATURE_WITNESS_TIMEOUT_MS = 8_000;
 // "Node is unhealthy / behind" answers mean try another node, not "your
 // transaction is wrong".
 const RETRYABLE_RPC_ERROR_CODES: ReadonlySet<number> = new Set([-32005, -32004, -32014, -32016]);
@@ -149,6 +155,8 @@ const PRE_RELAY_RPC_ERROR_CODES: ReadonlySet<number> = new Set([
   -32602,
   -32700,
 ]);
+// JSON-RPC errors that judge the request alone, so that every copy of it gets them.
+const REQUEST_RPC_ERROR_CODES: ReadonlySet<number> = new Set([-32003, -32600, -32601, -32602, -32700]);
 
 class SolanaRpcError extends Error {
   constructor(
@@ -181,6 +189,25 @@ class SolanaClusterCheckError extends SolanaRpcError {
   }
 }
 
+function includesMainnetDefaults(urls: readonly string[]): boolean {
+  return UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet.every(url => urls.includes(url));
+}
+
+/** Balance readers can use one additional mainnet supplier. Expose no signing,
+ * simulation or transaction submission methods on this interface. */
+function createSolanaPortfolioRpc(options: SolanaRpcClientOptions & { network: SolanaRpcNetwork }) {
+  const direct = createClusterBoundSolanaRpcClient(options);
+  const portfolio = options.network === 'mainnet' && includesMainnetDefaults(direct.rpcUrls)
+    ? createClusterBoundSolanaRpcClient({ ...options, rpcUrls: [...direct.rpcUrls, SOLANA_PORTFOLIO_RPC] })
+    : direct;
+
+  return {
+    getBalance: portfolio.getBalance.bind(portfolio),
+    getMultipleAccounts: portfolio.getMultipleAccounts.bind(portfolio),
+    getTokenAccountsByOwner: direct.getTokenAccountsByOwner.bind(direct),
+  };
+}
+
 /** Genesis hashes of the clusters the wallet talks to. */
 const SOLANA_GENESIS_HASHES: Readonly<Record<SolanaRpcNetwork, string>> = Object.freeze({
   devnet: 'EtWTRABZaYq6iMfeYKouRu166VU2xqa1wcaWoxPkrZBG',
@@ -195,14 +222,18 @@ function createClusterBoundSolanaRpcClient(options: SolanaRpcClientOptions & { n
 /**
  * `ambiguous` means an attempt may have reached a node (timeout, network
  * error, throttling, a server error or an unreadable answer) and none
- * confirmed the transaction, so it may still land. Otherwise every node that
- * answered refused it before relaying it, for example in preflight.
+ * confirmed the transaction, so it may still land; or that a refusal can
+ * answer a second copy the browser sent (`isRefusalOfEveryCopy`). Otherwise
+ * every node that answered refused it before relaying it, for example in
+ * preflight.
  */
 class SolanaBroadcastError extends SolanaRpcError {
   constructor(
     message: 'solana_broadcast_ambiguous' | 'solana_broadcast_rejected',
     readonly ambiguous: boolean,
-    readonly lastError?: unknown
+    readonly lastError?: unknown,
+    /** Every answer judged the request alone, not the transaction against a node's state: no node has it. */
+    readonly neverTaken = false
   ) {
     super(
       message,
@@ -279,7 +310,8 @@ class SolanaRpcClient {
 
   getMultipleAccounts(
     addresses: string[],
-    commitment: SolanaRpcCommitment = 'confirmed'
+    commitment: SolanaRpcCommitment = 'confirmed',
+    minContextSlot?: number
   ): Promise<Array<SolanaParsedAccount | null>> {
     if (!Array.isArray(addresses) || addresses.length === 0 || addresses.length > 100) {
       throw new SolanaRpcError('invalid_addresses');
@@ -289,9 +321,17 @@ class SolanaRpcClient {
       'getMultipleAccounts',
       [
         addresses.map((address) => normalizePubkey(address, 'invalid_address')),
-        { commitment: normalizeCommitment(commitment), encoding: 'jsonParsed' },
+        {
+          commitment: normalizeCommitment(commitment),
+          encoding: 'jsonParsed',
+          ...(minContextSlot === undefined ? {} : { minContextSlot }),
+        },
       ],
       (value) => {
+        if (minContextSlot !== undefined && (!isRecord(value) || !isRecord(value.context) ||
+            requireSafeInteger(value.context.slot, 'invalid_accounts_slot') < minContextSlot)) {
+          throw new SolanaRpcError('invalid_accounts_slot');
+        }
         if (!isRecord(value) || !Array.isArray(value.value) || value.value.length !== addresses.length) {
           throw new SolanaRpcError('invalid_accounts_response');
         }
@@ -303,16 +343,20 @@ class SolanaRpcClient {
 
   getTokenAccountsByOwner(
     owner: string,
-    programId: string,
-    commitment: SolanaRpcCommitment = 'confirmed'
+    filter: string | { mint: string },
+    commitment: SolanaRpcCommitment = 'confirmed',
+    onInventory?: (entries: SolanaTokenAccountEntry[]) => void
   ): Promise<SolanaTokenAccountEntry[]> {
     const params = [
       normalizePubkey(owner, 'invalid_address'),
-      { programId: normalizePubkey(programId, 'invalid_program_id') },
+      typeof filter === 'string' ? { programId: normalizePubkey(filter, 'invalid_program_id') } : { mint: normalizePubkey(filter.mint, 'invalid_mint') },
       { commitment: normalizeCommitment(commitment), encoding: 'jsonParsed' },
     ];
     const normalizeResult = (value: unknown): SolanaTokenAccountEntry[] => {
       if (!isRecord(value) || !Array.isArray(value.value)) throw new SolanaRpcError('invalid_token_accounts_response');
+      if (onInventory && (!isRecord(value.context) || requireSafeInteger(value.context.slot, 'invalid_token_accounts_slot') === 0)) {
+        throw new SolanaRpcError('invalid_token_accounts_slot');
+      }
 
       return value.value.map((entry) => {
         if (!isRecord(entry)) throw new SolanaRpcError('invalid_token_accounts_response');
@@ -323,18 +367,93 @@ class SolanaRpcClient {
         };
       });
     };
-    // Token accounts get their own failover, so the node that serves them (Solana Vibe Station's public node, which
-    // throttles) does not become the first node asked for everything else, and a node that refused them lately
-    // (PublicNode answers 403 after about three seconds) is asked last.
-    const endpoints = new EndpointFailover(askTokenAccountRefusersLast(this.endpoints.endpoints), this.failoverOptions);
+
+    // A refusal to list tokens does not disqualify a node from ordinary balance reads.
+    const canDiscover = commitment === 'confirmed' && this.expectedGenesisHash === SOLANA_GENESIS_HASHES.mainnet &&
+      (typeof filter !== 'string' || DISCOVERY_PROGRAMS.includes(filter)) &&
+      this.rpcUrls.includes(UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet[0]);
+    // A custom-only pool must never acquire another provider. Keep the original
+    // retry policy when the wallet's standard mainnet pool isn't configured.
+    const useBackup = canDiscover && includesMainnetDefaults(this.rpcUrls);
+    const endpoints = new EndpointFailover(askTokenAccountRefusersLast(this.endpoints.endpoints),
+      useBackup ? { ...this.failoverOptions, rounds: 1 } : this.failoverOptions);
 
     return this.runWithFailover(endpoints, (rpcUrl) =>
       this.requestOnce(rpcUrl, 'getTokenAccountsByOwner', params, normalizeResult).catch((error: unknown) => {
-        if (isEndpointRefusalError(error)) tokenAccountRefusals.set(rpcUrl, Date.now());
-
+        if (isEndpointRefusalError(error) || ownerIndexMissing(error)) tokenAccountRefusals.set(rpcUrl, Date.now());
         throw error;
-      })
-    );
+      }), (error) => isRetryableRpcError(error) || ownerIndexMissing(error)
+    ).catch(async (error: unknown) => {
+      // EndpointFailover wraps a last transport exception after the genesis check.
+      const unreachable = error instanceof SolanaRpcError && error.message === 'solana_rpc_unavailable';
+      if (!canDiscover || !(unreachable || isRetryableRpcError(error) || ownerIndexMissing(error))) throw error;
+      const inventory = await withRequestTimeout((deadline) => {
+        const pending = new AbortController();
+        const signal = AbortSignal.any([deadline, pending.signal]);
+        // Bound the slot and account rereads as well as both service requests. A timed-out
+        // inventory must not keep asking for more accounts during the next refresh.
+        const rpc = createClusterBoundSolanaRpcClient({
+          network: 'mainnet',
+          rpcUrls: useBackup ? [...this.rpcUrls, SOLANA_PORTFOLIO_RPC] : this.rpcUrls,
+          requestTimeoutMs: this.requestTimeoutMs,
+          failover: this.failoverOptions,
+          fetchFn: (url, init) => {
+            signal.throwIfAborted();
+            return this.fetchFn(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+          },
+        });
+        return discoverTokenAccounts({
+          owner, endpoint: SOLANA_DISCOVERY_ENDPOINT, genesis: SOLANA_GENESIS_HASHES.mainnet, fetchFn: this.fetchFn, signal,
+          getSlot: () => rpc.request('getSlot', [{ commitment }], (value) => requireSafeInteger(value, 'invalid_discovery_slot')),
+          getAccounts: (keys, minSlot) => rpc.getMultipleAccounts(keys, commitment, minSlot),
+          listKeys: useBackup ? async (programId, minContextSlot) => {
+            // Different suppliers behind the public portal may lack the optional owner index.
+            // Retry only that method and temporary node failures, within the inventory deadline.
+            const providers = new EndpointFailover([SOLANA_PORTFOLIO_RPC], {
+              rounds: 4, baseDelayMs: 200, maxDelayMs: 1_000, sleep: this.failoverOptions?.sleep,
+            });
+            return rpc.runWithFailover(providers, (url) => {
+              signal.throwIfAborted();
+              return rpc.requestOnce(url, 'getTokenAccountsByOwner', [
+                owner, { programId },
+                { commitment, minContextSlot, encoding: 'base64', dataSlice: { offset: 32, length: 32 } },
+              ], value => value);
+            }, reason => {
+              if (signal.aborted || !(reason instanceof SolanaRpcError) || reason.message !== 'solana_rpc_error') return false;
+              // A supplier may reject these fixed slice parameters even when others support them.
+              // Never retry arbitrary invalid calls, HTTP refusals, throttles or invalid data here.
+              const code = (reason.body as SolanaJsonRpcErrorPayload)?.code;
+              return code === -32602 || ownerIndexMissing(reason) || isRetryableRpcError(reason);
+            });
+          } : undefined,
+        }, filter).finally(() => pending.abort());
+      }, 12_000, () => new DiscoveryUnavailable()).catch((reason: unknown) => {
+        // Keep transport failures distinct from contradictory account data.
+        if (reason instanceof DiscoveryUnavailable) throw new SolanaRpcError('solana_rpc_unavailable');
+        throw reason;
+      });
+      onInventory?.(inventory);
+      return filterDiscoveredTokens(inventory, filter);
+    });
+  }
+
+  getRecentSignatures(address: string, limit: number): Promise<Array<{ signature: string; slot: number }>> {
+    return this.request('getSignaturesForAddress', [normalizePubkey(address, 'invalid_address'), { commitment: 'confirmed', limit }], (value) => {
+      if (!Array.isArray(value)) throw new SolanaRpcError('invalid_history_signatures');
+      return value.map((row) => ({
+        signature: normalizeSignature(row?.signature),
+        slot: requireSafeInteger(row?.slot, 'invalid_history_slot'),
+      }));
+    });
+  }
+
+  getHistoryTransaction(signature: string): Promise<unknown> {
+    return this.request('getTransaction', [
+      normalizeSignature(signature), { commitment: 'confirmed', encoding: 'jsonParsed', maxSupportedTransactionVersion: 1 },
+    ], (value) => {
+      if (value === null) throw new SolanaRpcError('solana_history_transaction_unavailable');
+      return value;
+    });
   }
 
   getSignatureStatuses(signatures: string[]): Promise<Array<SolanaSignatureStatus | null>> {
@@ -364,6 +483,9 @@ class SolanaRpcClient {
    * height and then, from a state at least as recent as that, finding no trace of the signature. A confirmed status on
    * any endpoint means the transaction landed. A trace that is not confirmed yet, or an endpoint that has not
    * finalized that far, keeps it pending whatever the others say. Fails only when no endpoint answered.
+   *
+   * An expiry that exactly one host proved is then put to one more host where the client has one (`signatureWitness`).
+   * Every other verdict stands without contacting it.
    */
   async resolveSignatures(queries: readonly SolanaSignatureQuery[]): Promise<SolanaSignatureResolution[]> {
     if (!Array.isArray(queries) || queries.length === 0 || queries.length > 256) {
@@ -378,21 +500,7 @@ class SolanaRpcClient {
     const answers = await Promise.all(
       this.endpoints.endpoints.map(async (rpcUrl) => {
         try {
-          // Asked in this order, so the lookup is at least as recent as the progress it is judged against.
-          const finalized = await this.requestOnce(
-            rpcUrl,
-            'getEpochInfo',
-            [{ commitment: 'finalized' }],
-            normalizeFinalizedProgress
-          );
-          const observed = await this.requestOnce(
-            rpcUrl,
-            'getSignatureStatuses',
-            [signatures, { searchTransactionHistory: true }],
-            (value) => normalizeSignatureStatusesWithContext(value, signatures.length)
-          );
-
-          return { finalized, observed, rpcUrl };
+          return { ...(await this.observeSignatures(rpcUrl, signatures)), rpcUrl };
         } catch (error) {
           return { error };
         }
@@ -425,6 +533,27 @@ class SolanaRpcClient {
 
     if (verdicts.some((verdict) => verdict === undefined)) {
       throw lastError instanceof SolanaRpcError ? lastError : new SolanaRpcError('solana_rpc_unavailable');
+    }
+
+    const witness = this.signatureWitness();
+    const lone = verdicts.flatMap((verdict, index) => (verdict?.state === 'expired' && provingHosts[index].size === 1 ? [index] : []));
+
+    if (witness && lone.length) {
+      // One round for all of them. Without an answer in time, the pool's verdicts stand and nothing more is asked.
+      const answer = await withRequestTimeout(
+        (deadline) => this.observeSignatures(witness, lone.map((index) => signatures[index]), () => deadline.throwIfAborted()),
+        SIGNATURE_WITNESS_TIMEOUT_MS,
+        () => new SolanaRpcError('solana_rpc_timeout')
+      ).catch(() => undefined);
+
+      answer?.observed.statuses.forEach((status, position) => {
+        const index = lone[position];
+        const seen = judgeSignature(status, lastValidHeights[index], answer.finalized, answer.observed.slot);
+
+        if (seen.state === 'expired') provingHosts[index].add(endpointHost(witness));
+        // A trace it has, confirmed or not, is news. "No trace" from a state that proves nothing changes nothing.
+        else if (status) verdicts[index] = seen;
+      });
     }
 
     return (verdicts as SolanaEndpointVerdict[]).map((verdict, index) =>
@@ -550,6 +679,8 @@ class SolanaRpcClient {
 
     const transaction = normalizeTransactionBase64(transactionBase64);
     let ambiguous = false;
+    let mayBeRelayed = false;
+    let neverTaken = true;
     let lastError: unknown;
 
     for (const rpcUrl of this.endpoints.endpoints) {
@@ -558,10 +689,12 @@ class SolanaRpcClient {
         return await this.requestOnce(
           rpcUrl,
           'sendTransaction',
-          [transaction, ambiguous ? { ...options, skipPreflight: true } : options],
-          normalizeSignature
+          [transaction, mayBeRelayed ? { ...options, skipPreflight: true } : options],
+          normalizeSignature,
+          assertCurrent
         );
       } catch (error) {
+        if (error instanceof WalletResetContextChanged) throw error;
         lastError = error;
 
         if (isAlreadyProcessed(error)) {
@@ -571,11 +704,17 @@ class SolanaRpcClient {
         }
         if (isAlreadyProcessed(error) || mayHaveReachedNode(error)) {
           ambiguous = true;
+          mayBeRelayed = true;
           continue;
         }
+        const definite = isRefusalOfEveryCopy(error);
+
+        neverTaken &&= definite && !isStateVerdict(error);
+
         // A node that is behind, or an endpoint that refuses this client,
         // refuses before relaying; another may take it.
-        if (isRetryableRpcError(error)) continue;
+        ambiguous ||= !definite;
+        if (!definite || isRetryableRpcError(error)) continue;
 
         break;
       }
@@ -584,8 +723,45 @@ class SolanaRpcClient {
     throw new SolanaBroadcastError(
       ambiguous ? 'solana_broadcast_ambiguous' : 'solana_broadcast_rejected',
       ambiguous,
-      lastError
+      lastError,
+      !ambiguous && neverTaken
     );
+  }
+
+  /** One endpoint's finalized progress, then its lookup of the signatures, each asked once with no retry. */
+  private async observeSignatures(rpcUrl: string, signatures: string[], assertCurrent?: () => void) {
+    // Asked in this order, so the lookup is at least as recent as the progress it is judged against.
+    const finalized = await this.requestOnce(
+      rpcUrl,
+      'getEpochInfo',
+      [{ commitment: 'finalized' }],
+      normalizeFinalizedProgress,
+      assertCurrent
+    );
+    const observed = await this.requestOnce(
+      rpcUrl,
+      'getSignatureStatuses',
+      [signatures, { searchTransactionHistory: true }],
+      (value) => normalizeSignatureStatusesWithContext(value, signatures.length),
+      assertCurrent
+    );
+
+    return { finalized, observed };
+  }
+
+  /**
+   * One more mainnet host, asked only by `resolveSignatures` and only about an expiry that exactly one host proved. The
+   * wallet ships two mainnet endpoints and an expiry needs two hosts to prove it, so without a third every send that
+   * never landed would hold its account while one is down. A custom-only pool never acquires another provider, and
+   * `requestOnce` checks the witness's genesis hash first, like any endpoint's.
+   *
+   * Pocket passes each request to one of several suppliers. Measured 2026-12-21, about one answer in five came from the
+   * node behind PublicNode's endpoint, so its proof is not always independent of PublicNode's.
+   */
+  private signatureWitness(): string | undefined {
+    if (this.expectedGenesisHash !== SOLANA_GENESIS_HASHES.mainnet || !includesMainnetDefaults(this.rpcUrls)) return undefined;
+
+    return this.rpcUrls.includes(SOLANA_PORTFOLIO_RPC) ? undefined : SOLANA_PORTFOLIO_RPC;
   }
 
   /**
@@ -630,10 +806,14 @@ class SolanaRpcClient {
     return this.runWithFailover(this.endpoints, (rpcUrl) => this.requestOnce(rpcUrl, method, params, normalizeResult));
   }
 
-  private async runWithFailover<T>(endpoints: EndpointFailover, attempt: (rpcUrl: string) => Promise<T>): Promise<T> {
+  private async runWithFailover<T>(
+    endpoints: EndpointFailover,
+    attempt: (rpcUrl: string) => Promise<T>,
+    isRetryable: (error: unknown) => boolean = isRetryableRpcError
+  ): Promise<T> {
     return endpoints
       .run(attempt, {
-        isRetryable: isRetryableRpcError,
+        isRetryable,
         retryAfterMs: (error) => (error instanceof SolanaRpcError ? error.retryAfterMs : undefined),
       })
       .catch((error: unknown) => {
@@ -651,13 +831,19 @@ class SolanaRpcClient {
     rpcUrl: string,
     method: string,
     params: unknown[],
-    normalizeResult: (value: unknown) => T
+    normalizeResult: (value: unknown) => T,
+    assertCurrent?: () => void
   ): Promise<T> {
     if (method !== 'getGenesisHash') await this.assertEndpointCluster(rpcUrl);
 
+    // A reset or lock can invalidate a send while the node proves its cluster.
+    assertCurrent?.();
     const id = this.nextId++;
-    const response = await withTimeout(
-      this.fetchFn(rpcUrl, {
+    return withRequestTimeout(async (signal) => {
+      const response = await this.fetchFn(rpcUrl, {
+        signal,
+        credentials: 'omit',
+        redirect: 'error',
         body: JSON.stringify({
           id,
           jsonrpc: '2.0',
@@ -669,25 +855,36 @@ class SolanaRpcClient {
           'content-type': 'application/json',
         },
         method: 'POST',
-      }),
-      this.requestTimeoutMs,
-      () => new SolanaRpcError('solana_rpc_timeout')
-    );
-    if (!response.ok) {
-      throw new SolanaRpcError(
-        `solana_rpc_http_${response.status}`,
-        response.status,
-        await readJson(response).catch(() => undefined),
-        parseRetryAfterMs(response.headers.get('retry-after'))
-      );
-    }
+      });
+      const portfolioRead = ['getTokenAccountsByOwner', 'getMultipleAccounts', 'getSlot', 'getBalance', 'getGenesisHash'].includes(method);
+      if (!response.ok) {
+        if (portfolioRead) void response.body?.cancel().catch(() => {});
+        throw new SolanaRpcError(
+          `solana_rpc_http_${response.status}`,
+          response.status,
+          portfolioRead ? undefined : await readJson(response).catch(() => undefined),
+          parseRetryAfterMs(response.headers.get('retry-after'))
+        );
+      }
 
-    const body = await readJson(response);
-    if (!isRecord(body) || body.jsonrpc !== '2.0' || body.id !== id) throw new SolanaRpcError('invalid_rpc_response');
-    if (body.error !== undefined) throw new SolanaRpcError('solana_rpc_error', response.status, normalizeRpcError(body.error));
-    if (!('result' in body)) throw new SolanaRpcError('invalid_rpc_response');
+      if (portfolioRead && (response.status !== 200 || response.headers.has('content-range'))) {
+        void response.body?.cancel().catch(() => {});
+        throw new SolanaRpcError('partial_solana_read');
+      }
+      const body = portfolioRead
+        ? await withRequestTimeout(signal => readPortfolioReply(response, signal), this.requestTimeoutMs,
+          () => new SolanaRpcError('solana_rpc_timeout')).catch((error: unknown) => {
+          if (error instanceof SolanaRpcError) throw error;
+          if (error instanceof DiscoveryUnavailable) throw new SolanaRpcError('solana_rpc_timeout');
+          throw new SolanaRpcError('invalid_portfolio_response');
+        })
+        : await readJson(response, method === 'getTransaction');
+      if (!isRecord(body) || body.jsonrpc !== '2.0' || body.id !== id) throw new SolanaRpcError('invalid_rpc_response');
+      if (body.error !== undefined) throw new SolanaRpcError('solana_rpc_error', response.status, normalizeRpcError(body.error));
+      if (!('result' in body)) throw new SolanaRpcError('invalid_rpc_response');
 
-    return normalizeResult(body.result);
+      return normalizeResult(body.result);
+    }, this.requestTimeoutMs, () => new SolanaRpcError('solana_rpc_timeout'));
   }
 }
 
@@ -786,6 +983,27 @@ function mayHaveReachedNode(error: unknown): boolean {
   return true;
 }
 
+// Whether a refusal given before relaying also proves that no other copy of the post was taken (see isRequestRefusal). A
+// node that is behind, throttles or does not know the blockhash yet can refuse the second copy of a transaction that
+// another node behind the same address took. A simulation that ran and failed is shown as a refusal too, although
+// `isStateVerdict` says that it proves nothing about another copy.
+function isRefusalOfEveryCopy(error: unknown): boolean {
+  if (!(error instanceof SolanaRpcError)) return false;
+  if (error instanceof SolanaClusterCheckError) return true;
+  if (error.message !== 'solana_rpc_error') return isRequestRefusal(error.status);
+
+  const { code, data, message } = (error.body ?? {}) as Partial<SolanaJsonRpcErrorPayload>;
+
+  return (code !== undefined && REQUEST_RPC_ERROR_CODES.has(code)) ||
+    (code === -32002 && !(isRecord(data) && data.err === 'BlockhashNotFound') && !/blockhash not found/iu.test(message ?? ''));
+}
+
+// The simulation before relaying failed on the state of the node that answered. Another node, a slot ahead of it, can
+// have taken the first copy.
+const isStateVerdict = (error: unknown): boolean =>
+  error instanceof SolanaRpcError && error.message === 'solana_rpc_error' &&
+  (error.body as Partial<SolanaJsonRpcErrorPayload> | undefined)?.code === -32002;
+
 // The transaction id is its first signature.
 function firstSignatureOf(transactionBase64: string): string | undefined {
   try {
@@ -807,6 +1025,12 @@ function isEndpointRefusal(status: number | undefined): boolean {
   return status !== undefined && status >= 400 && status < 500;
 }
 
+function ownerIndexMissing(error: unknown): boolean {
+  if (!(error instanceof SolanaRpcError) || error.message !== 'solana_rpc_error') return false;
+  const code = (error.body as SolanaJsonRpcErrorPayload)?.code;
+  return code === -32010 || code === -32601;
+}
+
 function isRetryableRpcError(error: unknown): boolean {
   if (!(error instanceof SolanaRpcError)) return true;
   if (error instanceof SolanaClusterCheckError) return true;
@@ -815,7 +1039,7 @@ function isRetryableRpcError(error: unknown): boolean {
 
     return code !== undefined && RETRYABLE_RPC_ERROR_CODES.has(code);
   }
-  if (error.message === 'invalid_json' || error.message === 'solana_rpc_timeout') return true;
+  if (error.message === 'invalid_json' || error.message === 'solana_rpc_timeout' || error.message === 'solana_history_transaction_unavailable') return true;
 
   return (
     error.message.startsWith('solana_rpc_http_') &&
@@ -1020,12 +1244,18 @@ function normalizeRpcError(value: unknown): SolanaJsonRpcErrorPayload {
   };
 }
 
-async function readJson(response: Response): Promise<unknown> {
+async function readJson(response: Response, exactHistoryIntegers = false): Promise<unknown> {
   const text = await response.text();
   if (!text) return null;
 
   try {
-    return JSON.parse(text);
+    if (!exactHistoryIntegers) return JSON.parse(text);
+    // Solana encodes u64 lamport balances as JSON numbers. Read the original decimal digits when a Number
+    // cannot represent them. On engines without reviver source support, the history reader rejects the value.
+    return JSON.parse(text, (_key, value, context?: { source?: string }) =>
+      typeof value === 'number' && !Number.isSafeInteger(value) && context?.source && /^\d+$/.test(context.source)
+        ? context.source : value
+    );
   } catch {
     throw new SolanaRpcError('invalid_json', response.status, text);
   }
@@ -1066,6 +1296,7 @@ export {
   SolanaRpcClient,
   SolanaRpcError,
   createClusterBoundSolanaRpcClient,
+  createSolanaPortfolioRpc,
   isConfirmedSolanaStatus,
   type SolanaBroadcastOptions,
   type SolanaFeeForMessageResponse,

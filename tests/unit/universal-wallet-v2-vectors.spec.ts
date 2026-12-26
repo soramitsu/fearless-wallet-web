@@ -18,6 +18,7 @@ type BitcoinNetworkVector = {
 };
 
 type IrohaNetworkVector = {
+  publicKeyHex: string;
   canonicalHex: string;
   chainDiscriminant: number;
   i105: string;
@@ -130,8 +131,9 @@ describe('Universal Wallet V2 vectors', () => {
       expect(ton.addressNonBounceable).not.toBe(ton.testnetNonBounceable);
 
       expect(iroha.taira.canonicalHex).toBe(iroha.nexus.canonicalHex);
-      expect(iroha.taira.i105).toMatch(/^test/);
-      expect(iroha.nexus.i105).toMatch(/^sora/);
+      expect(iroha.taira.canonicalHex).toBe(`0x02000120${iroha.taira.publicKeyHex}`);
+      expect(iroha.taira.i105).toMatch(/^testuﾛ1/);
+      expect(iroha.nexus.i105).toMatch(/^sorauﾛ1/);
       expect(iroha.taira.i105).not.toBe(iroha.nexus.i105);
     }
   });
@@ -182,7 +184,7 @@ describe('Universal Wallet V2 vectors', () => {
       chainId: 'solana:mainnet',
       name: 'Solana',
       indexerUrl: 'https://si.soramitsu.io',
-      rpcUrl: 'https://api.mainnet-beta.solana.com',
+      rpcUrl: 'https://solana-rpc.publicnode.com',
       historyApi: {
         type: 'solana',
         url: 'https://si.soramitsu.io',
@@ -198,11 +200,10 @@ describe('Universal Wallet V2 vectors', () => {
       id: 'solana-devnet',
       chainId: 'solana:devnet',
       name: 'Solana Devnet',
-      indexerUrl: 'https://si.soramitsu.io',
       rpcUrl: 'https://api.devnet.solana.com',
       historyApi: {
         type: 'solana',
-        url: 'https://si.soramitsu.io',
+        url: 'https://api.devnet.solana.com',
       },
       enabledByDefault: false,
       nativeAsset: {
@@ -218,6 +219,7 @@ describe('Universal Wallet V2 vectors', () => {
       chainDiscriminant: 369,
       toriiBaseUrl: 'https://taira.sora.org',
       networkId: 'hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774',
+      transactionWire: { dataModelVersion: 4, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
       enabledByDefault: true,
       nativeAsset: {
         id: '6TEAJqbb8oEPmLncoNiMRbLEK6tw',
@@ -231,7 +233,15 @@ describe('Universal Wallet V2 vectors', () => {
       chainId: 'sora:nexus:global',
       chainDiscriminant: 753,
       toriiBaseUrl: 'https://minamoto.sora.org',
+      networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
+      transactionWire: { dataModelVersion: 4, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
       enabledByDefault: false,
+      nativeAsset: {
+        id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
+        symbol: 'XOR',
+        decimals: 9,
+        name: 'XOR',
+      },
     });
   });
 

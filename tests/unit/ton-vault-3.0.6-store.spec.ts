@@ -2,6 +2,7 @@
 // a TON record it cannot use must not hide the others, and a record in an unknown format still stays in the wallet.
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
+import { tonStore } from '@extension-base/stores/TonStore';
 import type { KeyringService } from '@extension-base/services/keyring-service';
 
 const mocks = vi.hoisted(() => ({ stored: {} as Record<string, unknown>, failReads: false }));
@@ -43,12 +44,20 @@ describe('TON records are loaded one by one', () => {
     const before = structuredClone(mocks.stored);
     const service = tonKeyring();
 
+    // Construction starts a read. Check it independently of the explicit reload.
+    const warnings = [
+      ['Stored TON account could not be loaded. Recovery data is retained.'],
+      ['Stored TON account could not be loaded. Recovery data is retained.'],
+    ];
+    await tonStore.loaded;
+    expect(warn.mock.calls).toEqual(warnings);
+    warn.mockClear();
     await service.loadAll();
 
     expect(service.getAccounts().map(({ address }) => address)).toEqual(['first', 'fifth', 'sixth']);
     expect(mocks.stored).toEqual(before);
-    // The skipped records are reported by address only, never with what they hold.
-    expect(JSON.stringify(warn.mock.calls)).not.toContain('cipherSeed');
+    // The warnings disclose neither the skipped account addresses nor the record contents.
+    expect(warn.mock.calls).toEqual(warnings);
   });
 
   it('still rejects when storage itself cannot be read', async () => {

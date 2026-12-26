@@ -22,6 +22,7 @@ const releaseDefaults = {
   crossChainXcm: false,
   crossChainSoraBridge: false,
   crossChainLiberland: false,
+  hashiBridge: false,
 };
 
 const allEnabled = Object.fromEntries(Object.keys(releaseDefaults).map((key) => [key, true])) as Record<
@@ -92,7 +93,7 @@ describe('ActionCapabilityService', () => {
       resolveActionCapabilities({ actions: { polkaswap: 'false', crossChainXcm: true, unknown: false } }, 1)
         .remoteActions
     ).toEqual({ crossChainXcm: true });
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('polkaswap'));
+    expect(warn).toHaveBeenCalledExactlyOnceWith('Ignoring a non-boolean remote capability');
   });
 
   it('keeps parseActionCapabilityConfig as the same policy', () => {

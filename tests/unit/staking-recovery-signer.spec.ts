@@ -210,6 +210,17 @@ describe('staking actual signer recovery policy', () => {
     expect(mocks.api.staking.payout).not.toHaveBeenCalled();
   });
 
+  it('drops a quote completed after the selected account changes during the fee RPC', async () => {
+    const { service, select } = setup();
+    mocks.api.staking.getPayoutNetworkFee.mockImplementationOnce(async () => {
+      select('old');
+      return '0.02';
+    });
+    await expect(service.getPayoutsFee({ payouts: [{ era: '12', validators: ['validator'] }], network: 'sora' }))
+      .rejects.toThrow('staking account changed');
+    expect(mocks.api.staking.payout).not.toHaveBeenCalled();
+  });
+
   it('rejects a stale payout fee when the selected account changes during destination lookup', async () => {
     const { service, select } = setup();
     select('old');

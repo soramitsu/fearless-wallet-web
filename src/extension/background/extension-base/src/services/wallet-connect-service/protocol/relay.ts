@@ -174,8 +174,8 @@ export class RelayConnection {
   private deliver(message: RelayMessage): void {
     try {
       this.options.onMessage(message);
-    } catch (error) {
-      console.error(error);
+    } catch {
+      console.error('A WalletConnect relay listener failed');
     }
   }
 
@@ -286,7 +286,7 @@ export class RelayConnection {
         throw error;
       }
       // Messages held while no socket listened, including after a worker restart.
-      void this.fetchMessages(topics).catch((error) => console.warn('WalletConnect relay fetch failed', error));
+      void this.fetchMessages(topics).catch(() => console.warn('WalletConnect relay fetch failed'));
     }
 
     return socket;
@@ -351,7 +351,7 @@ export class RelayConnection {
     this.reconnectTimer = this.setTimer(() => {
       this.reconnectTimer = undefined;
       if (this.closed || !this.topics.size) return;
-      this.open().catch((error) => console.warn('WalletConnect relay reconnect failed', error));
+      this.open().catch(() => console.warn('WalletConnect relay reconnect failed'));
     }, delay);
   }
 }

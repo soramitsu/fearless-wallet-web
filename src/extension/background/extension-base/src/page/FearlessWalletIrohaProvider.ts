@@ -182,8 +182,8 @@ export class FearlessWalletIrohaProvider extends EventEmitter<IrohaEventName> im
 
         try {
           this.applyAccounts(accounts, network);
-        } catch (error) {
-          console.error('Ignored invalid Iroha account subscription payload', error);
+        } catch {
+          console.error('Ignored invalid Iroha account subscription payload');
         }
       }
     ).catch(() => {

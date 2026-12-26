@@ -27,6 +27,7 @@ vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}
 import Extension from '@extension-base/background/handlers/Extension';
 import { KeyringService } from '@extension-base/services/keyring-service';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
+import { commitMasterEncryptedCopy, upgradeLegacyAccountPassword } from '@extension-base/services/keyring-service/LegacyPasswordUpgrade';
 import { importLocalAccount } from '@extension-base/services/keyring-service/LocalAccountImport';
 import {
   createSubstratePairFromUri,
@@ -37,7 +38,7 @@ import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import CurrentAccountStore from '@extension-base/stores/CurrentAccountStore';
 import type State from '@extension-base/background/handlers/State';
 import type { SubstratePasswordAccountInfo } from '@extension-base/background/types/types';
-import type { KeypairType } from '@subwallet/keyring/types';
+import type { KeypairType, KeyringPair } from '@subwallet/keyring/types';
 import { WalletEcosystem } from '@/interfaces';
 
 type Crypto = 'sr25519' | 'ed25519' | 'ecdsa';
@@ -182,5 +183,57 @@ describe('Substrate path password in the background keyring', { timeout: 120_000
     expect(accounts.find(({ rule }) => rule === 'nfkd')?.inWallet).toBeUndefined();
     expect((await list(suri(vector('import12-ascii')))).map(({ rule }) => rule)).toEqual(['nfkd']);
     await forget(stored);
+  });
+});
+
+describe('temporary derivation keys', () => {
+  it('locks the path validation pair before returning success', () => {
+    const lock = vi.fn();
+    vi.spyOn(service, 'createFromUri').mockReturnValue({ lock } as unknown as KeyringPair);
+    const extension = Object.assign(Object.create(Extension.prototype) as Extension, {
+      state: { keyringService: service } as unknown as State,
+    });
+
+    expect(extension.validateDerivationPath({ value: '//test', keypairType: 'sr25519' })).toBe(true);
+    expect(lock).toHaveBeenCalledOnce();
+  });
+
+  it.each([false, true])('locks rejected phrase candidates even if comparison throws (%s)', async (throws) => {
+    const original = { meta: {}, address: 'target', type: 'sr25519' } as unknown as KeyringPair;
+    vi.spyOn(service, 'getPair').mockReturnValue(original);
+    const lock = vi.fn();
+    const created = vi.spyOn(keyring, 'createFromUri').mockImplementation(() => ({
+      lock,
+      get address() {
+        if (throws) throw new Error('unavailable address');
+        return 'different';
+      },
+    } as unknown as KeyringPair));
+
+    expect(await service.recoverAccountWithPhrase({
+      address: original.address, walletEcosystem: WalletEcosystem.Substrate, phrase: vector('import12-ascii').mnemonic,
+    })).toEqual({ ok: false, code: 'phrase_mismatch' });
+    expect(created).toHaveBeenCalled();
+    expect(lock).toHaveBeenCalledTimes(created.mock.calls.length);
+  });
+
+  it('locks the encrypted copy on a decode failure and restores a locked original', async () => {
+    const original = { isLocked: true, lock: vi.fn(), toJson: () => ({ meta: {} }) } as unknown as KeyringPair;
+    const copy = { lock: vi.fn(), decodePkcs8: () => { throw new Error('decode failed'); } } as unknown as KeyringPair;
+    vi.spyOn(keyring, 'createFromJson').mockReturnValue(copy);
+
+    await expect(upgradeLegacyAccountPassword(original, 'fixture')).rejects.toThrow('decode failed');
+    expect(original.lock).toHaveBeenCalledOnce();
+    expect(copy.lock).toHaveBeenCalledOnce();
+  });
+
+  it('locks the recovered copy on a master encryption failure', async () => {
+    const copy = { lock: vi.fn() } as unknown as KeyringPair;
+    vi.spyOn(keyring.keyring, 'createJsonPairWithMasterPassword').mockImplementation(() => {
+      throw new Error('encryption failed');
+    });
+
+    await expect(commitMasterEncryptedCopy({} as KeyringPair, copy)).rejects.toThrow('encryption failed');
+    expect(copy.lock).toHaveBeenCalledOnce();
   });
 });

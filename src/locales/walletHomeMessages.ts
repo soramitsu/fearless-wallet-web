@@ -92,6 +92,11 @@ const en = {
       sendAria: 'Send {symbol}',
       receiveAria: 'Receive {symbol}',
     },
+    buy: {
+      moonpayEea: 'MoonPay doesn’t offer USDT or PYUSD purchases in the European Economic Area (EEA).',
+      moonpayAddress: 'MoonPay will ask where to send your {asset}. Choosing MoonPay copies this address, so you can paste it there:',
+      copyFailed: 'Your address was not copied. Copy it by hand, then choose MoonPay again.',
+    },
     allocation: {
       title: 'Allocation',
       tokens: 'Tokens',
@@ -192,6 +197,11 @@ const ru: typeof en = {
       back: 'К активам',
       sendAria: 'Отправить {symbol}',
       receiveAria: 'Получить {symbol}',
+    },
+    buy: {
+      moonpayEea: 'В Европейской экономической зоне (ЕЭЗ) нельзя купить USDT или PYUSD через MoonPay.',
+      moonpayAddress: 'MoonPay спросит, куда отправить {asset}. При выборе MoonPay этот адрес скопируется, и его можно будет вставить там:',
+      copyFailed: 'Адрес не скопирован. Скопируйте его вручную и снова выберите MoonPay.',
     },
     allocation: {
       title: 'Структура',

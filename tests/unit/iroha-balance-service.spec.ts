@@ -4,9 +4,11 @@ import BalanceService from '@extension-base/services/balance-service';
 import IrohaBalanceService, {
   type IrohaBalanceClient,
 } from '@extension-base/services/balance-service/IrohaBalanceService';
+import { irohaNodeCapabilities, PUBLIC_ROUTE } from '../helpers/irohaRouting';
 import type State from '@extension-base/background/handlers/State';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 
 type Fixture = {
@@ -14,7 +16,7 @@ type Fixture = {
     expected: {
       iroha: {
         nexus: { i105: string };
-        taira: { i105: string };
+        taira: { i105: string; publicKeyHex: string };
       };
     };
   }>;
@@ -39,11 +41,11 @@ const irohaNetwork = (name: string, chainId: string): NetworkJson => {
       {
         color: '#1b6f5c',
         icon: 'xor',
-        id: isTaira ? TAIRA_XOR_ASSET_ID : 'xor#sora',
+        id: isTaira ? TAIRA_XOR_ASSET_ID : '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
         isNative: true,
         isUtility: true,
         name: 'XOR',
-        precision: isTaira ? 9 : 18,
+        precision: 9,
         priceId: 'XOR',
         providers: [],
         staking: '',
@@ -797,6 +799,139 @@ describe('IrohaBalanceService', () => {
       SUBSTRATE_ADDRESS
     );
   });
+
+  it('reads Minamoto XOR at nine decimals without using Taira balances', async () => {
+    const nexus = irohaNetwork('Minamoto', 'sora:nexus:global');
+    const { state } = createState([nexus]);
+    const asset = nexus.assets[0].id;
+    const client = {
+      getAccountAssets: vi.fn().mockResolvedValue(routeBody({ items: [
+        { asset, account_id: NEXUS_ACCOUNT_ID, quantity: '1.123456789', scope: 'global' },
+      ] })),
+      getAssetDefinitions: vi.fn().mockResolvedValue(routeBody({ items: [
+        { id: asset, name: 'XOR', alias: 'xor#universal', spec: { scale: 9 } },
+      ] })),
+    };
+    const service = new IrohaBalanceService(state, () => client);
+    const balances = await service.fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: NEXUS_ACCOUNT_ID });
+    expect(balances).toEqual([expect.objectContaining({ assetId: asset, balance: '1.123456789' })]);
+    expect(client.getAccountAssets).toHaveBeenCalledWith(NEXUS_ACCOUNT_ID, expect.anything());
+  });
+
+  it.each([
+    ['its wallet accounts', true],
+    ['its first Iroha fields only', false],
+  ])('reads the live Taira account of a wallet that 4.2.13 saved with %s', async (_label, asMember) => {
+    const network = irohaNetwork('Taira', UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId);
+    const { state } = createState([network]);
+    const saved = 'testQﾌｹﾛ3ﾁwMﾘJPTﾉyk5ﾗDﾅｴxｳW9RﾐdEDjZyﾇ3ｼﾘﾂLfbﾘijｺcxyヱr8Sc8ﾖnjujf4KGWM1';
+    const { publicKeyHex } = fixture.vectors[0].expected.iroha.taira;
+    const publicAccounts = asMember ? [{ ecosystem: 'iroha', chainId: network.chainId, address: saved, publicKeyHex }] : [];
+    const meta = { irohaAddress: saved, irohaPublicKeyHex: publicKeyHex, universalWallet: { publicAccounts } };
+    Object.assign(state, { keyringService: { getAllMainAccounts: () => [{ address: SUBSTRATE_ADDRESS, meta }] } });
+    const assetId = network.assets[0].id;
+    const client = {
+      getAccountAssets: vi.fn().mockResolvedValue(routeBody({ items: [
+        { asset: assetId, account_id: TAIRA_ACCOUNT_ID, quantity: '2.5', scope: 'global' },
+      ] })),
+      getAssetDefinitions: vi.fn().mockResolvedValue(routeBody({ items: [{ id: assetId, name: 'XOR', spec: { scale: 9 } }] })),
+    };
+
+    await expect(new IrohaBalanceService(state, () => client).fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: saved }))
+      .resolves.toMatchObject([{ assetId, balance: '2.5' }]);
+    expect(client.getAccountAssets).toHaveBeenCalledWith(TAIRA_ACCOUNT_ID, expect.anything());
+  });
+
+  it('uses a legacy public key only when no dedicated Minamoto account exists', async () => {
+    const network = irohaNetwork('Minamoto', 'sora:nexus:global');
+    const { state } = createState([network]);
+    const members: { ecosystem: string; chainId: string; address: string; publicKeyHex: string }[] = [];
+    const meta = { irohaPublicKeyHex: fixture.vectors[0].expected.iroha.taira.publicKeyHex, universalWallet: { publicAccounts: members } };
+    Object.assign(state, { keyringService: { getAllMainAccounts: () => [{ address: SUBSTRATE_ADDRESS, meta }] } });
+    const assetId = network.assets[0].id;
+    const client = {
+      getAccountAssets: vi.fn().mockResolvedValue(routeBody({ items: [] })),
+      getAssetDefinitions: vi.fn().mockResolvedValue(routeBody({ items: [
+        { id: assetId, name: 'XOR', alias: 'xor#universal', spec: { scale: 9 } },
+      ] })),
+    };
+    const service = new IrohaBalanceService(state, () => client);
+    const refresh = () => service.fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: TAIRA_ACCOUNT_ID });
+    await expect(refresh()).resolves.toMatchObject([{ assetId, balance: '0' }]);
+    expect(client.getAccountAssets).toHaveBeenCalledWith(NEXUS_ACCOUNT_ID, expect.anything());
+    members.push({ ecosystem: 'iroha', chainId: network.chainId, address: NEXUS_ACCOUNT_ID, publicKeyHex: '11'.repeat(32) });
+    await expect(refresh()).resolves.toEqual([]);
+    members[0].publicKeyHex = meta.irohaPublicKeyHex;
+    members.push({ ...members[0] });
+    await expect(refresh()).resolves.toEqual([]);
+    expect(client.getAccountAssets).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['genesis', UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId, 753, {}],
+    ['prefix', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.networkId, 369, {}],
+    ['data model', UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.networkId, 753, { data_model_version: 5 }],
+  ] as const)('checks the Minamoto %s before sending an account address with the default client', async (_, id, prefix, node) => {
+    const network = irohaNetwork('Minamoto', 'sora:nexus:global');
+    network.currentProvider = 'stale';
+    network.providers = { stale: 'https://stale.example' };
+    const assetId = network.assets[0].id;
+    const cached = {
+      groupId: assetId,
+      relayChain: 'iroha',
+      balances: [{ id: assetId, name: network.name, symbol: 'XOR', total: '7', state: APIItemState.READY }],
+    } as TokenGroup;
+    const { state } = createState([network], { [SUBSTRATE_ADDRESS]: [cached] });
+    const fetchFn = vi.fn(async (url: string | URL, _init?: RequestInit) => new Response(JSON.stringify(
+      String(url).endsWith('/v1/node/capabilities') ? { ...irohaNodeCapabilities('nexus'), ...node } : { network_id: id, network_prefix: prefix }
+    ), { headers: { 'content-type': 'application/json' } }));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    vi.stubGlobal('fetch', fetchFn);
+    try {
+      const service = new IrohaBalanceService(state);
+      await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: NEXUS_ACCOUNT_ID }))
+        .resolves.toEqual([{ assetId, balance: '7', network: 'Minamoto' }]);
+      expect(fetchFn.mock.calls.map(([url]) => String(url)).sort()).toEqual([
+        'https://minamoto.sora.org/v1/accounts/capabilities', 'https://minamoto.sora.org/v1/node/capabilities',
+      ]);
+      expect(fetchFn.mock.calls.every(([, init]) => init?.method === 'GET' && init.redirect === 'error')).toBe(true);
+      expect(warn).toHaveBeenCalledWith('Failed to fetch Iroha balance, keeping cached balances');
+      expect(cached.balances[0]).toMatchObject({ state: APIItemState.ERROR, total: '7' });
+    } finally {
+      vi.unstubAllGlobals();
+      warn.mockRestore();
+    }
+  });
+
+  it.each([['Taira', 'taira', TAIRA_ACCOUNT_ID], ['Minamoto', 'nexus', NEXUS_ACCOUNT_ID]] as const)(
+    'reads %s balances from a node with a transaction schema this build cannot sign for',
+    async (name, key, account) => {
+      const { chainId, chainDiscriminant, nativeAsset, networkId } = UNIVERSAL_WALLET_IROHA_NETWORKS[key];
+      const network = irohaNetwork(name, chainId);
+      const { state } = createState([network]);
+      const node = { ...irohaNodeCapabilities(key), signed_transaction_schema_hash_hex: '00'.repeat(16) };
+      const answers: Record<string, unknown> = {
+        '/v1/accounts/capabilities': { network_id: networkId, network_prefix: chainDiscriminant },
+        '/v1/node/capabilities': node,
+        [`/v1/accounts/${account}/assets`]: {
+          items: [{ account_id: account, asset: nativeAsset.id, quantity: '7', scope: 'global' }], next_cursor: null,
+        },
+        '/v1/assets/definitions': {
+          items: [{ id: nativeAsset.id, name: 'XOR', spec: { scale: nativeAsset.decimals } }], next_cursor: null,
+        },
+      };
+      vi.stubGlobal('fetch', vi.fn(async (url: string | URL) => new Response(
+        JSON.stringify(answers[decodeURIComponent(new URL(String(url)).pathname)]),
+        { headers: { 'content-type': 'application/json', ...PUBLIC_ROUTE } }
+      )));
+      try {
+        await expect(new IrohaBalanceService(state).fetchBalance({ address: SUBSTRATE_ADDRESS, irohaAddress: account }))
+          .resolves.toEqual([{ assetId: nativeAsset.id, balance: '7', network: name }]);
+      } finally {
+        vi.unstubAllGlobals();
+      }
+    }
+  );
 
   it('uses the Nexus client path by default and fails closed when Minamoto is unavailable', async () => {
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);

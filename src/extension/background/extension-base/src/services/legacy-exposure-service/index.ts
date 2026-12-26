@@ -137,7 +137,7 @@ export class LegacyExposureService {
    * wrote. It never rejects; a failed read or write is retried by the next call. */
   init(): Promise<void> {
     this.loading ??= this.load()
-      .catch((error) => console.error('Security notice state could not be loaded', error))
+      .catch(() => console.error('Security notice state could not be loaded'))
       .finally(() => (this.loading = undefined));
 
     return this.loading;
@@ -239,10 +239,10 @@ export class LegacyExposureService {
     try {
       await this.storage.write(this.record);
       this.persisted = true;
-    } catch (error) {
+    } catch {
       // The in-memory record keeps applying; the next request writes it again.
       this.persisted = false;
-      console.error('Security notice state could not be saved', error);
+      console.error('Security notice state could not be saved');
     }
 
     return this.persisted;

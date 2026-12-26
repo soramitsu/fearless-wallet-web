@@ -3,7 +3,9 @@ import {
   JsonRpcProvider,
   Network,
   Transaction,
+  VoidSigner,
   Wallet,
+  ZeroAddress,
   parseUnits,
   toBeHex,
   type JsonRpcError,
@@ -18,6 +20,8 @@ const fixture = vi.hoisted(() => ({ state: {} }));
 vi.mock('@extension-base/background/handlers', () => ({ state: fixture.state }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+// No EVM send of these tests is in doubt: an empty journal, and records are not kept.
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => {}) } }));
 
 // Unfunded public key; the node is an in-process stub and nothing reaches a network.
 const sender = new Wallet('0x' + '11'.repeat(32));
@@ -98,6 +102,7 @@ const transfer = {
   from: sender.address,
   to: recipient,
   networkKey: 'Ethereum',
+  approvedChainId: 1n,
   amount: '1',
   balance: { isUtility: false, id: token, precision: 18 } as never,
 };
@@ -126,25 +131,72 @@ describe('an ERC-20 transfer the node cannot estimate', () => {
   it('is not sent', async () => {
     const node = new TokenNode(true);
     const callback = vi.fn();
+    const acquireKey = vi.fn(() => sender.privateKey);
     const sending = makeEVMTransfer(
-      { ...transfer, privateKey: sender.privateKey, callback, approvedMaxFee: '1' },
+      { ...transfer, acquireKey, callback, approvedMaxFee: '1' },
       background(node)
     );
 
     // The background reports the rejection to the Send screen as a failure.
     await expect(settle(sending)).rejects.toMatchObject({ code: 'CALL_EXCEPTION' });
+    expect(acquireKey).not.toHaveBeenCalled();
     expect(node.sent).toHaveLength(0);
     expect(callback).not.toHaveBeenCalled();
   });
 });
 
 describe('an ERC-20 transfer', () => {
+  it.each([
+    { to: ZeroAddress }, { to: 'recipient.eth' }, { amount: '0' }, { amount: '-0.001' },
+    { balance: { id: ZeroAddress, isUtility: false, precision: 18 } as never },
+    { balance: { id: token, isUtility: false, precision: 0 } as never, amount: (1n << 256n).toString() },
+  ])('rejects invalid token transfers before contract lookup and key access, case %#', async change => {
+    const node = new TokenNode(false);
+    const state = background(node);
+    const contract = vi.spyOn(state.evmContractService, 'getContract');
+    const acquireKey = vi.fn(() => sender.privateKey);
+
+    await expect(settle(makeEVMTransfer({ ...transfer, ...change, acquireKey, approvedMaxFee: '1' }, state))).rejects.toThrow();
+    expect(contract).not.toHaveBeenCalled();
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(node.estimates).toHaveLength(0);
+    expect(node.sent).toHaveLength(0);
+  });
+
+  it.each(['recipient', 'units', 'contract', 'native value'])('rejects a changed %s in the estimated call', async change => {
+    const node = new TokenNode(false);
+    const state = background(node);
+    const populate = vi.spyOn(VoidSigner.prototype, 'populateTransaction');
+    const acquireKey = vi.fn(() => sender.privateKey);
+    const different = '0x' + '99'.repeat(20);
+    vi.spyOn(node, 'estimateGas').mockImplementationOnce(async tx => {
+      if (change === 'recipient') tx.data = erc20.encodeFunctionData('transfer', [different, parseUnits('1', 18)]);
+      if (change === 'units') tx.data = erc20.encodeFunctionData('transfer', [recipient, 1n]);
+      if (change === 'contract') tx.to = different;
+      if (change === 'native value') tx.value = 1n;
+
+      return 50_000n;
+    });
+
+    const sending = makeEVMTransfer({ ...transfer, acquireKey, approvedMaxFee: '1' }, state);
+
+    await expect(settle(sending)).rejects.toThrow('transfer_failed');
+    expect(populate).not.toHaveBeenCalled();
+    expect(acquireKey).not.toHaveBeenCalled();
+    expect(node.sent).toHaveLength(0);
+  });
+
   it('is sent with the gas the transfer needs', async () => {
     const node = new TokenNode(false);
     const callback = vi.fn();
+    const populate = vi.spyOn(VoidSigner.prototype, 'populateTransaction');
+    const acquireKey = vi.fn(() => sender.privateKey);
 
-    await settle(makeEVMTransfer({ ...transfer, privateKey: sender.privateKey, callback, approvedMaxFee: '1' }, background(node)));
+    await settle(makeEVMTransfer({ ...transfer, acquireKey, callback, approvedMaxFee: '1' }, background(node)));
 
+    expect(populate).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ from: sender.address, gasLimit: 51_723n }));
+    expect(populate).toHaveBeenCalledBefore(acquireKey);
+    expect(acquireKey).toHaveBeenCalledOnce();
     expect(callback).toHaveBeenCalledWith({ status: true });
     expect(node.sent).toHaveLength(1);
     expect(Transaction.from(node.sent[0]).gasLimit).toBe(51_723n);

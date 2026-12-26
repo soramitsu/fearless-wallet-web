@@ -40,11 +40,14 @@ describe('Iroha SLIP-0010 key derivation', () => {
       expect(account).toEqual({
         derivationPath: iroha.derivationPath,
         publicKeyHex: iroha.taira.publicKeyHex,
-        canonicalHex: iroha.taira.canonicalHex,
       });
-      expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network: 'taira' }).address).toBe(iroha.taira.i105);
-      expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network: 'nexus' }).address).toBe(iroha.nexus.i105);
+      for (const network of ['taira', 'nexus'] as const) {
+        expect(deriveIrohaAddress({ mnemonic: vector.mnemonic, network })).toMatchObject({
+          address: iroha[network].i105, canonicalHex: iroha[network].canonicalHex,
+        });
+      }
       expect(iroha.taira.publicKeyHex).toBe(iroha.nexus.publicKeyHex);
+      // One key: both networks name the account by it.
       expect(iroha.taira.canonicalHex).toBe(iroha.nexus.canonicalHex);
     }
   });

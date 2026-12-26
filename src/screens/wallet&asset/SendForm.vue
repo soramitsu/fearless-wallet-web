@@ -59,7 +59,7 @@
 import { defineComponent } from 'vue';
 
 import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
-import { addNumbers } from '@/helpers/numbers';
+import { addNumbers, formatTransferAmount } from '@/helpers/numbers';
 import { findTransferAssetGroup, getTransferAssetPrice, getUtilityAsset } from '@/helpers/currencies';
 import { getOwnWalletRecipient } from '@/helpers/transfers';
 import { isSameString } from '@/helpers';
@@ -97,7 +97,7 @@ export default defineComponent({
       const utilityAsset = getUtilityAsset(this.accountsStore.balances, this.selectedNetwork);
       const symbol = utilityAsset ? utilityAsset.symbol : '';
 
-      return `${this.$n(+this.partialFee, 'decimalPrecise')} ${symbol.toUpperCase()}`;
+      return `${formatTransferAmount(this.partialFee, this.$i18n?.locale)} ${symbol.toUpperCase()}`;
     },
     showValue() {
       return this.value !== '0';
@@ -131,7 +131,7 @@ export default defineComponent({
       return `${this.accountsStore.fiatSymbol}${this.$n(+this.value, 'price')}`;
     },
     amountString() {
-      return `${+this.amount} ${this.selectedAssetUpper}`;
+      return `${formatTransferAmount(this.amount, this.$i18n?.locale)} ${this.selectedAssetUpper}`;
     },
     selectedAsset() {
       return (
@@ -146,16 +146,16 @@ export default defineComponent({
       return this.selectedAsset?.symbol.toUpperCase();
     },
     total() {
-      return +addNumbers([this.amount, this.partialFee]);
+      return addNumbers([this.amount, this.partialFee], this.selectedAsset?.precision);
     },
     totalString() {
-      return `${this.$n(this.total, 'decimalPrecise')} ${this.selectedAssetUpper}`;
+      return `${formatTransferAmount(this.total, this.$i18n?.locale)} ${this.selectedAssetUpper}`;
     },
     // The amount and the fee: without a price for either, a fiat total would leave part of it out.
     fiatTotalString() {
       if (this.assetPrice === null || this.feeAssetPrice === null) return this.$t('portfolioPage.priceUnavailable');
 
-      return `${this.accountsStore.fiatSymbol}${this.$n(this.total * this.assetPrice, 'price')}`;
+      return `${this.accountsStore.fiatSymbol}${this.$n(+this.total * this.assetPrice, 'price')}`;
     },
   },
   created() {

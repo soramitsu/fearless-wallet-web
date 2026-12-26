@@ -50,7 +50,7 @@ const keptReduced = computed(
 const choose = (preference: VisualEffectsPreference) => {
   effects
     .choose(preference)
-    .catch((error) => console.warn('The visual effects choice applies now but was not saved', error));
+    .catch(() => console.warn('The visual effects choice applies now but was not saved'));
 };
 </script>
 

@@ -7,6 +7,11 @@ import {
   isAccountAccessFailure,
   transactionResponseSucceeded,
 } from '@/helpers/transactionFailure';
+import { SEND_ERROR_LOCALE_KEYS } from '@/helpers/transferErrors';
+import akkadian from '@/locales/akk/translation.json';
+import egyptian from '@/locales/egy/translation.json';
+import english from '@/locales/en/translation.json';
+import russian from '@/locales/ru/translation.json';
 
 describe('transaction failure presentation', () => {
   it('exposes the hash of a settled extrinsic only from a typed response', () => {
@@ -33,6 +38,17 @@ describe('transaction failure presentation', () => {
     expect(
       getTransactionFailurePresentation({ status: false, errors: [{ code: TransferErrorCode.CROSSCHAIN_ERROR, message }] })
     ).toEqual({ key });
+  });
+
+  it.each([
+    ['substrate_previous_send_unresolved', 'assets.transactionStatusUnknownDetails'],
+    ['substrate_send_in_progress', 'assets.transactionPending'],
+    ['substrate_send_record_unavailable', 'wallet.networkUnavailable'],
+  ])('explains the Substrate send refusal %s, where nothing was sent', (message, key) => {
+    const response = { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message }] };
+
+    expect(getTransactionFailurePresentation(response)).toEqual({ key });
+    expect(getTransactionOutcome(response)).toBe('failed');
   });
 
   it.each([
@@ -260,6 +276,9 @@ describe('Bitcoin and Solana send outcomes', () => {
     ['solana_simulation_failed', 'failed', 'assets.solanaSimulationFailed'],
     ['solana_transaction_expired', 'failed', 'assets.solanaTransactionExpired'],
     ['solana_transaction_failed', 'failed', 'assets.solanaTransactionFailed'],
+    ['ton_broadcast_ambiguous', 'unconfirmed', 'assets.tonBroadcastUnconfirmed'],
+    ['ton_previous_send_pending', 'failed', 'assets.tonPreviousSendPending'],
+    ['ton_send_record_unavailable', 'failed', 'assets.tonSendRecordUnavailable'],
   ])('presents %s as %s with %s', (message, outcome, key) => {
     expect(getTransactionOutcome(failure(message))).toBe(outcome);
     expect(getTransactionFailurePresentation(failure(message))).toEqual({ key });
@@ -292,5 +311,39 @@ describe('Bitcoin and Solana send outcomes', () => {
     expect(isAccountAccessFailure({ status: false, errors: [{ message: 'bitcoin_broadcast_rejected' }] })).toBe(false);
     expect(isAccountAccessFailure({ status: true })).toBe(false);
     expect(isAccountAccessFailure(undefined)).toBe(false);
+  });
+});
+
+describe('TON send outcomes', () => {
+  const unknown = (message: string) => ({
+    status: false, outcome: 'unknown', transactionHash: 'cd'.repeat(32), errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message }],
+  });
+
+  it.each([
+    ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
+    ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
+    ['ton_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
+  ])('shows the hash of %s with %s', (message, key) => {
+    expect(getUnknownTransactionHash(unknown(message))).toBe('cd'.repeat(32));
+    expect(getTransactionOutcome(unknown(message))).toBe('unconfirmed');
+    expect(getTransactionFailurePresentation(unknown(message))).toEqual({ key });
+  });
+
+  it('shows the hash of an earlier Iroha send whose outcome is not known', () => {
+    expect(getTransactionOutcome(unknown('iroha_previous_send_unverified'))).toBe('unconfirmed');
+    expect(getTransactionFailurePresentation(unknown('iroha_previous_send_unverified'))).toEqual({ key: 'assets.evmPreviousSendUnverified' });
+  });
+
+  it.each([
+    ['en', english], ['ru', russian], ['akk', akkadian], ['egy', egyptian],
+  ] as const)('names every TON and Iroha send error in %s', (_locale, messages) => {
+    const assets = (messages as { assets: Record<string, unknown> }).assets;
+    for (const code of ['ton_broadcast_ambiguous', 'ton_previous_send_pending', 'ton_previous_send_processed', 'ton_previous_send_unverified', 'ton_send_record_unavailable',
+      'iroha_previous_send_pending', 'iroha_previous_send_confirmed', 'iroha_previous_send_unverified']) {
+      const key = SEND_ERROR_LOCALE_KEYS[code];
+      expect(key, code).toMatch(/^assets\./);
+      const text = assets[key.slice('assets.'.length)];
+      expect(typeof text === 'string' && text.length > 0, key).toBe(true);
+    }
   });
 });

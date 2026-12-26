@@ -13,7 +13,9 @@ vi.mock('@extension-base/utils/crossenv', () => ({
 import State from '@extension-base/background/handlers/State';
 import Extension from '@extension-base/background/handlers/Extension';
 import { pickDefaultCurrentAccount, toCurrentAccountInfo, type MainAccount } from '@extension-base/background/helpers/currentAccount';
+import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import type { CurrentAccountState } from '@extension-base/stores/CurrentAccountStore';
+import { encodeIrohaI105Address } from '@/util/iroha';
 import { WalletEcosystem } from '@/interfaces';
 
 const EVM_ADDRESS = '0x2222222222222222222222222222222222222222';
@@ -182,6 +184,12 @@ describe('repairing the selection at every start-up', () => {
   });
 });
 
+const [iroha, other] = vectors.vectors.map(({ expected }) => ({
+  ...expected.iroha,
+  // Written by 4.2.13 while the wallet expected Taira on data model 5. It commits to the key and does not hold it.
+  newerTaira: encodeIrohaI105Address(expected.iroha.taira.publicKeyHex, 'taira', 5),
+}));
+
 describe('removing the current account', () => {
   it('does not forget accounts after site permission storage rejects', async () => {
     const state = {
@@ -221,6 +229,22 @@ describe('removing the current account', () => {
     const extension = { state } as unknown as Extension;
     return Extension.prototype.accountsForget.call(extension, { address: removed.address, type: 'native' }).then(() => state);
   }
+
+  it.each([
+    ['taira', 'its key', { irohaPublicKeyHex: iroha.taira.publicKeyHex }],
+    ['taira', 'its address', { irohaAddress: iroha.taira.i105 }],
+    ['taira', 'its key and the address that 4.2.13 wrote', { irohaAddress: iroha.newerTaira, irohaPublicKeyHex: iroha.taira.publicKeyHex }],
+    ['nexus', 'its key', { irohaPublicKeyHex: iroha.taira.publicKeyHex }],
+  ] as const)('clears a site grant for the account on %s when the wallet stored %s', async (network, _case, meta) => {
+    const grants = Object.fromEntries([iroha[network].i105, iroha.newerTaira, other.taira.i105, other.nexus.i105]
+      .map((irohaAuthorizedAccount, index) => [`site-${index}`, { authorizedAccounts: [], irohaAuthorizedAccount }]));
+    const state = await forget({ ...SUBSTRATE, meta: { ...SUBSTRATE.meta, ...meta } } as MainAccount, [TON]);
+    state.requestService.mutateAuthorizations.mock.calls[0][0](grants);
+
+    // The account's address is cleared in either format; another account's stays.
+    expect(Object.values(grants).map(({ irohaAuthorizedAccount }) => irohaAuthorizedAccount))
+      .toEqual(['', '', other.taira.i105, other.nexus.i105]);
+  });
 
   it('uses the acknowledged archive-and-remove operation', async () => {
     const state = await forget(SUBSTRATE, [TON]);
@@ -264,7 +288,7 @@ describe('removing the current account', () => {
     const state = await forget(SUBSTRATE, []);
     expect(state.updateCurrentAccount).not.toHaveBeenCalled();
     expect(state.setCurrentAccount).toHaveBeenCalledExactlyOnceWith(null, undefined, expect.any(Function));
-    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(SUBSTRATE.address);
+    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(SUBSTRATE.address, SUBSTRATE.meta.ethereumAddress);
   });
 
   it('leaves the selection alone when another account is removed', async () => {

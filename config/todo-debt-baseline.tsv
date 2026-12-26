@@ -16,6 +16,5 @@ src/screens/main/WalletInfo.vue	min-height: 45px; // TODO: delete after adding p
 src/screens/staking/myStake/About.vue	<!-- TODO: staking Поправить, когда будут другие сети -->
 src/screens/wallet&asset/asset/HistoryDetailsForm.vue	// TODO Переделать на одинаковое название параметра
 src/stores/networks/actions.ts	// TODO: когда появится история других токенов отрефаткорить данную логику
-src/stores/networks/actions.ts	const url = isSora(networkName) ? externalApi.staking!.url : historyUrl; // TODO remove
 src/stores/staking/getters.ts	// TODO staking доделать когда появятся новые сети для стейкинга
 src/stores/staking/types.ts	export type StakingHistory = HistoryElement | SoraHistoryElement; // TODO

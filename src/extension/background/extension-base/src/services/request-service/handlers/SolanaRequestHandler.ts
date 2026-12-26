@@ -1,7 +1,8 @@
 import { BehaviorSubject } from 'rxjs';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
 import { assertSolanaMessageIsNotTransaction } from '@extension-base/services/request-service/handlers/solanaSigning';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
+import { siteApprovalsInProgress, sitePagesGone, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
 import type { RequestService } from '@extension-base/services/request-service';
 import type {
   SolanaRequestPayload,
@@ -143,8 +144,8 @@ export default class SolanaRequestHandler {
       (queued) => {
         const capturedTransaction = queued.transactionBase64!;
         if (simulateTransaction)
-          this.updateSignAndSendSimulation(queued, capturedTransaction, simulateTransaction).catch(console.error);
-        if (estimateFee) this.updateSignAndSendFee(queued, capturedTransaction, estimateFee).catch(console.error);
+          this.updateSignAndSendSimulation(queued, capturedTransaction, simulateTransaction).catch(() => console.error('The Solana simulation could not be updated'));
+        if (estimateFee) this.updateSignAndSendFee(queued, capturedTransaction, estimateFee).catch(() => console.error('The Solana fee could not be updated'));
       },
       signal
     );
@@ -207,13 +208,14 @@ export default class SolanaRequestHandler {
       const cancel = () => {
         if (queued.method !== 'signAndSendTransaction' || !siteApprovalsInProgress.has(queued))
           queued.reject(new Error('Cancelled'));
+        else sitePagesGone.add(queued);
       };
       const complete = () => {
         if (settled || this.solanaRequests[id] !== queued) return false;
         settled = true;
         signal?.removeEventListener('abort', cancel);
         delete this.solanaRequests[id];
-        this.publish(true);
+        publishRemoval(() => this.publish(true));
         return true;
       };
       const queued: SolanaRequestsSubjectPayload = {
@@ -233,8 +235,15 @@ export default class SolanaRequestHandler {
       this.solanaRequests[id] = queued;
       signal?.addEventListener('abort', cancel, { once: true });
 
-      this.publish();
-      this.requestService.popupOpen();
+      try {
+        this.publish();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        queued.reject(error as Error);
+        return;
+      }
+
       onQueued?.(queued);
     });
   }

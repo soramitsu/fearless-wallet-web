@@ -153,16 +153,6 @@
       "count": 1
     },
     {
-      "path": "src/components/QR.vue",
-      "source": "background: '#FFFFFF',",
-      "count": 1
-    },
-    {
-      "path": "src/components/QR.vue",
-      "source": "foreground: '#0A0C1B',",
-      "count": 1
-    },
-    {
       "path": "src/components/Row.vue",
       "source": "if (props.icon === 'check') return '#00ee77';",
       "count": 1
@@ -495,7 +485,7 @@
     {
       "path": "src/screens/irohaConnect/IrohaConnectPage.vue",
       "source": "color: #ef3341;",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/screens/irohaConnect/IrohaConnectPage.vue",
@@ -535,7 +525,7 @@
     {
       "path": "src/screens/irohaConnect/IrohaConnectPage.vue",
       "source": "color: rgba(255, 244, 220, 0.78);",
-      "count": 2
+      "count": 1
     },
     {
       "path": "src/screens/irohaConnect/IrohaConnectPage.vue",

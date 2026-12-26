@@ -8,10 +8,12 @@ import Tabs from '@extension-base/background/handlers/Tabs';
 import { Keyring } from '@polkadot/keyring';
 import { base58Decode, cryptoWaitReady } from '@polkadot/util-crypto';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
 import type { AuthUrls, SignRequest } from '@extension-base/background/types/types';
 import type { SolanaRequestsSubjectPayload } from '@extension-base/services/request-service/types';
+import { getSolanaTransactionId } from '@/util/solanaTransaction';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 
 const mocks = vi.hoisted(() => ({ data: {} as AuthUrls, denied: vi.fn(), capability: vi.fn(), broadcast: vi.fn() }));
@@ -22,6 +24,7 @@ vi.mock('@extension-base/services/send-kill-switch-service', async (importOrigin
 vi.mock('@extension-base/services/solana-rpc-service', async (importOriginal) => {
   class InterceptedRpcClient {
     sendRawTransaction = mocks.broadcast;
+    getLatestBlockhash = async () => ({ context: { slot: 1 }, value: { blockhash: 'public', lastValidBlockHeight: 150 } });
   }
 
   return {
@@ -50,6 +53,7 @@ vi.mock('@extension-base/stores/Authorize', () => ({
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: mocks.denied }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -84,6 +88,7 @@ let state: State,
   solana: SolanaRequestHandler,
   extension: Extension;
 beforeEach(async () => {
+  storedItems.clear();
   mocks.data = grant();
   mocks.denied.mockReset().mockResolvedValue(false);
   mocks.capability.mockReset().mockResolvedValue(undefined);
@@ -383,7 +388,8 @@ describe('Solana sign-and-send authorization boundaries with an intercepted broa
     expect(mocks.broadcast).not.toHaveBeenCalled();
     expect(resolve).not.toHaveBeenCalled();
   });
-  it('consumes a stale result after broadcast without releasing it or retrying', async () => {
+  // Told that a payment that was sent failed, the site could ask for the amount again.
+  it('answers with the signature of a transaction that was sent, although the grant changed since', async () => {
     const { resolve } = await admitSend();
     let finish!: (signature: string) => void;
     mocks.broadcast.mockReturnValueOnce(
@@ -397,9 +403,10 @@ describe('Solana sign-and-send authorization boundaries with an intercepted broa
     denied[url].isAllowed = false;
     auth.setAuthorize(denied);
     auth.setAuthorize(grant());
-    finish('public-signature');
-    expect(await pending).toBe(false);
-    expect(resolve).not.toHaveBeenCalled();
+    const signature = getSolanaTransactionId(mocks.broadcast.mock.calls[0][0]);
+    finish(signature!);
+    expect(await pending).toBe(true);
+    expect(resolve).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ signature }));
     expect(mocks.broadcast).toHaveBeenCalledOnce();
     expect(solana.getSolanaSignRequest('public')).toBeUndefined();
   });

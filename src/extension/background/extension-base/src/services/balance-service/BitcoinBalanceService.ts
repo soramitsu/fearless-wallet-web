@@ -1,5 +1,7 @@
 import { APIItemState } from '@extension-base/api/types/networks';
 import { BALANCE_PUBLISH_DELAY_MS, BALANCE_PUBLISH_MAX_WAIT_MS } from '@extension-base/services/balance-service/publishTiming';
+import { captureBitcoinSession, guardBitcoinScope } from '@extension-base/api/bitcoin/guard';
+import { WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import { BitcoinEsploraClient, type BitcoinAddressBalance } from '@extension-base/services/bitcoin-indexer-service';
 import { isAccountAccessError } from '@extension-base/services/keyring-service/AccountAccessErrors';
 import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
@@ -9,7 +11,8 @@ import type { FetchBalancePayload, ResponseBalanceRequest, TokenGroup } from '@e
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
 import type { UniversalWalletFunds } from '@/util/universalWalletPassphrase';
 import { isSameString } from '@/helpers';
-import { getBitcoinAddressNetwork, isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
+import { includesWrappedBitcoin } from '@/util/bitcoinRecovery';
+import { bitcoinAddressKey, decodeBitcoinRecipient, getBitcoinAddressNetwork, isBip49Path, isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
   aggregateBitcoinAddressBalances,
   aggregateBitcoinDiscoveryBalance,
@@ -71,7 +74,7 @@ export default class BitcoinBalanceService {
       )
     );
 
-    return results;
+    return results.filter((item): item is ResponseBalanceRequest => item !== undefined);
   }
 
   /** Whether the account the words open with `passphrase` holds bitcoin now (the Universal Wallet password
@@ -93,11 +96,15 @@ export default class BitcoinBalanceService {
 
       if (typeof client.getAddress !== 'function') return 'unknown';
 
+      const primary = deriveBitcoinReceiveAddress({ mnemonicOrSeed: mnemonic, network: bitcoinNetwork, passphrase });
+      const includeWrapped = await includesWrappedBitcoin(primary);
       const discovery = await withTimeout(
         discoverBitcoinWalletAddresses({
           client: client as BitcoinDiscoveryClient,
           gapLimit: this.discoveryOptions.gapLimit,
           maxLookahead: this.discoveryOptions.maxLookahead,
+          includeWrapped,
+          assertWrapped: guardBitcoinScope(primary, true, () => undefined),
           mnemonicOrSeed: mnemonic,
           network: bitcoinNetwork,
           passphrase,
@@ -107,8 +114,8 @@ export default class BitcoinBalanceService {
       );
 
       return aggregateBitcoinDiscoveryBalance(discovery.addresses).totalSats > 0 ? 'funded' : 'empty';
-    } catch (error) {
-      console.warn('Bitcoin funds probe failed', error);
+    } catch {
+      console.warn('Bitcoin funds probe failed');
 
       return 'unknown';
     }
@@ -118,7 +125,7 @@ export default class BitcoinBalanceService {
     accountAddress: string,
     walletAddresses: { bitcoinAddress?: string; bitcoinTestnetAddress?: string },
     network: NetworkJson
-  ): Promise<ResponseBalanceRequest> {
+  ): Promise<ResponseBalanceRequest | undefined> {
     const bitcoinNetwork = this.getBitcoinNetworkKind(network);
     const wallet = this.getWalletAddress(walletAddresses, bitcoinNetwork);
     const addressNetwork = wallet ? getBitcoinAddressNetwork(wallet) : null;
@@ -135,15 +142,22 @@ export default class BitcoinBalanceService {
 
     try {
       client = this.clientFactory(network, bitcoinNetwork);
-      const secret = this.resolveMnemonic(accountAddress, wallet, bitcoinNetwork);
+      const includeWrapped = await includesWrappedBitcoin(wallet);
+      const secret = this.state.keyringService?.keyringIsLocked
+        ? null : this.resolveMnemonic(accountAddress, wallet, bitcoinNetwork);
+      const assertCurrent = secret ? captureBitcoinSession(this.state) : undefined;
+      const assertWrapped = guardBitcoinScope(wallet, true, assertCurrent ?? (() => undefined));
       const storedAddresses = secret
         ? []
-        : this.getStoredBitcoinAddresses(accountAddress, wallet, network, bitcoinNetwork);
+        : this.getStoredBitcoinAddresses(accountAddress, wallet, network, bitcoinNetwork, includeWrapped);
       const discovery = secret && typeof client.getAddress === 'function'
         ? await discoverBitcoinWalletAddresses({
             client: client as BitcoinDiscoveryClient,
             gapLimit: this.discoveryOptions.gapLimit,
             maxLookahead: this.discoveryOptions.maxLookahead,
+            includeWrapped,
+            assertCurrent,
+            assertWrapped,
             mnemonicOrSeed: secret.seed,
             network: bitcoinNetwork,
             passphrase: secret.passphrase,
@@ -152,8 +166,10 @@ export default class BitcoinBalanceService {
       const balance = discovery
         ? aggregateBitcoinDiscoveryBalance(discovery.addresses)
         : storedAddresses.length
-          ? aggregateBitcoinAddressBalances(await this.fetchStoredAddressBalances(client, storedAddresses))
+          ? aggregateBitcoinAddressBalances(await this.fetchStoredAddressBalances(client, storedAddresses, assertWrapped))
           : await client.getBalance(wallet);
+      if (includeWrapped !== (await includesWrappedBitcoin(wallet))) return undefined;
+      assertCurrent?.();
       const balanceString = this.satsToBitcoinString(balance.totalSats);
 
       this.setNativeBalance(
@@ -165,8 +181,14 @@ export default class BitcoinBalanceService {
         Boolean(discovery || storedAddresses.length)
       );
 
-      return { assetId: asset.id, balance: balanceString, network: network.name };
+      const recovered = includeWrapped && (discovery || storedAddresses.some((address) => !isBitcoinAddress(address)));
+      return {
+        assetId: asset.id, balance: balanceString, network: network.name,
+        ...(recovered ? { bitcoinRecoveryIncluded: true } : {}),
+      };
     } catch (error) {
+      if (error instanceof WalletResetContextChanged ||
+          (error instanceof Error && error.message === 'transfer_fee_approval_required')) return undefined;
       if (error instanceof Error && error.message === 'bitcoin_account_seed_mismatch') {
         this.clearCachedBitcoinDiscovery(accountAddress, network);
 
@@ -187,8 +209,8 @@ export default class BitcoinBalanceService {
           await this.state.balanceService.updateBalanceStore(network.name, cleanBalanceItem, accountAddress);
 
           return { assetId: asset.id, balance: fallbackBalanceString, network: network.name };
-        } catch (fallbackError) {
-          console.warn('Bitcoin seed mismatch; unable to refresh the first receive address', fallbackError);
+        } catch {
+          console.warn('Bitcoin seed mismatch; unable to refresh the first receive address');
           await this.deleteStoredBitcoinBalance(accountAddress, network, asset.id);
           this.setNativeBalance(accountAddress, network, undefined, APIItemState.ERROR, undefined, false);
 
@@ -198,7 +220,7 @@ export default class BitcoinBalanceService {
       const cachedBalances = this.markCachedBalancesErrored(accountAddress, network);
 
       if (cachedBalances.length) {
-        console.warn('Failed to fetch Bitcoin balance, keeping cached balances', error);
+        console.warn('Failed to fetch Bitcoin balance, keeping cached balances');
 
         return cachedBalances[0];
       }
@@ -212,7 +234,7 @@ export default class BitcoinBalanceService {
         !(error instanceof Error && error.message === 'bitcoin_account_seed_mismatch')
       );
 
-      console.warn('Failed to fetch Bitcoin balance', error);
+      console.warn('Failed to fetch Bitcoin balance');
 
       return { assetId: asset.id, balance: '0', network: network.name };
     }
@@ -266,7 +288,8 @@ export default class BitcoinBalanceService {
     accountAddress: string,
     walletAddress: string,
     network: NetworkJson,
-    bitcoinNetwork: BitcoinNetworkKind
+    bitcoinNetwork: BitcoinNetworkKind,
+    includeWrapped: boolean
   ): string[] {
     const balance = this.state.balanceService.balanceMap[accountAddress]
       ?.flatMap(({ balances }) => balances)
@@ -280,21 +303,28 @@ export default class BitcoinBalanceService {
     if (!firstReceive || !isSameString(firstReceive.address, walletAddress)) return [];
 
     const addresses = descriptors
-      .map(({ address }) => address)
-      .filter((address) => isBitcoinAddress(address, bitcoinNetwork));
+      .filter(({ address, path, change, index }) =>
+        isBitcoinAddress(address, bitcoinNetwork) ||
+        (includeWrapped && isBip49Path(path, bitcoinNetwork) &&
+          path === getBitcoinReceivePath(bitcoinNetwork, index, change, 49) &&
+          decodeBitcoinRecipient(address, bitcoinNetwork)?.type === 'p2sh')
+      )
+      .map(({ address }) => bitcoinAddressKey(address));
 
-    return Array.from(new Set(addresses.map((address) => address.toLowerCase())));
+    return Array.from(new Set(addresses));
   }
 
   private async fetchStoredAddressBalances(
     client: BitcoinBalanceClient,
-    addresses: readonly string[]
+    addresses: readonly string[],
+    assertWrapped: () => Promise<void>
   ): Promise<BitcoinAddressBalance[]> {
     const balances: BitcoinAddressBalance[] = [];
 
     for (let offset = 0; offset < addresses.length; offset += BITCOIN_BALANCE_ADDRESS_CONCURRENCY) {
       const batch = addresses.slice(offset, offset + BITCOIN_BALANCE_ADDRESS_CONCURRENCY);
 
+      if (batch.some((address) => !isBitcoinAddress(address))) await assertWrapped();
       balances.push(...await Promise.all(batch.map((address) => client.getBalance(address))));
     }
 
@@ -308,7 +338,7 @@ export default class BitcoinBalanceService {
   ): Promise<void> {
     await Promise.resolve(
       this.state.balanceService.deleteBalanceStore(network.name, { id: assetId }, accountAddress)
-    ).catch((error) => console.warn('Unable to delete stale Bitcoin balance storage', error));
+    ).catch(() => console.warn('Unable to delete stale Bitcoin balance storage'));
   }
 
   private getBitcoinNetworks(networks: string[]): NetworkJson[] {
@@ -410,6 +440,10 @@ export default class BitcoinBalanceService {
           bitcoinNextReceivePath: existing.bitcoinNextReceivePath,
         }
       : {};
+    // Keep already known ownership for mixed history, even after disabling remote BIP49 reads.
+    const knownWrapped = discovery && !discovery.addresses.some(({ path }) => isBip49Path(path)) &&
+      existing?.bitcoinAddresses?.[0]?.address === discovery.receive.addresses[0]?.address
+      ? existing?.bitcoinAddresses?.filter(({ path }) => isBip49Path(path)) ?? [] : [];
     const balanceItem: BitcoinBalanceItem = {
       address,
       icon: network.icon || icon,
@@ -437,7 +471,7 @@ export default class BitcoinBalanceService {
       ...existingDiscovery,
       ...(discovery
         ? {
-            bitcoinAddresses: discovery.addresses.map(({ address, change, index, path }) => ({
+            bitcoinAddresses: [...discovery.addresses, ...knownWrapped].map(({ address, change, index, path }) => ({
               address,
               change,
               index,

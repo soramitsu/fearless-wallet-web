@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import fs from 'node:fs/promises';
 import path from 'node:path';
@@ -10,6 +11,7 @@ import wasm from 'vite-plugin-wasm';
 import topLevelAwait from 'vite-plugin-top-level-await';
 import { soraDependencyGuard } from './scripts/audit-sora-dependency-removal.mjs';
 import { keystoreScryptParamsPlugin } from './scripts/keystore-scrypt-params.mjs';
+import { keyringLockWipePlugin } from './scripts/keyring-lock-wipe.mjs';
 import { subwalletPackageCompatPlugin } from './scripts/subwallet-package-compat.mjs';
 import { svgToSymbol, wrapSvgSymbols } from './scripts/svg-symbol.mjs';
 import { resolveBuildNodeEnv } from './scripts/build-node-env.mjs';
@@ -65,8 +67,15 @@ const CARDANO_MESSAGE_SIGNING_BROWSER = path.resolve(
 const NOOP_DEVTOOLS_API = path.resolve(__dirname, 'src/util/noopDevtoolsApi.ts');
 const VUEDRAGGABLE_ESM = path.resolve(__dirname, 'node_modules/vuedraggable/src/vuedraggable.js');
 const UNSUPPORTED_NODE_VM = path.resolve(__dirname, 'src/util/unsupportedNodeVm.ts');
-const IROHA_SDK_DIST = path.join('node_modules', '@iroha', 'iroha-js', 'dist') + path.sep;
-const IROHA_SDK_BROWSER_BINDING = path.resolve(__dirname, 'src/util/irohaSdkBrowserBinding.ts');
+// Each vendored SDK writes one data model, so each gets the address binding of its own.
+const IROHA_SDK_BROWSER_BINDINGS = Object.entries({
+  'iroha-js': 'src/util/irohaSdkBrowserBinding.ts',
+  'iroha-js-dm5': 'src/util/irohaSdkBrowserBindingV5.ts',
+  'iroha-js-legacy': 'src/util/irohaSdkBrowserBinding.ts',
+}).map(([name, binding]) => [
+  path.join('node_modules', '@iroha', name, 'dist') + path.sep,
+  path.resolve(__dirname, binding),
+]);
 
 // The Iroha SDK reaches its Rust binding through `native.js`; browsers get the wallet's
 // I105 address binding instead (see src/util/irohaSdkBrowserBinding.ts).
@@ -75,9 +84,16 @@ function irohaSdkBrowserBindingPlugin() {
     name: 'fearless-iroha-sdk-browser-binding',
     enforce: 'pre',
     resolveId(source, importer) {
+      // Vitest normally selects the Node export. Always exercise the same browser
+      // implementation as the extension, without access to native key material.
+      if (source === '@iroha/iroha-js/crypto') {
+        return path.resolve(__dirname, 'node_modules/@iroha/iroha-js/dist/public/crypto.browser.js');
+      }
       if (!importer || (source !== './native.js' && source !== '../native.js')) return null;
 
-      return path.normalize(importer.split('?')[0]).includes(IROHA_SDK_DIST) ? IROHA_SDK_BROWSER_BINDING : null;
+      const modulePath = path.normalize(importer.split('?')[0]);
+
+      return IROHA_SDK_BROWSER_BINDINGS.find(([dir]) => modulePath.includes(dir))?.[1] ?? null;
     },
   };
 }
@@ -228,9 +244,6 @@ function assertTransferEvidenceReady(flag, manifestPath, errorCode, description)
 }
 
 export function commonViteConfig({ mode, outDir, emptyOutDir = true, publicDir = 'public', asyncWasm = true, nativeAsyncModules = false }) {
-  if (process.env.VUE_APP_ENABLE_IROHA_CONNECT === 'true' && mode === 'production') {
-    throw new Error('iroha_connect_blind_signing_unreviewed: IrohaConnect must stay disabled until decoded-payload signing ships');
-  }
   assertTransferEvidenceReady(
     'VUE_APP_ENABLE_BITCOIN_TRANSFERS',
     'scripts/bitcoin-testnet-broadcast-evidence.json',
@@ -244,6 +257,15 @@ export function commonViteConfig({ mode, outDir, emptyOutDir = true, publicDir =
     'Iroha transfers'
   );
 
+  if (mode === 'production' && process.env.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true') {
+    // A flag in a JSON file cannot certify these actual inputs. Check the working tree
+    // immediately before each production bundle, including standalone Vite entry points.
+    execFileSync(process.execPath, [path.join(__dirname, 'scripts/audit-iroha-send-readiness.mjs'), '--require-ready'], {
+      cwd: __dirname,
+      stdio: ['ignore', 'ignore', 'inherit'],
+    });
+  }
+
   return {
     publicDir,
     plugins: [
@@ -252,6 +274,7 @@ export function commonViteConfig({ mode, outDir, emptyOutDir = true, publicDir =
       vue(),
       subwalletPackageCompatPlugin(),
       keystoreScryptParamsPlugin(),
+      keyringLockWipePlugin(),
       ...(asyncWasm ? [wasm(), ...(nativeAsyncModules ? [] : [topLevelAwait()])] : []),
       nodePolyfills({
         include: ['buffer', 'crypto', 'events', 'http', 'https', 'os', 'stream', 'url', 'util', 'zlib'],

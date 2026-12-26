@@ -247,10 +247,7 @@ describe('FearlessWalletIrohaProvider', () => {
 
     handleResponse({ id: tairaSubscription.id, subscription: { accounts: [nexusAccount] } } as never);
     expect(provider.selectedAddress).toBe(taira.i105);
-    expect(error).toHaveBeenCalledWith(
-      'Ignored invalid Iroha account subscription payload',
-      expect.objectContaining({ message: 'iroha_account_network_mismatch' })
-    );
+    expect(error).toHaveBeenCalledWith('Ignored invalid Iroha account subscription payload');
 
     handleResponse({ id: tairaSubscription.id, subscription: { accounts: [] } } as never);
     expect(provider.connected).toBe(false);

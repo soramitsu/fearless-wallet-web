@@ -72,6 +72,18 @@ const wallet = (suffix: string) =>
   service.addAccount(`${PHRASE}${suffix}`, { name: 'Cosigner', ethereumAddress: '' }, WalletEcosystem.Substrate, 'sr25519');
 
 describe('SORA cosigner envelopes of a wallet made with a derivation path or password', () => {
+  it('clears the exported buffer if reading a recipient fails before encryption', async () => {
+    const address = await wallet('');
+    const marker = new Uint8Array(64).fill(7);
+    const readKey = vi.spyOn(service, 'accountExportSecretKey').mockReturnValue(marker);
+    const failure = new Error('Recipient unavailable');
+    const cosigners = { get recipient(): string { throw failure; } };
+
+    expect(() => service.encryptByCosigner({ address, data: '{}', cosigners })).toThrow(failure);
+    expect(readKey).toHaveBeenCalledOnce();
+    expect(marker.every(byte => byte === 0)).toBe(true);
+  }, 60_000);
+
   // The cosigner key was the phrase's root key, not the key behind the wallet's address.
   for (const suffix of ['//staking', '///public-bip39-password']) {
     it(`opens an envelope sent to the wallet's own public key, and sends one the cosigner opens (${suffix})`, async () => {

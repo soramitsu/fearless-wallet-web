@@ -2,6 +2,7 @@ import { EXTENSION_PREFIX } from '@extension-base/defaults';
 import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import BaseWebStore from '@extension-base/stores/BaseWeb';
 import { readTonConnectManifest, type TonConnectManifest } from './manifest';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import { IS_EXTENSION } from '@/consts/global';
 import { isTonConnectPageOrigin } from '@/util/tonConnect/protocol';
 
@@ -10,6 +11,8 @@ import { isTonConnectPageOrigin } from '@/util/tonConnect/protocol';
  * what the page may do is bound to its origin, which the browser reports, and to one TON wallet.
  */
 export type TonConnectSession = {
+  /** Records predating network selection are mainnet sessions. */
+  network?: TonConnectNetwork;
   origin: string;
   /** The TON keyring address the person chose for this page. */
   address: string;
@@ -34,6 +37,7 @@ function readSession(origin: string, value: unknown): TonConnectSession | undefi
   const session = value as Partial<TonConnectSession>;
 
   try {
+    if (session.network !== undefined && session.network !== '-239' && session.network !== '-3') return undefined;
     if (session.origin !== origin || !isTonConnectPageOrigin(origin)) return undefined;
     if (typeof session.address !== 'string' || session.address.length === 0 || session.address.length > 128) return undefined;
     if (typeof session.connectedAt !== 'number' || !Number.isFinite(session.connectedAt)) return undefined;
@@ -43,6 +47,7 @@ function readSession(origin: string, value: unknown): TonConnectSession | undefi
     return {
       origin,
       address: session.address,
+      ...(session.network && { network: session.network }),
       manifest: readTonConnectManifest(session.manifest),
       connectedAt: session.connectedAt,
       ...(session.lastRequestId === undefined ? {} : { lastRequestId: session.lastRequestId }),

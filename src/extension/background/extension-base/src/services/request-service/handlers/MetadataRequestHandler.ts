@@ -5,6 +5,7 @@ import MetadataStore from '@extension-base/stores/Metadata';
 import { getId } from '@extension-base/utils';
 import { type RequestService } from '@extension-base/services';
 import { extractMetadata } from '@extension-base/services/request-service/helper';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import type { MetaRequest, Resolver, MetadataRequest } from '@extension-base/background/types/types';
 import type { HexString } from '@polkadot/util/types';
 
@@ -36,20 +37,21 @@ export class MetadataRequestHandler {
     return this.metaRequests[id];
   }
 
-  public saveMetadata(meta: MetadataDef): void {
+  public async saveMetadata(meta: MetadataDef): Promise<void> {
     const genesisHash = meta.genesisHash.toLowerCase() as HexString;
     const definition = { ...meta, genesisHash };
-
     // One entry per chain. One kept under another letter case is removed from storage; the chains registry cannot
     // drop it, so until the next start it holds the approved definition too.
-    for (const { genesisHash: key } of knownMetadata()) {
-      if (key === genesisHash || key.toLowerCase() !== genesisHash) continue;
-      this.metaStore.remove(key);
-      addMetadata({ ...definition, genesisHash: key });
-    }
+    const aliases = knownMetadata()
+      .map(({ genesisHash: key }) => key)
+      .filter((key) => key !== genesisHash && key.toLowerCase() === genesisHash);
 
-    this.metaStore.set(genesisHash, definition);
+    // One queued store operation that writes the definition first and removes the other spellings only after it
+    // landed. Removing them first lost the chain's metadata whenever the write then failed, with the request still
+    // pending. A failure here reaches the popup and changes nothing.
+    await this.metaStore.replaceAndWait({ [genesisHash]: definition }, aliases);
 
+    aliases.forEach((key) => addMetadata({ ...definition, genesisHash: key }));
     addMetadata(definition);
   }
 
@@ -65,7 +67,7 @@ export class MetadataRequestHandler {
   ): Resolver<boolean> => {
     const complete = (): void => {
       delete this.metaRequests[id];
-      this.updateIconMeta(true);
+      publishRemoval(() => this.updateIconMeta(true));
     };
 
     return {
@@ -95,14 +97,19 @@ export class MetadataRequestHandler {
         url,
       };
 
-      this.updateIconMeta();
-      this.requestService.popupOpen();
+      try {
+        this.updateIconMeta();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        this.metaRequests[id].reject(error as Error);
+      }
     });
   }
 
   public resetWallet() {
     for (const request of Object.values(this.metaRequests)) request.reject(new Error('Reset wallet'));
 
-    this.metaSubject.next([]);
+    publishRemoval(() => this.metaSubject.next([]));
   }
 }

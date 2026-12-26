@@ -97,6 +97,18 @@ export const isBitcoinAddress = (address: string, expectedNetwork?: BitcoinNetwo
   return expectedNetwork ? network === expectedNetwork : true;
 };
 
+/** Bech32 is case-insensitive. Base58 is not. */
+export const bitcoinAddressKey = (address: string): string =>
+  /^(?:bc|tb)1/iu.test(address) ? address.toLowerCase() : address;
+
+export const isBitcoinScanAddress = (address: string, network: BitcoinNetworkKind): boolean =>
+  isBitcoinAddress(address, network) || decodeBitcoinRecipient(address, network)?.type === 'p2sh';
+
+export const isBip49Path = (path?: string, network?: BitcoinNetworkKind): boolean => {
+  const match = /^m\/49'\/([01])'\/0'\/[01]\/(0|[1-9]\d{0,9})$/u.exec(path ?? '');
+  return Boolean(match && Number(match[2]) <= 0x7fffffff && (!network || match[1] === (network === 'mainnet' ? '0' : '1')));
+};
+
 /**
  * Recipient address types the wallet can pay. The wallet's own receive and
  * change addresses are always native SegWit P2WPKH (`isBitcoinAddress`); a
@@ -204,6 +216,27 @@ const decodeBase58Recipient = (address: string): BitcoinRecipient | null => {
   return { address, network: version.network, scriptPubKey, type: version.type };
 };
 
+// BIP340 lift_x for a public 32-byte Taproot program. Only existence of
+// the point matters here, so either square root suffices.
+const isTaprootOutputKey = (program: number[]): boolean => {
+  const p = 2n ** 256n - 2n ** 32n - 977n;
+  let x = 0n;
+
+  for (const byte of program) x = x * 256n + BigInt(byte);
+  if (x >= p) return false;
+
+  const square = (x * x * x + 7n) % p;
+  let base = square;
+  let y = 1n;
+
+  for (let exponent = (p + 1n) / 4n; exponent > 0n; exponent /= 2n) {
+    if (exponent % 2n === 1n) y = (y * base) % p;
+    base = (base * base) % p;
+  }
+
+  return (y * y) % p === square;
+};
+
 const decodeSegwitRecipient = (address: string): BitcoinRecipient | null => {
   if (address !== address.trim() || address.length < 14 || address.length > 90) return null;
   if (address !== address.toLowerCase() && address !== address.toUpperCase()) return null;
@@ -236,7 +269,7 @@ const decodeSegwitRecipient = (address: string): BitcoinRecipient | null => {
 
   if (version === 0 && program.length === 20) type = 'p2wpkh';
   else if (version === 0 && program.length === 32) type = 'p2wsh';
-  else if (version === 1 && program.length === 32) type = 'p2tr';
+  else if (version === 1 && program.length === 32 && isTaprootOutputKey(program)) type = 'p2tr';
   else return null;
 
   const scriptPubKey = concat(Uint8Array.of(version === 0 ? 0x00 : 0x51, program.length), Uint8Array.from(program));

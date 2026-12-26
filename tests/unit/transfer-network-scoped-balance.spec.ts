@@ -1,6 +1,8 @@
 import { APIItemState } from '@extension-base/api/types/networks';
 import BalanceService from '@extension-base/services/balance-service';
 import { makeTransfer } from '@extension-base/api/substrate/transfer';
+import { getSoraAsset } from '@extension-base/api/substrate/sora';
+import { getBalanceItem } from '@extension-base/background/handlers/utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { TokenGroup } from '@extension-base/background/types/types';
@@ -8,7 +10,7 @@ import type State from '@extension-base/background/handlers/State';
 
 const mocks = vi.hoisted(() => ({ signAndSendExtrinsic: vi.fn() }));
 
-vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(), set: vi.fn() } }));
+vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: vi.fn(async () => ({})), set: vi.fn(async () => undefined) } }));
 vi.mock('@extension-base/api/substrate/shared/signAndSendExtrinsic', () => ({
   signAndSendExtrinsic: mocks.signAndSendExtrinsic,
 }));
@@ -77,15 +79,45 @@ describe('background token lookup with a shared registry id', () => {
     expect(service.getTokenBalance(ADDRESS, DAI, 'ethereum', 'Optimism').balances[0].name).toBe('arbitrum one');
   });
 
+  // local-selection supplement: the group search and the row search must agree on the asset.
+  it('returns the requested asset\'s row, never a shadowing or other-network row', () => {
+    const USDT = '0xdAC17F958D2ee523a2206206994597C13D831ec7';
+    const bridged = '0x0000000000000000000000000000000000000bad';
+    const shadowed = group(USDT, 'Ethereum', 'ethereum', '5');
+    shadowed.balances.unshift({ ...shadowed.balances[0], id: bridged, precision: 18, transferable: '900' });
+    const elsewhere = group(DAI, 'Arbitrum One', 'ethereum', '1');
+    elsewhere.balances.push({ ...elsewhere.balances[0], id: bridged, name: 'op mainnet', precision: 6 });
+    const service = serviceWith([shadowed, elsewhere]);
+
+    const usdt = service.getTokenBalance(ADDRESS, USDT, 'ethereum', 'Ethereum');
+    expect(getBalanceItem(usdt.balances, 'Ethereum', USDT)).toMatchObject({ id: USDT, precision: 10, transferable: '5' });
+
+    // No group holds DAI on OP Mainnet. The fallback group's OP Mainnet row is another asset and is not used.
+    const dai = service.getTokenBalance(ADDRESS, DAI, 'ethereum', 'OP Mainnet');
+    expect(getBalanceItem(dai.balances, 'OP Mainnet', DAI)).toBeUndefined();
+  });
+
+  it('builds a SORA asset from the requested asset\'s row', () => {
+    const xor = { name: 'SORA Mainnet', id: 'xor', currencyId: '0x0200000000', symbol: 'XOR', precision: 18 } as BalanceItem;
+    const other = { ...xor, id: 'other', currencyId: '0x02bad', precision: 6 } as BalanceItem;
+    const tokenBalance = { balances: [other, xor] } as unknown as TokenGroup;
+
+    expect(getSoraAsset({ assetId: 'xor', network: 'SORA Mainnet', tokenBalance })).toMatchObject({
+      address: '0x0200000000', decimals: 18,
+    });
+  });
+
   it('builds a Polkadot AssetHub DOT transfer from the AssetHub balance', async () => {
     const relayTransfer = vi.fn(() => 'polkadot-extrinsic');
-    const assetHubTransfer = vi.fn(() => 'assethub-extrinsic');
+    const assetHubExtrinsic = { paymentInfo: vi.fn(async () => ({ partialFee: '1234' })) };
+    const assetHubTransfer = vi.fn(() => assetHubExtrinsic);
     const service = serviceWith([group(DOT, 'Polkadot', 'polkadot', '2'), group(DOT, 'Polkadot AssetHub', 'polkadot', '0.5')]);
     const state = {
       balanceService: service,
       keyringService: { getSubstrateAddress: () => ADDRESS },
       networkService: {
         assetsMap: {},
+        networksGithub: [{ name: 'Polkadot AssetHub', assets: [{ precision: 10 }] }],
         getNetworkJson: (name: string) => (name === 'Polkadot AssetHub' ? { chainId: ASSET_HUB_CHAIN_ID } : undefined),
       },
       getSubstrateApiMap: {
@@ -98,6 +130,7 @@ describe('background token lookup with a shared registry id', () => {
 
     await makeTransfer({
       amount: '0.25',
+      approvedMaxFee: '0.0000001234',
       assetId: DOT,
       from: ADDRESS,
       isMobile: false,
@@ -109,7 +142,7 @@ describe('background token lookup with a shared registry id', () => {
     expect(assetHubTransfer).toHaveBeenCalledWith('recipient', '0.25');
     expect(relayTransfer).not.toHaveBeenCalled();
     expect(mocks.signAndSendExtrinsic).toHaveBeenCalledWith(
-      expect.objectContaining({ extrinsic: 'assethub-extrinsic', chainId: ASSET_HUB_CHAIN_ID }),
+      expect.objectContaining({ extrinsic: assetHubExtrinsic, chainId: ASSET_HUB_CHAIN_ID }),
       state
     );
   });

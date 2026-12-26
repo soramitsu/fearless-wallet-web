@@ -186,8 +186,8 @@ export default class EvmBalanceService {
             .forEach((token) => targets.set(token.address.toLowerCase(), { ...token, found: false }));
         }
         listRead = true;
-      } catch (error) {
-        console.warn(`[EVM tokens] ${name}: the token list could not be read`, error);
+      } catch {
+        console.warn('[EVM tokens] The token list could not be read');
         if (!interrupted()) await discovery.recordScan(address, chainId, false);
       }
     }
@@ -203,8 +203,8 @@ export default class EvmBalanceService {
       const read = () => this.readTokenBalances(name, ethereumAddress, [...targets.values()].map((target) => target.address));
 
       balances = await (listRead ? this.oneListReadAtATime(name, read) : read());
-    } catch (error) {
-      console.warn(`[EVM tokens] ${name}: token balances could not be read`, error);
+    } catch {
+      console.warn('[EVM tokens] Token balances could not be read');
       if (interrupted()) return [];
       targets.forEach((target) => {
         if (target.found) this.setTokenBalance(name, target, APIItemState.ERROR, address);
@@ -352,6 +352,8 @@ export default class EvmBalanceService {
           id,
           relayChain: 'ethereum',
           ...REGISTRY_TRUST,
+          precision: 18,
+          isUtility: true,
           free: utilityBalance,
           reserved: '0',
           frozen: '0',
@@ -401,6 +403,8 @@ export default class EvmBalanceService {
           id,
           relayChain: 'ethereum',
           ...REGISTRY_TRUST,
+          precision,
+          isUtility: false,
           free: balance,
           reserved: '0',
           frozen: '0',

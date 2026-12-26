@@ -1,3 +1,4 @@
+import { Address, type Cell } from '@ton/core';
 import {
   TonProviderError,
   type TonAccountBalance,
@@ -9,7 +10,6 @@ import {
   type TonNetworkKind,
   type TonWalletState,
 } from './types';
-import type { Address, Cell } from '@ton/core';
 import type { AccountEvent, Action, TokenRates, TonApiClient } from '@ton-api/client';
 
 type TonApiClientLike = {
@@ -66,6 +66,13 @@ class RegistryNodeTonProvider implements TonDataProvider {
     this.assertVerified();
 
     const { balances } = await this.client.accounts.getAccountJettonsBalances(address, { currencies: [currency] });
+
+    // The wire decoder can return a wallet object with no inner address.
+    for (const { jetton, walletAddress } of balances) {
+      if (!Address.isAddress(jetton?.address) || !Address.isAddress(walletAddress?.address)) {
+        throw new Error('Incomplete jetton address');
+      }
+    }
 
     return {
       holdings: balances.map(({ balance, jetton, walletAddress, price }) => ({
@@ -126,7 +133,18 @@ class RegistryNodeTonProvider implements TonDataProvider {
   async sendMessage(boc: Cell): Promise<void> {
     this.assertVerified();
 
-    await this.client.blockchain.sendBlockchainMessage({ boc });
+    try {
+      await this.client.blockchain.sendBlockchainMessage({ boc });
+    } catch (error) {
+      // Only the node's HTTP status is kept: it tells a refused request from one that may have been passed on.
+      const status = httpStatusOf(error);
+
+      throw new TonProviderError(
+        'ton_provider_request_failed',
+        status === undefined ? 'sendBlockchainMessage failed' : `sendBlockchainMessage: HTTP ${status}`,
+        status
+      );
+    }
   }
 
   private assertVerified(): void {
@@ -171,14 +189,18 @@ function toHistoryAction(action: Action): TonHistoryAction[] {
   }
 
   if (action.type === 'JettonSwap' && action.JettonSwap) {
-    const { amountIn, amountOut, dex, userWallet, jettonMasterIn, jettonMasterOut } = action.JettonSwap;
+    const { amountIn, amountOut, tonIn, tonOut, dex, userWallet, jettonMasterIn, jettonMasterOut } = action.JettonSwap;
+    const nativeIn = !jettonMasterIn && tonIn != null;
+    const nativeOut = !jettonMasterOut && tonOut != null;
 
     return [
       {
         type: 'jetton-swap',
         success,
-        amountIn: amountIn.toString(),
-        amountOut: amountOut.toString(),
+        amountIn: (nativeIn ? tonIn : amountIn)?.toString(),
+        amountOut: (nativeOut ? tonOut : amountOut)?.toString(),
+        nativeIn,
+        nativeOut,
         dex: String(dex),
         userWallet: userWallet?.address,
         jettonIn: jettonMasterIn ? { master: jettonMasterIn.address, symbol: jettonMasterIn.symbol } : undefined,
@@ -192,6 +214,15 @@ function toHistoryAction(action: Action): TonHistoryAction[] {
 
 function describeError(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+/** The HTTP status of a response @ton-api/client refused, which it keeps as the error's cause; none for a failed fetch. */
+function httpStatusOf(error: unknown): number | undefined {
+  const cause: unknown = error instanceof Error ? error.cause : undefined;
+  const status: unknown = typeof cause === 'object' && cause !== null && !(cause instanceof Error)
+    ? (cause as { status?: unknown }).status : undefined;
+
+  return typeof status === 'number' && Number.isInteger(status) && status >= 100 && status <= 599 ? status : undefined;
 }
 
 export { RegistryNodeTonProvider, TON_GLOBAL_IDS, type TonApiClientLike };

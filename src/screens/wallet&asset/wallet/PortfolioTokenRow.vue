@@ -87,7 +87,7 @@
 import { computed } from 'vue';
 import { useRouter } from 'vue-router';
 import type { AssetPreference } from '@/portfolio/assetIdentity';
-import type { PortfolioTokenChild, PortfolioTokenRow } from '@/portfolio/tokenLens';
+import { tokenRowPrice, type PortfolioTokenChild, type PortfolioTokenRow } from '@/portfolio/tokenLens';
 import { formatChange } from '@/portfolio/dashboard/format';
 import { usePortfolioFormatting } from '@/portfolio/usePortfolioFormatting';
 import { Components } from '@/router/routes';
@@ -120,15 +120,10 @@ const single = computed<PortfolioTokenChild>(() => props.row.children[0] ?? prop
 // Where the token is held: its funded networks (a group's zero networks wait on its page), or all of them at zero.
 const held = computed<PortfolioTokenChild[]>(() => (props.row.children.length ? props.row.children : props.row.zeroChildren));
 
-// A group's members are one asset with one trusted price: the first member that has one speaks for the row.
-const pricedChild = computed(() => [...props.row.children, ...props.row.zeroChildren].find(({ asset }) => asset.unitPrice !== null));
-const price = computed(() => {
-  const unitPrice = pricedChild.value?.asset.unitPrice;
-
-  return unitPrice ? formatPrice(unitPrice) : '';
-});
+const quote = computed(() => tokenRowPrice(props.row));
+const price = computed(() => (quote.value ? formatPrice(quote.value.unitPrice) : ''));
 const priceChange = computed(() => {
-  const percent = pricedChild.value?.asset.priceChangePercent;
+  const percent = quote.value?.priceChangePercent;
   if (percent === null || percent === undefined) return null;
 
   const change = formatChange('0', percent, '');

@@ -10,8 +10,8 @@ interface Props {
 }
 
 function getSoraAsset(props: Props): Asset {
-  const { network, tokenBalance } = props;
-  const { precision, symbol, currencyId } = getAssetBalance(network, tokenBalance);
+  const { assetId, network, tokenBalance } = props;
+  const { precision, symbol, currencyId } = getAssetBalance(network, tokenBalance, assetId);
 
   return {
     address: currencyId!,

@@ -14,7 +14,7 @@
         <h1>{{ selectedMarket?.title ?? 'Polkamarkt' }}</h1>
         <p>{{ t('polkamarktPage.subtitle') }}</p>
       </div>
-      <button class="refresh" type="button" :disabled="loading" @click="load">
+      <button class="refresh" type="button" :disabled="loading || mutating" @click="load">
         {{ loading ? t('polkamarktPage.syncing') : t('polkamarktPage.refresh') }}
       </button>
     </header>
@@ -37,6 +37,10 @@
           </span>
         </div>
 
+        <div v-if="fatalError" class="capability-state" role="alert">
+          <strong>{{ fatalError }}</strong>
+        </div>
+
         <div v-if="snapshot.actionsPaused" class="capability-state" role="status" data-testid="polkamarkt-paused">
           <strong>{{ t('polkamarktPage.pausedTitle') }}</strong>
           <span>{{ t('polkamarktPage.pausedBody') }}</span>
@@ -44,7 +48,7 @@
 
         <div v-if="uniqueWarnings.length" class="capability-state" data-testid="polkamarkt-capability-state">
           <strong>{{ t('polkamarktPage.capabilityStatus') }}</strong>
-          <span>{{ t('polkamarktPage.fallback.dataError') }}</span>
+          <span>{{ mutationMessage ? t('polkamarktPage.loadErrorTitle') : t('polkamarktPage.fallback.dataError') }}</span>
         </div>
 
         <div
@@ -152,12 +156,12 @@
               <div>
                 <span>{{ t('polkamarktPage.youReceive') }}</span>
                 <strong>
-                  {{ money(quote.resultAmount) }} {{ mode === 'buy' ? t('polkamarktPage.shares') : 'KUSD' }}
+                  {{ exactAmount(quote.resultAmount) }} {{ mode === 'buy' ? t('polkamarktPage.shares') : 'KUSD' }}
                 </strong>
               </div>
-              <div><span>{{ t('polkamarktPage.marketFee') }}</span><strong>{{ money(quote.feeAmount) }} KUSD</strong></div>
-              <div><span>{{ t('polkamarktPage.networkFee') }}</span><strong>{{ money(quote.networkFee) }} XOR</strong></div>
-              <div><span>{{ t('polkamarktPage.minimumReceived') }}</span><strong>{{ money(quote.minimumResult) }}</strong></div>
+              <div><span>{{ t('polkamarktPage.marketFee') }}</span><strong>{{ exactAmount(quote.feeAmount) }} KUSD</strong></div>
+              <div><span>{{ t('polkamarktPage.networkFee') }}</span><strong>{{ exactAmount(quote.networkFee) }} XOR</strong></div>
+              <div><span>{{ t('polkamarktPage.minimumReceived') }}</span><strong>{{ exactAmount(quote.minimumResult) }}</strong></div>
               <button class="primary" type="button" :disabled="mutationDisabled || mutating" @click="submitTrade">
                 {{ mutating ? t('polkamarktPage.submitting') : confirmTradeLabel }}
               </button>
@@ -170,9 +174,9 @@
               <span>{{ t('polkamarktPage.authoritativeState') }}</span>
             </div>
             <p v-if="snapshot.actionsPaused" class="inline-reason">{{ t('polkamarktPage.actionReason.paused') }}</p>
-            <div v-if="positive(selectedClaim.claimablePayout ?? selectedClaim.traderPayout)">
+            <div v-if="positive(selectedPayout)">
               <span>{{ t('polkamarktPage.traderPayout') }}</span>
-              <strong>{{ codecMoney(selectedClaim.claimablePayout ?? selectedClaim.traderPayout) }} KUSD</strong>
+              <strong>{{ codecMoney(selectedPayout) }} KUSD</strong>
               <button type="button" :disabled="!canClaimMarket || mutating" @click="claim('claimMarket')">
                 {{ t('polkamarktPage.claimPayout') }}
               </button>
@@ -234,14 +238,14 @@
               <strong>{{ t('polkamarktPage.noPositions') }}</strong>
               <span>{{ t('polkamarktPage.positionsDescription') }}</span>
             </div>
-            <button v-for="position in snapshot.positions" :key="position.id" class="position-row" type="button" @click="openMarket(position.marketId)">
+            <button v-for="position in indexedPositions" :key="`${position.id}:${position.outcome}`" class="position-row" type="button" @click="openMarket(position.marketId)">
               <span>
                 <strong>{{ position.marketTitle ?? t('polkamarktPage.marketNumber', { id: position.marketId }) }}</strong>
                 <small>{{ t('polkamarktPage.positionOutcome', { outcome: positionOutcomeLabel(position.outcome) }) }}</small>
               </span>
               <span>
                 <strong>
-                  {{ money(position.shares ?? position.yesShares ?? position.noShares ?? '0') }}
+                  {{ codecMoney(position.shares) }}
                   {{ t('polkamarktPage.shares') }}
                 </strong>
                 <small>{{ positionStatusLabel(position.status) }}</small>
@@ -267,7 +271,7 @@
                 </small>
               </span>
               <span>
-                <strong>{{ money(trade.collateral ?? trade.sharesIn ?? trade.sharesOut ?? '0') }}</strong>
+                <strong>{{ codecMoney(trade.collateral ?? trade.sharesIn ?? trade.sharesOut ?? '0') }}</strong>
                 <small>{{ trade.extrinsicHash ? t('polkamarktPage.indexed') : t('polkamarktPage.pendingIndex') }}</small>
               </span>
             </button>
@@ -284,11 +288,12 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref, watch } from 'vue';
+import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import type {
   PolkamarktDisplayStatus,
   PolkamarktMutationRequest,
+  PolkamarktMutationResponse,
   PolkamarktOutcome,
   PolkamarktPosition,
   PolkamarktQuote,
@@ -296,11 +301,14 @@ import type {
   PolkamarktTrade,
   PolkamarktTradeMode,
 } from '@/defi/polkamarkt/types';
+import { fromCodecAmount, maxCodecAmount, positionShares, validTradeAmount } from '@/defi/polkamarkt/contract';
 import { formatDecimalString } from '@/helpers/numbers';
 import { Components } from '@/router/routes';
 import { getPolkamarktQuote, getPolkamarktSnapshot, mutatePolkamarkt } from '@/extension/messaging';
+import { outcomeShown, pageVisible } from '@/extension/messaging/outcomeShown';
 import { useI18n } from '@/locales/useI18n';
 import { useAccountsStore } from '@/stores/accounts';
+import { withTimeout } from '@/util/endpointFailover';
 import { useWalletRecovery } from '@/util/useWalletRecovery';
 import { isRecoveryPolkamarktAction } from '@/util/walletRecoveryActions';
 
@@ -313,6 +321,9 @@ const views = ['Markets', 'Positions', 'Activity'] as const;
 const view = ref<(typeof views)[number]>(recoveryOnly.value ? 'Positions' : 'Markets');
 const snapshot = ref<PolkamarktSnapshot | null>(null);
 const loading = ref(false);
+const refreshRequired = ref(false);
+// A slow read can be retried. Never time out an in-flight submission here.
+const boundedRead = <T,>(read: Promise<T>) => withTimeout(read, 30_000, () => new Error('Market read timed out'));
 const fatalError = ref('');
 const search = ref('');
 const statusFilter = ref<'active' | 'finalized' | 'all'>('active');
@@ -329,6 +340,9 @@ const mutationUnknown = ref(false);
 const unknownTransactionHash = ref('');
 const copied = ref(false);
 const riskAccepted = ref(false);
+let loadId = 0;
+let quoteId = 0;
+let contextId = 0;
 
 const routeMarketId = computed(() => {
   const value = route.params.marketId;
@@ -336,6 +350,12 @@ const routeMarketId = computed(() => {
 });
 const selectedMarket = computed(() => snapshot.value?.markets.find((market) => market.id === routeMarketId.value));
 const selectedClaim = computed(() => snapshot.value?.claimable.find((claim) => claim.marketId === routeMarketId.value));
+const selectedPayout = computed(() => maxCodecAmount(selectedClaim.value?.claimablePayout, selectedClaim.value?.traderPayout));
+const indexedPositions = computed(() => (snapshot.value?.positions ?? []).flatMap((position) => {
+  const shares = positionShares(position);
+  if (!shares.length) return [{ ...position, shares: '0' }];
+  return shares.map(({ outcome, amount }) => ({ ...position, outcome, shares: amount }));
+}));
 const uniqueWarnings = computed(() => [...new Set(snapshot.value?.warnings ?? [])]);
 const filteredMarkets = computed(() => {
   const term = search.value.toLowerCase();
@@ -370,10 +390,18 @@ const actionReason = computed(() => {
 const confirmTradeLabel = computed(() =>
   mode.value === 'buy' ? t('polkamarktPage.confirmBuy') : t('polkamarktPage.confirmSell')
 );
-const quoteDisabled = computed(() => Boolean((recoveryOnly.value && !isRecoveryPolkamarktAction(mode.value)) || actionReason.value || !/^\d+(\.\d+)?$/.test(amount.value) || amount.value === '0'));
-const mutationDisabled = computed(() => Boolean((recoveryOnly.value && !isRecoveryPolkamarktAction(mode.value)) || actionReason.value || !quote.value));
-const canClaimMarket = computed(() => Boolean(snapshot.value?.account.signable && snapshot.value?.account.hasXorForFees && snapshot.value?.capabilities.claimMarket && !accountsStore.showPolkaswapAlert));
-const canClaimCreator = computed(() => Boolean(snapshot.value?.account.signable && snapshot.value?.account.hasXorForFees && snapshot.value?.capabilities.claimCreatorFees && !accountsStore.showPolkaswapAlert));
+const actionsBlocked = computed(() =>
+  loading.value || mutating.value || Boolean(fatalError.value) || refreshRequired.value || snapshot.value?.actionsPaused
+);
+const quoteDisabled = computed(() => Boolean(
+  actionsBlocked.value || (recoveryOnly.value && !isRecoveryPolkamarktAction(mode.value)) ||
+  actionReason.value || !validTradeAmount(amount.value)
+));
+const mutationDisabled = computed(() => quoteDisabled.value || !quote.value);
+const canClaim = computed(() => !actionsBlocked.value && snapshot.value?.account.signable &&
+  snapshot.value?.account.hasXorForFees && !accountsStore.showPolkaswapAlert);
+const canClaimMarket = computed(() => canClaim.value && snapshot.value?.capabilities.claimMarket);
+const canClaimCreator = computed(() => canClaim.value && snapshot.value?.capabilities.claimCreatorFees);
 const historyPolyline = computed(() => {
   const history = snapshot.value?.history ?? [];
   if (!history.length) return '';
@@ -388,10 +416,11 @@ const historyPolyline = computed(() => {
 function money(value: string): string {
   return formatDecimalString(value, { maximumFractionDigits: 4, preserveSmallValue: true });
 }
+function exactAmount(value: string): string {
+  return formatDecimalString(value, { maximumFractionDigits: 18 });
+}
 function codecMoney(value: string): string {
-  const digits = value.padStart(19, '0');
-  const natural = `${digits.slice(0, -18)}.${digits.slice(-18)}`.replace(/\.?0+$/, '');
-  return money(natural || '0');
+  return money(fromCodecAmount(value));
 }
 function positive(value: string): boolean {
   return /^\d+$/.test(value) && BigInt(value) > 0n;
@@ -442,6 +471,8 @@ function positionStatusLabel(value: string | undefined): string {
   return t('polkamarktPage.status.indexed');
 }
 function clearQuote() {
+  quoteId++;
+  quoting.value = false;
   quote.value = null;
   quoteError.value = '';
 }
@@ -460,17 +491,23 @@ function setOutcome(value: PolkamarktOutcome) {
   clearQuote();
 }
 async function load() {
+  const id = ++loadId;
+  clearQuote();
   loading.value = true;
   fatalError.value = '';
   try {
-    snapshot.value = await getPolkamarktSnapshot(routeMarketId.value || undefined);
+    const result = await boundedRead(getPolkamarktSnapshot(routeMarketId.value || undefined));
+    if (id !== loadId) return;
+    snapshot.value = result;
+    refreshRequired.value = false;
     if (routeMarketId.value && !selectedMarket.value) {
       fatalError.value = t('polkamarktPage.marketUnavailable', { id: routeMarketId.value });
     }
   } catch {
-    fatalError.value = t('polkamarktPage.fallback.dataError');
+    if (id !== loadId) return;
+    fatalError.value = snapshot.value ? t('polkamarktPage.loadErrorTitle') : t('polkamarktPage.fallback.dataError');
   } finally {
-    loading.value = false;
+    if (id === loadId) loading.value = false;
   }
 }
 function openMarket(id: string) {
@@ -480,53 +517,63 @@ function closeMarket() {
   router.push({ name: Components.Polkamarkt });
 }
 async function requestQuote() {
-  if (!selectedMarket.value || quoteDisabled.value) return;
+  if (!selectedMarket.value || quoteDisabled.value || quoting.value) return;
+  const id = ++quoteId;
   quoting.value = true;
   quoteError.value = '';
   quote.value = null;
   try {
-    quote.value = await getPolkamarktQuote({
+    const result = await boundedRead(getPolkamarktQuote({
       marketId: selectedMarket.value.id,
       mode: mode.value,
       outcome: selectedOutcome.value,
       amount: amount.value,
-    });
+    }));
+    if (id === quoteId) quote.value = result;
   } catch {
-    quoteError.value = t('polkamarktPage.fallback.quote');
+    if (id === quoteId) quoteError.value = t('polkamarktPage.fallback.quote');
   } finally {
-    quoting.value = false;
+    if (id === quoteId) quoting.value = false;
   }
 }
 async function runMutation(request: PolkamarktMutationRequest) {
-  if (recoveryOnly.value && !isRecoveryPolkamarktAction(request.action)) return;
+  if (actionsBlocked.value || (recoveryOnly.value && !isRecoveryPolkamarktAction(request.action))) return;
+  const context = contextId;
   mutating.value = true;
+  clearQuote();
   mutationMessage.value = '';
   mutationUnknown.value = false;
   unknownTransactionHash.value = '';
   try {
     const result = await mutatePolkamarkt(request);
+    if (context !== contextId) return;
     mutationSucceeded.value = result.status;
     mutationUnknown.value = result.status === false && result.outcome === 'unknown';
     if (mutationUnknown.value) {
       unknownTransactionHash.value = typeof result.hash === 'string' && /^[a-f\d]{64}$/i.test(result.hash)
         ? result.hash.toLowerCase() : '';
-      quote.value = null;
+      refreshRequired.value = true;
     }
     mutationMessage.value = mutationUnknown.value
       ? t('assets.transactionStatusUnknownDetails')
       : result.status
       ? t('polkamarktPage.transactionSubmitted')
       : t('polkamarktPage.fallback.mutation');
-    if (result.status) {
-      quote.value = null;
-      await load();
-    }
+    void confirmShown(result, context);
+    if (result.status) await load();
   } catch {
+    if (context !== contextId) return;
     mutationSucceeded.value = false;
     mutationMessage.value = t('polkamarktPage.fallback.mutation');
   } finally {
     mutating.value = false;
   }
+}
+/** Tells the background once the result is on screen: until then the account's next operation says what became of it. */
+async function confirmShown(answer: PolkamarktMutationResponse, context: number) {
+  await nextTick();
+  await pageVisible();
+  if (context === contextId) await outcomeShown(answer);
 }
 function submitTrade() {
   if (!selectedMarket.value || !quote.value || mutationDisabled.value) return;
@@ -537,11 +584,13 @@ function submitTrade() {
     outcome: selectedOutcome.value,
     amount: amount.value,
     minimumResult: quote.value.minimumResult,
+    feeAmount: quote.value.feeAmount,
+    networkFee: quote.value.networkFee,
     disclaimerAccepted: !accountsStore.showPolkaswapAlert,
   });
 }
 function claim(action: 'claimMarket' | 'claimCreatorFees') {
-  if (!selectedMarket.value) return;
+  if (!selectedMarket.value || !(action === 'claimMarket' ? canClaimMarket.value : canClaimCreator.value)) return;
   runMutation({ action, marketId: selectedMarket.value.id, disclaimerAccepted: !accountsStore.showPolkaswapAlert });
 }
 async function shareMarket() {
@@ -552,17 +601,28 @@ async function shareMarket() {
   window.setTimeout(() => (copied.value = false), 1500);
 }
 
-watch(routeMarketId, () => {
-  clearQuote();
-  load();
-});
+watch([routeMarketId, () => accountsStore.selectedWallet.address], () => {
+  contextId++;
+  snapshot.value = null;
+  refreshRequired.value = false;
+  mutationMessage.value = '';
+  mutationUnknown.value = false;
+  unknownTransactionHash.value = '';
+  amount.value = '';
+  riskAccepted.value = false;
+  void load();
+}, { immediate: true, flush: 'sync' });
 watch(recoveryOnly, (restricted) => {
   if (restricted) {
     setMode('sell');
     view.value = 'Positions';
   }
 });
-onMounted(load);
+onBeforeUnmount(() => {
+  loadId++;
+  quoteId++;
+  contextId++;
+});
 </script>
 
 <style lang="scss" scoped>

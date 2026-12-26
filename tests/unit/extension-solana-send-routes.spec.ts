@@ -2,7 +2,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import Extension from '@extension-base/background/handlers/Extension';
 import type State from '@extension-base/background/handlers/State';
 
-const { quoteSolanaTransfer, resolveSolanaSignAndSendTransaction, resolveSolanaSigning } = vi.hoisted(() => ({
+const { makeSolanaTransfer, quoteSolanaTransfer, resolveSolanaSignAndSendTransaction, resolveSolanaSigning } = vi.hoisted(() => ({
+  makeSolanaTransfer: vi.fn(),
   quoteSolanaTransfer: vi.fn(),
   resolveSolanaSignAndSendTransaction: vi.fn(),
   resolveSolanaSigning: vi.fn(),
@@ -22,6 +23,7 @@ vi.mock('@extension-base/api/iroha/productionTransferCodec', () => ({}));
 vi.mock('@extension-base/api/solana/transfer', () => ({
   isSolanaTransferNetwork: (network?: { ecosystem?: string }) => network?.ecosystem === 'solana',
   quoteSolanaTransfer,
+  makeSolanaTransfer,
 }));
 vi.mock('@extension-base/api/substrate/transfer', () => ({}));
 vi.mock('@extension-base/api/substrate/sora', () => ({}));
@@ -30,7 +32,13 @@ vi.mock('@extension-base/api/substrate/typeRegistry', () => ({}));
 vi.mock('@extension-base/api/ton/transfer', () => ({}));
 vi.mock('@extension-base/services/wallet-connect-service/utils', () => ({}));
 vi.mock('@extension-base/services/wallet-connect-service/consts', () => ({}));
+// How an approval is held and recorded is tested in site-send-journal.spec.ts.
+vi.mock('@extension-base/api/solana/siteSend', () => ({
+  withSiteSolanaSend: (_options: unknown, approve: (send: unknown) => unknown) =>
+    approve((_transaction: string, beforeSend: () => void, send: () => unknown) => { beforeSend(); return send(); }),
+}));
 vi.mock('@extension-base/services/request-service/handlers/solanaSigning', () => ({
+  findSolanaSigningAccount: () => undefined,
   resolveSolanaSignAndSendTransaction,
   resolveSolanaSigning,
 }));
@@ -88,6 +96,22 @@ describe('Solana quote request', () => {
     const params = await quoteWith({ solanaComputeUnitPriceMicroLamports: 1_000 });
 
     expect(params).toMatchObject({ amount: '12.5', networkKey: 'Solana', solanaComputeUnitPriceMicroLamports: 1_000 });
+  });
+
+  it('forwards the exact review to the background send and never derives it from a new quote', async () => {
+    const state = {
+      networkService: { networkMap: { Solana: { ecosystem: 'solana' } } },
+    } as unknown as State;
+    const tokenPlan = { debits: [{ address: 'first', amount: '8' }, { address: 'second', amount: '4.5' }] };
+    const extension = new Extension(state) as unknown as {
+      executeTransfer: (request: unknown, callback: () => void) => Promise<void>;
+    };
+    await extension.executeTransfer({
+      amount: '12.5', assetId: 'mint', networkKey: 'Solana', from: 'stored-account', to: WALLET,
+      approvedMaxFee: '0.00204528', solanaTokenPlan: tokenPlan,
+    }, vi.fn());
+    expect(makeSolanaTransfer).toHaveBeenCalledWith(expect.objectContaining({ solanaTokenPlan: tokenPlan }));
+    expect(quoteSolanaTransfer).not.toHaveBeenCalled();
   });
 
   it('prices the network afresh when the screen asks for no particular fee', async () => {

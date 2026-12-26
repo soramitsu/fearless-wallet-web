@@ -80,7 +80,7 @@ describe('background port sender', () => {
     expect(mocks.extensionHandle).not.toHaveBeenCalled();
     expect(mocks.tabsHandle).not.toHaveBeenCalled();
     expect(mocks.expire).not.toHaveBeenCalled();
-    expect(postMessage).toHaveBeenCalledWith({ id: 'request-1', error: 'Unauthorized sender' });
+    expect(postMessage).toHaveBeenCalledWith({ id: 'request-1', error: 'Unauthorized sender', code: 4100 });
   });
 
   it('keeps sending content-script traffic to the page handlers with the page origin', async () => {
@@ -179,6 +179,6 @@ describe('background port sender', () => {
 
     expect(mocks.tabsHandle).not.toHaveBeenCalled();
     expect(mocks.expire).not.toHaveBeenCalled();
-    expect(postMessage).toHaveBeenCalledWith({ id: 'request-1', error: 'Unauthorized sender' });
+    expect(postMessage).toHaveBeenCalledWith({ id: 'request-1', error: 'Unauthorized sender', code: 4100 });
   });
 });

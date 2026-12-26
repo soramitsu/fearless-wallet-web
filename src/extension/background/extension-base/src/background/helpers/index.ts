@@ -10,8 +10,11 @@ export function getAssetInfo(assetId: string, state: State): Asset {
   return state.networkService.assetsMap.find(({ id }) => id === assetId)!;
 }
 
-export function getAssetBalance(network: NetworkName, tokenBalance: TokenGroup): BalanceItem {
-  return tokenBalance.balances.find(({ name }) => isSameString(name, network))!;
+// Given the asset id, only that asset's row on the network: a symbol group can hold other assets' rows there.
+export function getAssetBalance(network: NetworkName, tokenBalance: TokenGroup, assetId?: string): BalanceItem {
+  return tokenBalance.balances.find(({ id, name }) =>
+    isSameString(name, network) && (assetId === undefined || id === assetId)
+  )!;
 }
 
 export function withErrorLog(fn: () => unknown): void {
@@ -19,10 +22,10 @@ export function withErrorLog(fn: () => unknown): void {
     const p = fn();
 
     if (p && typeof p === 'object' && typeof (p as Promise<unknown>).catch === 'function') {
-      (p as Promise<unknown>).catch(console.error);
+      (p as Promise<unknown>).catch(() => console.error('A background task failed'));
     }
-  } catch (e) {
-    console.error(e);
+  } catch {
+    console.error('A background task failed');
   }
 }
 

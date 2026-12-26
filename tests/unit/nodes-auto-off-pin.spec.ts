@@ -28,7 +28,7 @@ vi.mock('@extension-base/stores/NetworkMap', () => ({ default: class {
     return operation;
   }
 } }));
-vi.mock('@extension-base/stores/SelectedNetworkStore', () => ({ default: class { get(_k: string, update: (v: unknown) => void) { update({}); } } }));
+vi.mock('@extension-base/stores/SelectedNetworkStore', () => ({ default: class { async getAndWait() { return {}; } set() {} } }));
 vi.mock('@extension-base/services/network-service/handlers/SubstrateApiHandler', () => ({ SubstrateApiHandler: class {
   api = {};
   initApi(network: NetworkJson) { io.init(JSON.parse(JSON.stringify(network))); return Promise.resolve(); }
@@ -88,6 +88,7 @@ describe('Nodes: turning automatic node selection off', () => {
     const first = service.networkMap.Polkadot.nodes[0].url;
     expect(service.networkMap.Polkadot.nodes.some(({ url }) => url === OLD)).toBe(false);
 
+    expect(io.stored.Polkadot.currentProvider).toBe(first);
     await turnAutoOff();
 
     const committed = service.networkMap.Polkadot;

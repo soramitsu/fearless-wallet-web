@@ -4,6 +4,7 @@ import type { KeyringPair } from '@subwallet/keyring/types';
 import type { FWKeyringMeta } from '@extension-base/types';
 import type { UniversalWalletFundsProbe } from './UniversalWalletPassword';
 import { WalletEcosystem } from '@/interfaces';
+import { irohaAddressBelongsTo, irohaKeyAlgorithm } from '@/util/iroha';
 import { decodeMnemonicFromJsonBackup } from '@/util/keyringJson';
 import { deriveUniversalWalletNetworkFields, universalWalletNetworkKeys } from '@/util/universalWalletKeyringFields';
 import { buildUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
@@ -71,10 +72,17 @@ export async function enrollLegacyAccountNetworks(
       // A password wallet gains the protected account, unless the address its words alone open holds funds or
       // cannot be checked: that one stays visible (and listed as legacy) until it is moved.
       const passphrase = walletPassphrase();
-      const legacy = !!passphrase &&
+      // JSON headers are untrusted. Use the suite as a hint only, then require the verified
+      // root to reproduce BOTH the full key and address before publishing a non-default key.
+      const backup = snapshot.meta.jsonBackupMeta as FWKeyringMeta | undefined;
+      const hint = network.id === 'iroha' ? backup?.irohaPublicKeyHex : undefined;
+      const algorithm = typeof hint === 'string' && hint ? irohaKeyAlgorithm(hint) : 'ed25519';
+      const legacy = algorithm === 'ed25519' && !!passphrase &&
         (await probe?.(network.id, mnemonic, deriveUniversalWalletNetworkFields(network.id, mnemonic, '')) ?? 'unknown') !== 'empty';
       if (!isCurrent() || !isCurrentAccountPair(pair)) return;
-      const additions = deriveUniversalWalletNetworkFields(network.id, mnemonic, legacy ? '' : passphrase);
+      const additions = deriveUniversalWalletNetworkFields(network.id, mnemonic, legacy ? '' : passphrase, algorithm);
+      if (algorithm !== 'ed25519' && (additions.irohaPublicKeyHex !== hint ||
+        !irohaAddressBelongsTo(backup?.irohaAddress ?? '', additions.irohaPublicKeyHex))) continue;
       await updateAccountMetadata(pair, (current, json) => {
         // Password changes, deletion/reimport and another enrollment invalidate
         // this snapshot; a later unlock can retry from the authoritative record.
@@ -83,7 +91,7 @@ export async function enrollLegacyAccountNetworks(
         const legacyNetworks = universalWalletLegacyNetworks(current.universalWalletLegacyNetworks);
         if (legacy) meta.universalWalletLegacyNetworks = [...legacyNetworks, network.id];
         // An old address found empty is watched: funds can still reach it after the protected account shows.
-        else if (passphrase) {
+        else if (passphrase && algorithm === 'ed25519') {
           meta.universalWalletWatchedNetworks = [
             ...universalWalletLegacyNetworks(current.universalWalletWatchedNetworks), network.id,
           ];

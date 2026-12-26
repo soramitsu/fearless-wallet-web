@@ -101,7 +101,7 @@ export class WorkerSleepService {
       this.sleeping = false;
     });
 
-    this.transition = restore.catch((error: unknown) => this.logger.error('Could not reconnect the wallet', error));
+    this.transition = restore.catch(() => this.logger.error('Could not reconnect the wallet'));
 
     return restore;
   }
@@ -146,6 +146,6 @@ export class WorkerSleepService {
         this.sleeping = true;
         await this.host.quiet();
       })
-      .catch((error: unknown) => this.logger.error('Could not close the wallet connections', error));
+      .catch(() => this.logger.error('Could not close the wallet connections'));
   }
 }

@@ -1,3 +1,16 @@
+import type {
+  RequestHashiAssets,
+  RequestHashiContinue,
+  RequestHashiContinueQuote,
+  RequestHashiQuote,
+  RequestHashiTransfer,
+  ResponseHashiAssets,
+  ResponseHashiContinueQuote,
+  ResponseHashiQuote,
+  ResponseHashiTransfer,
+  RequestHashiTransfers,
+  ResponseHashiTransfers,
+} from '@/hashi/types';
 import type { RecoveryRecordSummary } from '@extension-base/stores/WalletRecoveryRecords';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { EvmRequests, SolanaRequests, TonRequests } from '@extension-base/services/request-service/types';
@@ -38,7 +51,9 @@ import type {
   DemeterPoolsResponse,
 } from '@extension-base/services/pools-service/types';
 import type {
+  NftSendTx,
   NftTx,
+  NftSettings,
   CheckNftResponse,
   AvailableNftPayload,
   AvailableNftResponse,
@@ -89,6 +104,8 @@ import type {
   RequestSwap,
   RequestTransfer,
   ResponseCheckTransfer,
+  RequestEvmCancelPreviousSend,
+  ResponseCheckEvmCancel,
   SigningRequest,
   RequestAccountCreateSuri,
   RequestAddressCreate,
@@ -134,6 +151,7 @@ import type {
   RequestCheckSwap,
   ResponseCheckSwap,
   ResponseMakeSwap,
+  SwapProgress,
   RequestUpdateMeta,
   RequestTotalBalances,
   ResponseTotalBalances,
@@ -214,6 +232,7 @@ import type {
   OnboardingStories,
   FiatJson,
   TonEventTokens,
+  TonHistorySnapshot,
 } from '@/interfaces';
 
 export interface RequestSignatures {
@@ -269,7 +288,7 @@ export interface RequestSignatures {
   'pri(accounts.update.currentNetwork)': [string, boolean];
   'pri(accounts.totalBalances)': [RequestTotalBalances | null, ResponseTotalBalances[]];
   'pri(accounts.portfolioHoldings)': [RequestPortfolioHoldings | null, ResponsePortfolioHoldings[]];
-  'pri(accounts.getHistory)': [RequestGetHistory, TonEventTokens];
+  'pri(accounts.getHistory)': [RequestGetHistory, TonEventTokens | TonHistorySnapshot];
 
   // App Management - networks
   // Network, APIs, Custom tokens functions
@@ -294,7 +313,7 @@ export interface RequestSignatures {
   'pri(metadata.approve)': [RequestMetadataApprove, boolean];
   'pri(metadata.reject)': [RequestMetadataReject, boolean];
   'pri(metadata.requests)': [null, MetadataRequest[], MetadataRequest[]];
-  'pri(signing.approve)': [RequestSigningApprove, boolean];
+  'pri(signing.approve)': [RequestSigningApprove, boolean | BasicTxResponse];
   'pri(signing.approve.signature)': [RequestSigningApproveSignature, boolean];
   'pri(signing.cancel)': [RequestSigningCancel, boolean];
   'pri(signing.requests)': [null, SigningRequest[], SigningRequest[]];
@@ -320,12 +339,21 @@ export interface RequestSignatures {
   // Transfer, CrossChain, Sora Swap
   'pri(accounts.checkTransfer)': [RequestCheckTransfer, ResponseCheckTransfer];
   'pri(accounts.makeTransfer)': [RequestTransfer, BasicTxResponse, BasicTxResponse];
+  // The cancel of an EVM send whose outcome is unknown: its fee, then the cancel itself.
+  'pri(accounts.checkEvmCancel)': [RequestEvmCancelPreviousSend, ResponseCheckEvmCancel];
+  'pri(accounts.makeEvmCancel)': [RequestEvmCancelPreviousSend, BasicTxResponse];
+  // The outcome of this request of the same page, a send or an EVM cancel, is on screen.
+  'pri(accounts.outcomeShown)': [string, boolean];
 
   'pri(accounts.checkCrossChain)': [RequestCheckCrossChain, ResponseCheckCrossChain];
   'pri(accounts.makeCrossChain)': [RequestCrossChain, BasicTxResponse, BasicTxResponse];
 
+  'pri(accounts.swapReceiptStatus)': [
+    import('@extension-base/stores/SoraSwapJournal').SwapReceiptRequest,
+    import('@extension-base/stores/SoraSwapJournal').SwapReceiptStatus
+  ];
   'pri(accounts.checkSwap)': [RequestCheckSwap, ResponseCheckSwap];
-  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap];
+  'pri(accounts.makeSwap)': [RequestSwap, ResponseMakeSwap, SwapProgress];
 
   'pri(policy.soraDisclaimer.status)': [null, SoraDisclaimerStatus];
   'pri(policy.soraDisclaimer.accept)': [{ version: number }, SoraDisclaimerStatus];
@@ -335,6 +363,14 @@ export interface RequestSignatures {
   'pri(security.legacyExposure.update)': [RequestUpdateLegacyExposure, LegacyExposureStatus];
 
   'pri(accounts.soraFees.subscribe)': [null, SoraFees, SoraFees];
+
+  // HASHI: SORA ↔ Ethereum bridge
+  'pri(hashi.assets)': [RequestHashiAssets, ResponseHashiAssets];
+  'pri(hashi.quote)': [RequestHashiQuote, ResponseHashiQuote];
+  'pri(hashi.send)': [RequestHashiTransfer, ResponseHashiTransfer];
+  'pri(hashi.continueQuote)': [RequestHashiContinueQuote, ResponseHashiContinueQuote];
+  'pri(hashi.continue)': [RequestHashiContinue, ResponseHashiTransfer];
+  'pri(hashi.transfers)': [RequestHashiTransfers, ResponseHashiTransfers];
   'pri(accounts.checkScamAddress)': [RequestCheckScam, ResponseCheckScam];
 
   // Staking
@@ -449,7 +485,7 @@ export interface RequestSignatures {
     WalletConnectTransactionRequest[],
     WalletConnectTransactionRequest[]
   ];
-  'pri(walletConnect.request.approve)': [RequestApproveWalletConnect, boolean];
+  'pri(walletConnect.request.approve)': [RequestApproveWalletConnect, boolean | BasicTxResponse];
   'pri(walletConnect.request.reject)': [{ approvalId: string }, boolean];
 
   // Wallet Connect dApp
@@ -473,9 +509,10 @@ export interface RequestSignatures {
   'pri(nft.get.all)': [string, AlchemyOwnedNftsResponse];
   'pri(nft.subscribe)': [null, ChainNftState, ChainNftState];
   'pri(nft.fetch)': [string, void];
-  'pri(nft.send)': [NftTx, ResponseNftTransfer];
+  'pri(nft.send)': [NftSendTx, ResponseNftTransfer];
   'pri(nft.fetchNftsForContract)': [AvailableNftPayload, AvailableNftResponse];
   'pri(nft.checkSend)': [NftTx, CheckNftResponse];
+  'pri(nft.settings.get)': [string, NftSettings];
   'pri(nft.settings)': [RequestSettingsChangePayload, void];
 
   // popup

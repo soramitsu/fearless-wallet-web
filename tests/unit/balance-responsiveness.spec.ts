@@ -259,6 +259,6 @@ describe('reading only some ecosystems', () => {
     };
     const service = new BalanceService(state as unknown as State);
 
-    await expect(service.getBalance()).resolves.toMatchObject({ details: [], discovery: progress });
+    await expect(service.getBalance()).resolves.toMatchObject({ accountAddress: 'wallet-a', details: [], discovery: progress });
   });
 });

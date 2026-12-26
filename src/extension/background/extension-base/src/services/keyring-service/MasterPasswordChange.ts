@@ -25,7 +25,9 @@ const assertPairKey = (pair: KeyringPair, original: KeyringPair) => {
 };
 
 /** Prepare detached verified ciphertext, then commit password, native and TON records together.
- * No live password or pair changes before storage acknowledges the complete record set. */
+ * No live password or pair changes before storage acknowledges the complete record set. Resolves exactly when the
+ * records are stored: the change is then made, even if memory could not follow or a lock landed after the write
+ * (the wallet is then locked). */
 export async function commitMasterPasswordChange(
   pairs: KeyringPair[], ton: TonKeyringService, hadPassword: boolean,
   oldPassword: string | undefined, newPassword: string,
@@ -92,7 +94,9 @@ export async function commitMasterPasswordChange(
   const committedTon: TonStoreAccount[] = [];
   const vault = snapshot[VAULT_KEY] as Envelope | undefined;
   const rotated = vault === undefined ? undefined : rotateProtocolVault(vault, oldPassword ?? '', newPassword);
-  await store.mutateRecordsAndWait([passwordKey, VAULT_KEY, ...native.keys(), ...tonChanges.keys()], current => {
+  // Set once storage has acknowledged the records: from then on the new password is in force.
+  let stored = false;
+  const writing = store.mutateRecordsAndWait([passwordKey, VAULT_KEY, ...native.keys(), ...tonChanges.keys()], current => {
     assertCurrent();
     if (!equal(current[passwordKey], snapshot[passwordKey])) throw new Error('Password changed during preparation.');
     const entries: Record<string, unknown> = { [passwordKey]: IS_EXTENSION ? nextPassword
@@ -121,6 +125,7 @@ export async function commitMasterPasswordChange(
     }
     return { entries, remove: [] };
   }, () => {
+    stored = true;
     try {
       keyring.keyring.setupMasterPassword(nextPassword.passwordHash);
       keyring.lockAll();
@@ -140,6 +145,11 @@ export async function commitMasterPasswordChange(
       throw error;
     }
   });
-  assertCurrent();
+  // A stored change is reported as made, so nobody is told it failed while the new password is in force. A memory
+  // failure or a lock after the write has already left the wallet locked under it.
+  await writing.catch((error: unknown) => {
+    if (!stored) throw error;
+    console.error('Wallet memory could not follow the stored password change');
+  });
   return retained;
 }

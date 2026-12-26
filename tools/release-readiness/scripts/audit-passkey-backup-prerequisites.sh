@@ -185,7 +185,7 @@ repo_files_matching() {
   shift
   find "$root" \
     \( -path '*/.git' -o -path '*/.gradle' -o -path '*/build' -o -path '*/Pods' -o -path '*/SourcePackages' -o -path '*/.build' -o -path '*/DerivedData' \) -prune \
-    -o -type f "$@" -print
+    -o -type f "$@" -print0
 }
 
 repo_has_pattern() {
@@ -193,13 +193,19 @@ repo_has_pattern() {
   local pattern="$2"
   shift 2
   local file
-  while IFS= read -r file; do
-    if grep -Eq "$pattern" "$file"; then
-      return 0
+  local -a batch=()
+  # Keep each path intact and avoid starting a grep process per source file.
+  while IFS= read -r -d '' file; do
+    batch+=("$file")
+    if (( ${#batch[@]} == 128 )); then
+      if grep -Eq -- "$pattern" "${batch[@]}"; then
+        return 0
+      fi
+      batch=()
     fi
   done < <(repo_files_matching "$root" "$@")
 
-  return 1
+  (( ${#batch[@]} > 0 )) && grep -Eq -- "$pattern" "${batch[@]}"
 }
 
 require_repo_pattern() {
@@ -469,7 +475,7 @@ const requiredPaths = {
   },
   [paths.credentialsRevokeAll]: {
     method: 'post',
-    request: 'CredentialListRequest',
+    request: 'CredentialRevokeAllRequest',
     response: 'CredentialRevokeAllResponse',
   },
 };
@@ -488,6 +494,7 @@ const schemaRequirements = {
   AssertionAuthenticatorResponse: ['clientDataJSON', 'authenticatorData', 'signature', 'userHandle'],
   CredentialListRequest: ['storageKey', 'rpId', 'schemaVersion'],
   CredentialRevokeRequest: ['storageKey', 'credentialId', 'rpId', 'schemaVersion'],
+  CredentialRevokeAllRequest: ['storageKey', 'rpId', 'schemaVersion'],
   CredentialListResponse: ['storageKey', 'credentials', 'rpId', 'schemaVersion'],
   CredentialRevokeResponse: ['storageKey', 'credentialId', 'remainingCredentials', 'rpId', 'schemaVersion'],
   CredentialRevokeAllResponse: ['storageKey', 'remainingCredentials', 'rpId', 'schemaVersion'],
@@ -572,7 +579,18 @@ assert(schemaRefName(schemas.AssertionCredentialResponse.properties?.response?.$
 for (const field of ['clientDataJSON', 'authenticatorData', 'signature']) {
   assert(schemaRefName(schemas.AssertionAuthenticatorResponse.properties?.[field]?.$ref) === 'Base64UrlBlob', `assertion ${field} must use Base64UrlBlob`);
 }
-assert(schemaRefName(schemas.AssertionAuthenticatorResponse.properties?.userHandle?.$ref) === 'Base64UrlUserId', 'assertion userHandle must use Base64UrlUserId');
+const userHandle = schemas.AssertionAuthenticatorResponse.properties?.userHandle;
+assert(JSON.stringify(userHandle?.oneOf) === JSON.stringify([
+  { $ref: '#/components/schemas/Base64UrlUserId' }, { type: 'null' },
+]), 'assertion userHandle must allow only Base64UrlUserId or explicit null');
+assert(userHandle.description?.includes('Null is accepted only for an assertion whose challenge was bound to an exact credentialId.'),
+  'assertion null userHandle must document exact-credential challenge binding');
+assert(schemaRefName(schemas.AssertionChallengeRequest.properties?.credentialId?.$ref) === 'Base64UrlCredentialId',
+  'assertion challenge credentialId must use Base64UrlCredentialId');
+for (const schemaName of ['CredentialRevokeRequest', 'CredentialRevokeAllRequest']) {
+  assert(schemas[schemaName].properties?.confirmFinalRecoveryRemoval?.const === true,
+    `${schemaName} must expose explicit true final-recovery-removal confirmation`);
+}
 assert(schemas.CredentialListResponse.properties?.credentials?.maxItems === 32, 'CredentialListResponse credentials must be bounded to 32');
 assert(schemaRefName(schemas.CredentialListResponse.properties?.credentials?.items?.$ref) === 'CredentialDescriptor', 'CredentialListResponse credentials must use CredentialDescriptor');
 assert(schemas.CredentialDescriptor?.additionalProperties === false, 'CredentialDescriptor must reject additional properties');
@@ -591,6 +609,112 @@ NODE
   fi
 }
 
+check_ios_assertion_handle_contract() {
+  local file="$1" output
+  [[ -f "$file" ]] || return
+  if ! output="$(node - "$file" <<'NODE' 2>&1
+const fs = require('fs');
+const compact = value => value.replace(/\s+/g, '');
+function assert(condition, message) {
+  if (!condition) throw new Error(message);
+}
+// Mask comments and string contents before looking at function shapes. Swift
+// strings can contain URLs, braces, raw delimiters and nested interpolations;
+// none of that text is a credential guard in the enclosing function.
+function maskNonCode(text) {
+  function commentEnd(start) {
+    if (text.startsWith('//', start)) {
+      const end = text.indexOf('\n', start + 2);
+      return end < 0 ? text.length : end;
+    }
+    if (!text.startsWith('/*', start)) return null;
+    let at = start + 2, depth = 1;
+    while (at < text.length && depth) {
+      if (text.startsWith('/*', at)) { depth++; at += 2; }
+      else if (text.startsWith('*/', at)) { depth--; at += 2; }
+      else at++;
+    }
+    assert(depth === 0, 'unclosed Swift block comment');
+    return at;
+  }
+  function stringEnd(start) {
+    let quoteAt = start;
+    while (text[quoteAt] === '#') quoteAt++;
+    if (text[quoteAt] !== '"') return null;
+    const hashes = '#'.repeat(quoteAt - start);
+    const quote = text.startsWith('"""', quoteAt) ? '"""' : '"';
+    const closing = quote + hashes, escape = '\\' + hashes;
+    let at = quoteAt + quote.length;
+    while (at < text.length) {
+      if (text.startsWith(closing, at)) return at + closing.length;
+      if (text.startsWith(escape, at)) {
+        at += escape.length;
+        if (text[at] === '(') at = interpolationEnd(at + 1);
+        else at++;
+      } else at++;
+    }
+    throw new Error('unclosed Swift string');
+  }
+  function interpolationEnd(start) {
+    let at = start, depth = 1;
+    while (at < text.length && depth) {
+      const end = commentEnd(at) ?? stringEnd(at);
+      if (end !== null) { at = end; continue; }
+      if (text[at] === '(') depth++;
+      if (text[at] === ')') depth--;
+      at++;
+    }
+    assert(depth === 0, 'unclosed Swift string interpolation');
+    return at;
+  }
+  let at = 0, result = '';
+  while (at < text.length) {
+    const end = commentEnd(at) ?? stringEnd(at);
+    if (end === null) result += text[at++];
+    else { result += text.slice(at, end).replace(/[^\n]/g, ' '); at = end; }
+  }
+  return result;
+}
+const source = maskNonCode(fs.readFileSync(process.argv[2], 'utf8'));
+// Inspect these reviewed function shapes, not unrelated guards elsewhere in the
+// file. This source prerequisite complements executable client/service tests.
+function functions(name) {
+  const pattern = new RegExp(`(private\\s+)?static\\s+func\\s+${name}\\s*\\([^{}]*?\\)\\s*throws\\s*->\\s*String\\s*\\{`, 'g');
+  return [...source.matchAll(pattern)].map(match => {
+    const start = match.index + match[0].length;
+    let end = start, depth = 1;
+    for (; end < source.length && depth; end++) {
+      if (source[end] === '{') depth++;
+      if (source[end] === '}') depth--;
+    }
+    assert(depth === 0, `unclosed ${name} function`);
+    return { header: compact(match[0]), body: compact(source.slice(start, end - 1)) };
+  });
+}
+const assertions = functions('assertionJSON');
+const required = assertions.filter(fn => /userHandle:Data\)/.test(fn.header));
+assert(required.length === 1 && required[0].body.includes('userHandle:userHandle,allowNullUserHandle:false'),
+  'iOS discoverable assertion must require a nonoptional user handle and disable null serialization');
+const directed = functions('credentialDirectedAssertionJSON');
+assert(directed.length === 1 && directed[0].header.includes('allowedCredentialID:Data,') && directed[0].header.includes('userHandle:Data?'),
+  'iOS credential-directed assertion must receive an exact allowed credential ID');
+assert(directed[0].body === 'guardcredentialID==allowedCredentialIDelse{throwPasskeyBackupError.invalidCredentialResponse}returntryassertionJSON(' +
+  'credentialID:credentialID,clientDataJSON:clientDataJSON,authenticatorData:authenticatorData,signature:signature,userHandle:userHandle,allowNullUserHandle:true)',
+  'iOS credential-directed null user handle must reject a mismatched credential before serialization');
+const helpers = assertions.filter(fn => fn.header.startsWith('privatestaticfuncassertionJSON(') &&
+  fn.header.includes('userHandle:Data?,allowNullUserHandle:Bool)'));
+assert(helpers.length === 1 && helpers[0].body.includes('tryPasskeyBackupContract.validateUserId(userHandle)') &&
+  helpers[0].body.includes('}elseifallowNullUserHandle{encodedHandle=NSNull()}else{throwPasskeyBackupError.invalidCredentialResponse}'),
+  'iOS assertion helper must validate present handles and reject unapproved null handles');
+assert((compact(source).match(/userHandle:Data\?/g) || []).length === 2 &&
+  (compact(source).match(/allowNullUserHandle:true/g) || []).length === 1,
+  'iOS optional assertion handles must be confined to the bound credential path and private helper');
+NODE
+)"; then
+    record_failure "iOS WebAuthn assertion user-handle contract invalid: $output"
+  fi
+}
+
 check_release_config_sources() {
   if [[ -z "$PASSKEY_CONFIG_RP_ID" ]]; then
     return
@@ -601,6 +725,29 @@ check_release_config_sources() {
   local android_drive="$ROOT_DIR/fearless-Android/public-shared-features-backup/src/main/java/jp/co/soramitsu/backup/passkey/GoogleDrivePasskeyBackupCloudStorage.kt"
   local android_token="$ROOT_DIR/fearless-Android/public-shared-features-backup/src/main/java/jp/co/soramitsu/backup/passkey/GoogleDrivePasskeyBackupTokenProvider.kt"
   local ios_contract="$ROOT_DIR/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+  # The pinned app uses a single file. Newer app revisions put each check in a
+  # specific sibling. A partial split must not fall back to stale definitions.
+  local ios_model="${ios_contract%/*}"
+  local ios_cloud="$ios_contract" ios_models="$ios_contract" ios_service="$ios_contract"
+  local ios_transport="$ios_contract" ios_workflow="$ios_contract" ios_rp="PASSKEY_RP_ID"
+  local component
+  for component in PasskeyBackupCloudStorage PasskeyBackupServiceModels HTTPPasskeyBackupChallengeService PasskeyBackupHTTPTransport PasskeyBackupWorkflow; do
+    if [[ -e "$ios_model/$component.swift" || -L "$ios_model/$component.swift" ]]; then
+      ios_cloud="$ios_model/PasskeyBackupCloudStorage.swift"
+      ios_models="$ios_model/PasskeyBackupServiceModels.swift"
+      ios_service="$ios_model/HTTPPasskeyBackupChallengeService.swift"
+      ios_transport="$ios_model/PasskeyBackupHTTPTransport.swift"
+      ios_workflow="$ios_model/PasskeyBackupWorkflow.swift"
+      ios_rp="passkeyRelyingPartyId"
+      break
+    fi
+  done
+  for component in "$ios_contract" "$ios_cloud" "$ios_models" "$ios_service" "$ios_transport" "$ios_workflow"; do
+    if [[ ! -f "$component" || -L "$component" ]]; then
+      record_failure "iOS passkey backup component missing or symlinked: $component"
+      return
+    fi
+  done
   local ios_drive="$ROOT_DIR/fearless-iOS/fearless/Common/Model/GoogleDrivePasskeyBackupCloudStorage.swift"
   local ios_serializer_test="$ROOT_DIR/fearless-iOS/fearlessTests/PasskeyBackupCredentialResponseSerializerTests.swift"
   local ios_entitlements="$ROOT_DIR/fearless-iOS/fearless/WalletConnect.entitlements"
@@ -635,29 +782,29 @@ check_release_config_sources() {
   require_file_literal "$android_drive" 'requiredAppProperty(appProperties, "createdAtMillis")' "Android Drive passkey backup creation timestamp load validation"
   require_file_literal "$android_token" "GoogleAuthUtil" "Android Google Drive token fetcher"
 
-  require_file_literal "$ios_contract" "PASSKEY_RP_ID = \"$PASSKEY_CONFIG_RP_ID\"" "iOS passkey RP ID"
+  require_file_literal "$ios_contract" "$ios_rp = \"$PASSKEY_CONFIG_RP_ID\"" "iOS passkey RP ID"
   require_file_literal "$ios_contract" "challengeServiceBaseURL = URL(string: \"$PASSKEY_CONFIG_BASE_URL\")!" "iOS passkey challenge service URL"
   require_file_literal "$ios_contract" "isPasskeyBackupEnabled = false" "iOS passkey backup release flag disabled by default"
   require_file_literal "$ios_drive" "$PASSKEY_CONFIG_IOS_DRIVE_SCOPE" "iOS Google Drive appdata scope"
   require_file_literal "$ios_drive" "appDataFolder" "iOS Google Drive appdata folder"
   require_file_literal "$ios_drive" "GoogleDrivePasskeyBackupCloudStorage" "iOS Google Drive storage implementation"
-  require_file_literal "$ios_contract" "recordType = \"$PASSKEY_CONFIG_IOS_RECORD_TYPE\"" "iOS CloudKit record type"
+  require_file_literal "$ios_cloud" "recordType = \"$PASSKEY_CONFIG_IOS_RECORD_TYPE\"" "iOS CloudKit record type"
   require_file_literal "$ios_contract" "static func validateWalletId" "iOS passkey backup wallet metadata validator"
   require_file_literal "$ios_contract" "static func validateCreatedAtMillis" "iOS passkey backup creation timestamp validator"
   require_file_literal "$ios_contract" "let walletId: String" "iOS passkey encrypted record wallet metadata"
   require_file_literal "$ios_contract" "let accountName: String" "iOS passkey encrypted record account metadata"
   require_file_literal "$ios_contract" "let createdAtMillis: Int64" "iOS passkey encrypted record creation timestamp metadata"
-  require_file_literal "$ios_contract" 'storageKeyField = "storageKey"' "iOS CloudKit passkey backup storage key metadata persistence"
-  require_file_literal "$ios_contract" 'walletIdField = "walletId"' "iOS CloudKit passkey backup wallet metadata persistence"
-  require_file_literal "$ios_contract" 'accountNameField = "accountName"' "iOS CloudKit passkey backup account metadata persistence"
-  require_file_literal "$ios_contract" 'createdAtMillisField = "createdAtMillis"' "iOS CloudKit passkey backup creation timestamp persistence"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_REGISTRATION_CHALLENGE" "iOS registration challenge path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_REGISTRATION_COMPLETE" "iOS registration completion path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_ASSERTION_CHALLENGE" "iOS assertion challenge path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_ASSERTION_COMPLETE" "iOS assertion completion path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_CREDENTIALS_LIST" "iOS credential list path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_CREDENTIALS_REVOKE" "iOS credential revoke path"
-  require_file_literal "$ios_contract" "$PASSKEY_CONFIG_CREDENTIALS_REVOKE_ALL" "iOS credential revoke-all path"
+  require_file_literal "$ios_cloud" 'storageKeyField = "storageKey"' "iOS CloudKit passkey backup storage key metadata persistence"
+  require_file_literal "$ios_cloud" 'walletIdField = "walletId"' "iOS CloudKit passkey backup wallet metadata persistence"
+  require_file_literal "$ios_cloud" 'accountNameField = "accountName"' "iOS CloudKit passkey backup account metadata persistence"
+  require_file_literal "$ios_cloud" 'createdAtMillisField = "createdAtMillis"' "iOS CloudKit passkey backup creation timestamp persistence"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_REGISTRATION_CHALLENGE" "iOS registration challenge path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_REGISTRATION_COMPLETE" "iOS registration completion path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_ASSERTION_CHALLENGE" "iOS assertion challenge path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_ASSERTION_COMPLETE" "iOS assertion completion path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_CREDENTIALS_LIST" "iOS credential list path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_CREDENTIALS_REVOKE" "iOS credential revoke path"
+  require_file_literal "$ios_models" "$PASSKEY_CONFIG_CREDENTIALS_REVOKE_ALL" "iOS credential revoke-all path"
   require_file_literal "$ios_contract" "enum PasskeyCredentialResponseSerializer" "iOS standard WebAuthn credential response serializer"
   require_file_literal "$ios_contract" "ASAuthorizationPlatformPublicKeyCredentialRegistration" "iOS typed WebAuthn registration credential serializer"
   require_file_literal "$ios_contract" "ASAuthorizationPlatformPublicKeyCredentialAssertion" "iOS typed WebAuthn assertion credential serializer"
@@ -668,17 +815,16 @@ check_release_config_sources() {
   require_file_literal "$ios_contract" '"authenticatorData"' "iOS WebAuthn authenticator-data serialization"
   require_file_literal "$ios_contract" '"signature"' "iOS WebAuthn assertion signature serialization"
   require_file_literal "$ios_contract" '"userHandle"' "iOS WebAuthn assertion user-handle serialization"
-  require_file_literal "$ios_contract" "userHandle: Data" "iOS WebAuthn assertion user handle required by the challenge service"
-  reject_file_literal "$ios_contract" "userHandle: Data?" "iOS WebAuthn optional assertion user handle is forbidden by the challenge service"
+  check_ios_assertion_handle_contract "$ios_contract"
   require_file_literal "$ios_contract" 'replacingOccurrences(of: "+", with: "-")' "iOS WebAuthn base64url plus normalization"
   require_file_literal "$ios_contract" 'replacingOccurrences(of: "/", with: "_")' "iOS WebAuthn base64url slash normalization"
   require_file_literal "$ios_contract" 'replacingOccurrences(of: "=", with: "")' "iOS WebAuthn unpadded base64url serialization"
-  require_file_literal "$ios_contract" 'maximumResponseBytes = 256 * 1024' "iOS passkey transport hard response-size ceiling"
-  require_file_literal "$ios_contract" 'response.body.count <= PasskeyBackupHTTPTransportPolicy.maximumResponseBytes' "iOS passkey service injected-transport response-size guard"
-  require_file_literal "$ios_contract" 'PasskeyBackupHTTPTransportPolicy.followsRedirects ? request : nil' "iOS passkey transport fail-closed redirect policy"
-  require_file_literal "$ios_contract" 'withTaskCancellationHandler' "iOS passkey transport structured-cancellation propagation"
-  require_file_literal "$ios_contract" 'result.credentialId == credentialId' "iOS registration compensation credential-identity validation"
-  require_file_literal "$ios_contract" 'revoked.credentialId == nil' "iOS revoke-all response credential-identity rejection"
+  require_file_literal "$ios_models" 'maximumResponseBytes = 256 * 1024' "iOS passkey transport hard response-size ceiling"
+  require_file_literal "$ios_service" 'response.body.count <= PasskeyBackupHTTPTransportPolicy.maximumResponseBytes' "iOS passkey service injected-transport response-size guard"
+  require_file_literal "$ios_transport" 'PasskeyBackupHTTPTransportPolicy.followsRedirects ? request : nil' "iOS passkey transport fail-closed redirect policy"
+  require_file_literal "$ios_transport" 'withTaskCancellationHandler' "iOS passkey transport structured-cancellation propagation"
+  require_file_literal "$ios_workflow" 'result.credentialId == credentialId' "iOS registration compensation credential-identity validation"
+  require_file_literal "$ios_workflow" 'revoked.credentialId == nil' "iOS revoke-all response credential-identity rejection"
   require_file_literal "$ios_serializer_test" "PasskeyCredentialResponseSerializerTests" "iOS WebAuthn serializer test suite"
   require_file_literal "$ios_serializer_test" "testRegistrationSerializerProducesWebAuthnEnvelopeAndBase64URLFields" "iOS WebAuthn registration serialization test"
   require_file_literal "$ios_serializer_test" "testAssertionSerializerProducesRequiredWebAuthnResponseFields" "iOS WebAuthn assertion serialization test"
@@ -1067,7 +1213,7 @@ ios_has_entitlement_value() {
   local value_pattern="$3"
   local file
 
-  while IFS= read -r file; do
+  while IFS= read -r -d '' file; do
     if grep -Eq "$key_pattern" "$file" && grep -Eq "$value_pattern" "$file"; then
       return 0
     fi

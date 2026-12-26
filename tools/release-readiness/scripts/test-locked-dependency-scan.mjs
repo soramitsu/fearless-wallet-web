@@ -27,6 +27,16 @@ test('Gradle rejects dynamic versions and malformed entries', () => {
   assert.throws(() => parseLockfile('gradle.lockfile', 'g:a:1.+=runtime'));
   assert.throws(() => parseLockfile('gradle.lockfile', 'oops'));
 });
+test('Gradle settings catalogs can explicitly declare no resolved dependencies', () => {
+  const file = 'settings-gradle.lockfile';
+  assert.deepEqual(parseLockfile(file, '# generated\r\nempty=incomingCatalogForLibs0,other\r\n'),
+    { queries: [], gaps: [] });
+  for (const text of ['', '# truncated\n', 'empty=', 'empty=,other', 'empty=x,', 'empty=x,,y',
+    'empty=x\nempty=y', 'empty=x\ng:a:1.+=runtime', 'empty=x\nbad']) {
+    assert.throws(() => parseLockfile(file, text));
+  }
+  assert.equal(parseLockfile(file, 'g:a:1.2.3=runtime\r\nempty=catalog\r\n').queries.length, 1);
+});
 test('Swift queries the locked revision as well as upstream version', () => {
   const result = parseLockfile('Package.resolved', JSON.stringify({ pins: [{ location: 'https://github.com/apple/swift-nio.git', state: { version: '2.100.0', revision: 'a'.repeat(40) } }] }));
   assert.equal(result.queries[0].package.ecosystem, 'SwiftURL');

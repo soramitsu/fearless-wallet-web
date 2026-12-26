@@ -20,7 +20,10 @@ const serverPath = new URL('../src/server.js', import.meta.url).pathname;
 
 function waitForOutput(child, expected) {
   return new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('child startup timed out')), 5000);
+    // Instrumented children load the coverage bundle before opening the listener.
+    // Keep the normal startup deadline and all request and shutdown checks intact.
+    const startupMs = process.env.SERVICE_COVERAGE_BUNDLE ? 30_000 : 5_000;
+    const timeout = setTimeout(() => reject(new Error(`child startup timed out after ${startupMs} ms`)), startupMs);
     let output = '';
     let errors = '';
     child.stderr.on('data', (chunk) => { errors += chunk.toString(); });

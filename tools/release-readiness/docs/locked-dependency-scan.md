@@ -28,6 +28,9 @@ process exit status, report timestamp and input hashes together.
 
 ## Coverage and review
 
+- Gradle settings locks with only named empty configurations such as
+  `empty=incomingCatalogForLibs0` appear in the input hashes with zero queries.
+  Blank or malformed files and batches without any queryable dependencies fail.
 - Gemfile locks query registry gems and the exact Bundler tool version in
   `BUNDLED WITH` as RubyGems packages. A present but empty, malformed, or repeated
   `BUNDLED WITH` section fails the scan. Older locks without that section do not

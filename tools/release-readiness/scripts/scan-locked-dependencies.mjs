@@ -46,12 +46,23 @@ export function parseLockfile(file, text) {
       if (!pkg.integrity) gaps.push({ kind: 'missing-integrity', locator: path });
     }
   } else if (name.endsWith('gradle.lockfile')) {
-    for (const line of text.split('\n')) {
-      if (!line || line.startsWith('#') || line.startsWith('empty=')) continue;
+    let emptyConfigurations;
+    for (const line of text.split(/\r?\n/)) {
+      if (!line || line.startsWith('#')) continue;
+      if (line.startsWith('empty=')) {
+        if (emptyConfigurations !== undefined || !/^empty=(?:[^,\s=]+(?:,[^,\s=]+)*)?$/.test(line)) {
+          throw new Error(`Invalid Gradle empty configurations in ${file}`);
+        }
+        emptyConfigurations = line.slice('empty='.length);
+        continue;
+      }
       const m = line.match(/^([^:=\s]+):([^:=\s]+):([^=\s]+)=.+$/);
       if (!m) throw new Error(`Unrecognized Gradle lock entry in ${file}`);
       add('Maven', `${m[1]}:${m[2]}`, m[3]);
     }
+    // A settings catalog can contain only named, dependency-free configurations.
+    // Record its digest in a mixed scan. The CLI still rejects an empty batch.
+    if (emptyConfigurations && !queries.length) return { queries, gaps };
   } else if (name === 'Package.resolved') {
     const lock = JSON.parse(text), pins = lock.pins || lock.object?.pins;
     if (!Array.isArray(pins)) throw new Error('Missing SwiftPM pins');

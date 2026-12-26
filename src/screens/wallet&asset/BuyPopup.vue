@@ -1,6 +1,7 @@
 <template>
   <Popup :headerText="headerText" :showBorder="true" @handlerClose="$emit('closePopup')" sizeWidth="big">
     <div class="buy-content">
+      <p v-if="showEeaNotice" role="status" data-testid="moonpayEeaNotice">{{ $t('walletHome.buy.moonpayEea') }}</p>
       <div v-if="showAddress" class="buy-address" data-testid="buyAddress">
         <p>{{ $t('walletHome.buy.moonpayAddress', { asset }) }}</p>
         <p class="address" data-testid="buyAddressValue">{{ address }}</p>
@@ -21,10 +22,11 @@
 </template>
 
 <script lang="ts">
-import { defineComponent } from 'vue';
+import { defineComponent, type PropType } from 'vue';
 
 import type { BuyProvider } from '@/interfaces';
 import { setClipboard } from '@/helpers';
+import { availableBuyProviders, moonPayBuyAvailability } from '@/helpers/buyProviders';
 import { getProviderUrl } from '@/helpers/currencies';
 import { useExtensionStore } from '@/stores/extension';
 
@@ -32,7 +34,7 @@ export default defineComponent({ name: 'BuyPopup' ,
   props: {
     asset: String,
     address: String,
-    providers: Array,
+    providers: { type: Array as PropType<string[]>, default: () => [] },
   },
   data() {
     return {
@@ -45,7 +47,11 @@ export default defineComponent({ name: 'BuyPopup' ,
       return this.$t('assets.buyHeader', { asset: this.asset });
     },
     providersFiltered() {
-      return this.providers.filter((provider) => this.extensionStore.features?.fiat[provider]);
+      return availableBuyProviders(this.providers, this.asset, this.extensionStore);
+    },
+    showEeaNotice() {
+      return this.providers.includes('moonpay') && this.extensionStore.features?.fiat.moonpay &&
+        moonPayBuyAvailability(this.asset, this.extensionStore.trustedBuyCountryCode) !== 'available';
     },
     showAddress() {
       return !!this.address && this.providersFiltered.includes('moonpay');
@@ -53,14 +59,19 @@ export default defineComponent({ name: 'BuyPopup' ,
   },
   methods: {
     async openProvider(providerName: BuyProvider) {
+      if (!availableBuyProviders(this.providers, this.asset, this.extensionStore).includes(providerName)) return;
+      const { asset, address } = this;
       // Copy first: the new tab closes the extension popup, and the address with it. After a failed copy the user could
       // paste an older address in MoonPay, so the first press stays here and says so.
-      if (providerName === 'moonpay' && this.address && !(await setClipboard(this.address)) && !this.copyFailed) {
+      if (providerName === 'moonpay' && address && !(await setClipboard(address)) && !this.copyFailed) {
         this.copyFailed = true;
         return;
       }
 
-      window.open(getProviderUrl(providerName, this.asset, this.address));
+      // An asynchronous clipboard prompt can outlive the selection or the cutoff.
+      if (asset !== this.asset || address !== this.address || !this.providersFiltered.includes(providerName)) return;
+      const url = getProviderUrl(providerName, asset, address, this.extensionStore.trustedBuyCountryCode);
+      if (url) window.open(url);
     },
   },
 });

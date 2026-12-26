@@ -10,6 +10,7 @@ import { ALL_NETWORKS } from '@/consts/networks';
 import { RAMP_API_KEY, MOONPAY_API_KEY } from '@/consts/global';
 import { BASE_URLS_PREFIX } from '@/consts/urls';
 import { isSameString, isSora } from '@/helpers';
+import { moonPayBuyAvailability } from '@/helpers/buyProviders';
 import { getSummaryTransferableBalance, isNetworkGroup } from '@/helpers/common';
 import { matchesNetworkSelection } from '@/helpers/networkSelection';
 import { formatDecimalString } from '@/helpers/numbers';
@@ -95,7 +96,9 @@ function defaultSortingCurrencies(currencies: TokenGroup[], { tokenPriceMap }: B
   ];
 }
 
-function getProviderUrl(name: BuyProvider, asset: string, address: string) {
+function getProviderUrl(name: BuyProvider, asset: string, address: string, trustedCountryCode: string | null) {
+  if (name === 'moonpay' && moonPayBuyAvailability(asset, trustedCountryCode) === 'restricted') return null;
+
   const { MOONPAY, RAMP } = BASE_URLS_PREFIX;
 
   const provider = {

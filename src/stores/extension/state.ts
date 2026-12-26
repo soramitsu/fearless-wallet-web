@@ -31,6 +31,8 @@ export type State = {
   authList: AuthUrls;
   tabStatus: ActiveTabAuthorizeStatus | null;
   features: Nullable<Features>;
+  /** Verified ISO country for Buy only. No current source. Never infer from locale or the global feature cache. */
+  trustedBuyCountryCode: string | null;
   onboarding: boolean;
 };
 
@@ -51,6 +53,7 @@ export const state = (): State => {
     authList: {},
     tabStatus: null,
     features: null,
+    trustedBuyCountryCode: null,
     onboarding: false,
   };
 };

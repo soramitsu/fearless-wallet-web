@@ -33,6 +33,7 @@ import { defineComponent } from 'vue';
 
 import History from './History.vue';
 import AssetActionButtons from '@/screens/wallet&asset/asset/AssetActionButtons.vue';
+import { availableBuyProviders } from '@/helpers/buyProviders';
 import BaseApi from '@/util/BaseApi';
 import { fetchEvmBalance } from '@/extension/messaging';
 import { useNetworksStore } from '@/stores/networks';
@@ -67,11 +68,8 @@ export default defineComponent({ name: 'AssetHistory',
           return currency ? currency.name : '';
     },
     showBuyButton() {
-      const providers = this.providers.filter((provider) => this.extensionStore.features?.fiat[provider]);
-
-          if (providers.length === 0) return false;
-
-          return this.mainNetwork?.toLowerCase() === this.selectedNetwork.toLowerCase();
+      return this.mainNetwork?.toLowerCase() === this.selectedNetwork.toLowerCase() &&
+        availableBuyProviders(this.providers, this.currency.symbol, this.extensionStore).length > 0;
     },
     selectedNetwork() {
       return this.$route.params.selectedNetwork ?? '';

@@ -582,26 +582,47 @@ describe('TON Connect service: requests', () => {
     await vi.waitFor(() => expect(events.map(({ event }) => event)).toEqual(['disconnect']));
   });
 
-  it('restores the approved testnet, rejects mainnet requests and broadcasts only on testnet', async () => {
+  it('pins TONSWAP to testnet before approval and refuses old mainnet grants', async () => {
+    const { service, store } = setup();
+    const origin = 'https://test.tonswap.org';
+    const connect = (network: string) => service.connect(origin, 2, {
+      manifestUrl: origin + '/tonconnect-manifest.json', items: [{ name: 'ton_addr', network }],
+    });
+    expect(await connect('-239')).toMatchObject({ event: 'connect_error' });
+    expect(service.numConnectRequests).toBe(0);
+    const reply = connect('-3');
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+    const [{ id }] = service.connectRequestsSubject.value;
+    await expect(service.approveConnect(id, ADDRESS, '-239')).rejects.toThrow('TON Testnet');
+    expect(await service.approveConnect(id, ADDRESS, '-3')).toBe(true);
+    expect(items(await reply)[0]).toMatchObject({ network: '-3' });
+    expect(items(await service.restoreConnection(origin))[0]).toMatchObject({ network: '-3' });
+    await store.mutateSessions(({ sessions }) => { sessions[origin].network = '-239'; });
+    expect(await service.restoreConnection(origin)).toMatchObject({ event: 'connect_error' });
+    expect(await service.send(origin, { id: '1', method: 'sendTransaction', params: ['{}'] }))
+      .toMatchObject({ error: { code: 100 } });
+  });
+
+  it.each([ORIGIN, 'https://test.tonswap.org'])('restores and broadcasts only on the approved testnet for %s', async (origin) => {
     const context = setup();
     const { state, service, provider, handler } = context;
     const testnet = vi.fn(async () => provider);
     const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
     state.networkService.networkValues.push({ name: 'TON Testnet' });
     Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: testnet } } });
-    const { event, request } = await connectWithProof(service);
+    const { event, request } = await connectWithProof(service, origin);
     await service.approveConnect(request.id, ADDRESS, '-3');
     expect(items(await event)[0]).toMatchObject({ network: '-3' });
-    expect(items(await service.restoreConnection(ORIGIN))[0]).toMatchObject({ network: '-3' });
+    expect(items(await service.restoreConnection(origin))[0]).toMatchObject({ network: '-3' });
     expect((await service.listSessions())[0].network).toBe('-3');
-    expect(await service.send(ORIGIN, {
+    expect(await service.send(origin, {
       id: '1', method: 'signData', params: [JSON.stringify({ network: '-239', type: 'text', text: 'example' })],
     })).toMatchObject({ error: { code: 1 } });
     const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
-    expect(await service.send(ORIGIN, {
+    expect(await service.send(origin, {
       id: '2', method: 'sendTransaction', params: [JSON.stringify({ network: '-239', messages })],
     })).toMatchObject({ error: { code: 1 } });
-    const result = service.send(ORIGIN, {
+    const result = service.send(origin, {
       id: '3', method: 'sendTransaction', params: [JSON.stringify({ messages })],
     });
     await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ network: '-3' }));

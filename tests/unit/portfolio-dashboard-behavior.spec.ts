@@ -1,11 +1,12 @@
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils';
-import { ref } from 'vue';
+import { reactive, ref } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import PortfolioDashboard from '@/screens/portfolio/PortfolioDashboard.vue';
+import { TON_ID } from '@/consts/currencies';
 import { Components } from '@/router/routes';
 import { locationsLocation } from '@/portfolio/dashboard/handoff';
 
-const boundary = vi.hoisted(() => ({ dashboard: null as any, accounts: [] as any[], recoveryOnly: new Set<string>(), push: vi.fn(), setScope: vi.fn(), setLens: vi.fn(), updateAccount: vi.fn(), discover: vi.fn(), switchTo: vi.fn() }));
+const boundary = vi.hoisted(() => ({ dashboard: null as any, selectedNetwork: '', accounts: [] as any[], recoveryOnly: new Set<string>(), push: vi.fn(), setScope: vi.fn(), setLens: vi.fn(), updateAccount: vi.fn(), discover: vi.fn(), switchTo: vi.fn() }));
 vi.mock('vue-router', async original => ({ ...await original<typeof import('vue-router')>(), useRouter: () => ({ push: boundary.push }) }));
 vi.mock('@/router', () => ({ default: { push: boundary.push, beforeEach: vi.fn(), afterEach: vi.fn(), currentRoute: { value: {} } } }));
 vi.mock('@/locales/useI18n', () => ({ useI18n: () => ({ t: (key: string, values?: Record<string, unknown>) => (values ? `${key} ${JSON.stringify(values)}` : key), tc: (key: string) => key }) }));
@@ -13,7 +14,7 @@ vi.mock('@/portfolio/dashboard/usePortfolioDashboard', () => ({ usePortfolioDash
 vi.mock('@/portfolio/dashboard/useReadiness', () => ({ useReadiness: () => ({ readinessOf: () => 'ready' }) }));
 vi.mock('@/portfolio/dashboard/useWalletSwitch', () => ({ useWalletSwitch: () => ({ switching: ref(null), failed: ref(false), switchTo: boundary.switchTo }) }));
 vi.mock('@/portfolio/dashboard/locales', () => ({ registerDashboardMessages: vi.fn() }));
-vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ accounts: boundary.accounts, fiatSymbol: '$' }) }));
+vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ accounts: boundary.accounts, selectedNetwork: boundary.selectedNetwork, fiatSymbol: '$' }) }));
 vi.mock('@/stores/portfolioDashboard', () => ({ usePortfolioDashboardStore: () => ({ setScope: boundary.setScope, setLens: boundary.setLens }) }));
 vi.mock('@/extension/messaging', () => ({ updateCurrentAccount: boundary.updateAccount }));
 // Refresh reads the selected wallet again (and starts the search of the other networks) before every wallet's read.
@@ -87,6 +88,28 @@ describe('portfolio dashboard orchestration', () => {
     hero(wrapper).vm.$emit('swap'); await flushPromises();
     expect(boundary.push).toHaveBeenCalledWith({ name: Components.Polkaswap });
     expect(wrapper.find('[data-testid="walletChooser"]').exists()).toBe(false);
+  });
+  it('opens TONSWAP from Home only for the selected testnet and an eligible wallet', async () => {
+    const open = vi.spyOn(window, 'open').mockReturnValue(null);
+    boundary.selectedNetwork = 'TON Testnet';
+    const network = reactive({ name: 'ton testnet', chainId: 'ton:testnet', ecosystem: 'ton', options: ['testnet'],
+      disabled: false, assets: [{ id: TON_ID, isNative: true, precision: 9 }] });
+    try {
+      const wrapper = form({ summaryInput: { networks: [network] } });
+      expect(hero(wrapper).props('showSwap')).toBe(true);
+      hero(wrapper).vm.$emit('swap');
+      await wrapper.setProps({ swapAvailable: false });
+      hero(wrapper).vm.$emit('swap');
+      network.disabled = true;
+      await wrapper.setProps({ swapAvailable: true });
+      expect(hero(wrapper).props('showSwap')).toBe(false);
+      hero(wrapper).vm.$emit('swap');
+      expect(open.mock.calls).toEqual([['https://test.tonswap.org/swap', '_blank', 'noopener,noreferrer']]);
+      expect(boundary.push).not.toHaveBeenCalled();
+    } finally {
+      boundary.selectedNetwork = '';
+      open.mockRestore();
+    }
   });
   it('asks All wallets which wallet to send from, switches to it, then asks which token', async () => {
     boundary.dashboard.scope.value = 'all'; const wrapper = form();

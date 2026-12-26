@@ -14,7 +14,7 @@
       :syncProgress="heroSyncProgress"
       :showSend="true"
       :showReceive="singleWallet ? receiveAvailable : anyWalletTakesFunds"
-      :showSwap="singleWallet ? swapAvailable : anyWalletTakesFunds"
+      :showSwap="swapNetworkAvailable && (singleWallet ? swapAvailable : anyWalletTakesFunds)"
       @openFiats="$emit('openFiats')"
       @openCounting="countingOpen = true"
       @openSync="syncOpen = true"
@@ -101,6 +101,8 @@ import { useWalletSwitch } from '@/portfolio/dashboard/useWalletSwitch';
 import { usePortfolioFormatting } from '@/portfolio/usePortfolioFormatting';
 import { Components } from '@/router/routes';
 import { updateCurrentAccount } from '@/extension/messaging';
+import { TON_TESTNET } from '@/consts/networks';
+import { openTonSwap, supportsTonSwap } from '@/util/tonSwap';
 import { IS_EXTENSION } from '@/consts/global';
 import { useI18n } from '@/locales/useI18n';
 import { useAccountsStore } from '@/stores/accounts';
@@ -151,6 +153,10 @@ const walletChoice = ref<HomeAction | null>(null);
 const switchFailed = ref('');
 
 const singleWallet = computed(() => dashboard.scope.value === 'wallet');
+const tonTestnetSelected = computed(() => accountsStore.selectedNetwork?.toLowerCase() === TON_TESTNET);
+const swapNetworkAvailable = computed(
+  () => !tonTestnetSelected.value || supportsTonSwap(props.summaryInput.networks.find(({ name }) => name.toLowerCase() === TON_TESTNET))
+);
 
 // One wallet reads exactly as the header always has; All wallets is the sum of every wallet's own total.
 const heroTotal = computed(() => (singleWallet.value ? props.summary.total : dashboard.aggregate.value.total));
@@ -203,8 +209,16 @@ const walletChoiceTitle = computed(() =>
 );
 
 function continueWith(action: HomeAction): void {
-  if (action === 'swap') void router.push({ name: Components.Polkaswap });
-  else assetPicker.value = action;
+  if (action !== 'swap') {
+    assetPicker.value = action;
+    return;
+  }
+
+  if (tonTestnetSelected.value) {
+    if (props.swapAvailable && swapNetworkAvailable.value) openTonSwap();
+    return;
+  }
+  void router.push({ name: Components.Polkaswap });
 }
 
 function act(action: HomeAction): void {

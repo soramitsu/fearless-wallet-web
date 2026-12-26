@@ -7,6 +7,8 @@ import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
 import { createAssetKey } from '@/portfolio/assetIdentity';
 import { createReviewedCrossChainRouteId } from '@/cross-chain/reviewedRoutes';
+import { TON_ID } from '@/consts/currencies';
+import { SORA_NETWORK_NAME } from '@/consts/sora';
 import { useSendKillSwitchStore } from '@/stores/sendKillSwitch';
 
 const POLKADOT = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
@@ -242,17 +244,43 @@ describe('cross-chain entry without dead ends', () => {
   });
 
   describe('asset page', () => {
-    const mountButtons = (assetId: string) =>
+    const mountButtons = (assetId: string, selectedNetwork = 'Polkadot') =>
       mount(AssetActionButtons, {
         props: { currency: dotGroup(), assetId },
         global: {
           stubs,
           mocks: {
-            $route: { params: { assetId, selectedNetwork: 'Polkadot' } },
+            $route: { params: { assetId, selectedNetwork } },
             $router: { push: mocks.push },
           },
         },
       });
+
+    it('opens only the fixed TONSWAP testnet page for native testnet Toncoin', async () => {
+      const network = {
+        name: 'ton testnet', chainId: 'ton:testnet', ecosystem: 'ton', options: ['testnet'],
+        assets: [{ id: TON_ID, isNative: true, precision: 9 }],
+      };
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      try {
+        mocks.networksStore.allNetworks = [network];
+        await mountButtons(TON_ID, network.name).get('[data-testid="swapBtn"]').trigger('click');
+        expect(open.mock.calls).toEqual([['https://test.tonswap.org/swap', '_blank', 'noopener,noreferrer']]);
+        expect(mocks.push).not.toHaveBeenCalled();
+        expect(mountButtons('jetton', network.name).find('[data-testid="swapBtn"]').exists()).toBe(false);
+        for (const change of [{ chainId: 'ton:mainnet' }, { ecosystem: 'substrate' }, { options: [] }, { disabled: true }]) {
+          mocks.networksStore.allNetworks = [{ ...network, ...change }];
+          expect(mountButtons(TON_ID, network.name).find('[data-testid="swapBtn"]').exists()).toBe(false);
+        }
+      } finally {
+        open.mockRestore();
+      }
+    });
+
+    it('keeps SORA swaps on the existing form', async () => {
+      await mountButtons('XOR', SORA_NETWORK_NAME).get('[data-testid="swapBtn"]').trigger('click');
+      expect(mocks.push).toHaveBeenCalledWith({ name: 'SoraSwap', params: { assetId: 'XOR', reset: '' } });
+    });
 
     it.each([DOT, 'dot'])('opens the route builder with this network and asset (%s)', (assetId) => {
       (mountButtons(assetId).vm as unknown as { onRoute: (form: string) => void }).onRoute('crossChain');

@@ -25,7 +25,8 @@ import {
 } from './signer';
 import type { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import type { Shown } from '@extension-base/utils/onceShown';
-import type { TonConnectNetwork } from '@/util/tonConnect/device';
+import { TON_CONNECT_TESTNET, type TonConnectNetwork } from '@/util/tonConnect/device';
+import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import type State from '@extension-base/background/handlers/State';
 import type {
   TonRequestsSubjectPayload,
@@ -174,7 +175,8 @@ export class TonConnectService {
   private async session(origin: string): Promise<TonConnectSession | undefined> {
     const session = (await this.store.readSessions()).sessions[origin];
 
-    if (!session) return undefined;
+    // A grant from before the testnet integration must never authorize a mainnet request here.
+    if (!session || (origin === TONSWAP_TESTNET_ORIGIN && session.network !== TON_CONNECT_TESTNET)) return undefined;
     if ((await this.readyAccounts()).some(({ address }) => address === session.address)) return session;
 
     await this.removeSessions((candidate) => candidate.origin === origin, false);
@@ -197,6 +199,9 @@ export class TonConnectService {
 
     try {
       parsed = parseConnectRequest(request);
+      if (origin === TONSWAP_TESTNET_ORIGIN && parsed.addressItem.network !== undefined &&
+          parsed.addressItem.network !== TON_CONNECT_TESTNET)
+        return this.connectError(CONNECT_ERROR.BAD_REQUEST, 'TONSWAP Testnet requires TON Testnet');
       if (parsed.proof) proofDomain = tonConnectSigningDomain(origin);
       manifest = await this.fetchManifest(parsed.manifestUrl);
     } catch (error) {
@@ -470,6 +475,8 @@ export class TonConnectService {
 
     if (!pending) throw new Error('Unable to find request');
     if (pending.approving) throw new Error('Connect approval already pending');
+    if (pending.origin === TONSWAP_TESTNET_ORIGIN && network !== TON_CONNECT_TESTNET)
+      throw new Error('TONSWAP Testnet requires TON Testnet');
 
     // Claimed before the first await. Claimed after it, two approvals could both pass the check and both sign a
     // proof, and the first to finish cleared the flag while the other still saved, so a cancel could slip between.

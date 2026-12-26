@@ -51,7 +51,7 @@
 
           <fieldset v-if="request.accounts.length" class="ton-connect__accounts" :disabled="!!pending">
             <legend>{{ t('common.network') }}</legend>
-            <label class="ton-connect__account">
+            <label v-if="!tonSwapTestnet" class="ton-connect__account">
               <input v-model="network" type="radio" name="ton-connect-network" value="-239" />
               {{ t('tonConnect.mainnet') }}
             </label>
@@ -114,6 +114,7 @@ import { checkIfDenied } from '@polkadot/phishing';
 import { signingRequester } from '../signing/requester';
 import WalletInfo from '../signing/WalletInfo.vue';
 import { useI18n } from '@/locales/useI18n';
+import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { useNotify } from '@/plugins/soramitsuUI';
 import { Components } from '@/router/routes';
 import { useExtensionStore } from '@/stores/extension';
@@ -128,6 +129,7 @@ const { t } = useI18n();
 
 const request = computed(() => extensionStore.tonConnectRequests[0]);
 const requestKey = computed(() => (request.value ? JSON.stringify(request.value) : ''));
+const tonSwapTestnet = computed(() => request.value?.origin === TONSWAP_TESTNET_ORIGIN);
 const requester = computed(() => signingRequester(request.value?.origin ?? ''));
 const selected = ref('');
 const network = ref<'-239' | '-3'>('-239');
@@ -225,7 +227,7 @@ watch(
   () => {
     iconFailed.value = false;
     actionError.value = false;
-    network.value = '-239';
+    network.value = tonSwapTestnet.value ? '-3' : '-239';
     selected.value = request.value?.defaultAddress ?? request.value?.accounts[0]?.address ?? '';
     void checkSite();
     leaveEmpty();

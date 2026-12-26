@@ -34,7 +34,8 @@
       text="assets.swap"
       iconName="swap"
       data-testid="swapBtn"
-      @click="openSoraSwap"
+      :title="tonSwap ? 'TONSWAP Testnet' : undefined"
+      @click="openSwap"
     />
 
     <BorderButton
@@ -58,6 +59,8 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
+import { TON_ID } from '@/consts/currencies';
+import { openTonSwap, supportsTonSwap } from '@/util/tonSwap';
 import { isSora } from '@/helpers';
 import { buildOwnedCrossChainAssets, buildReviewedCrossChainRoutes } from '@/cross-chain/routeRegistry';
 import { Components } from '@/router/routes';
@@ -107,8 +110,11 @@ export default defineComponent({ name: 'AssetActionButtons' ,
     selectedNetwork() {
       return this.$route.params.selectedNetwork ?? '';
     },
+    tonSwap(): boolean {
+      return this.assetId === TON_ID && supportsTonSwap(this.networksStore.getNetwork(this.selectedNetwork));
+    },
     showSwapButton() {
-      return !this.recoveryOnly && isSora(this.selectedNetwork) && !this.accountsStore.selectedWallet.isMobile;
+      return !this.recoveryOnly && !this.accountsStore.selectedWallet.isMobile && (this.tonSwap || isSora(this.selectedNetwork));
     },
     showSendButton() {
       const network = this.networksStore.getNetwork(this.selectedNetwork);
@@ -177,14 +183,14 @@ export default defineComponent({ name: 'AssetActionButtons' ,
     onToggleVisible(name: string) {
       this.$emit('toggleVisible', name);
     },
-    openSoraSwap() {
+    openSwap() {
+      if (!this.showSwapButton) return;
+      if (this.tonSwap) return openTonSwap();
+
       this.$router.push({
-            name: Components.SoraSwap,
-            params: {
-              assetId: this.assetId,
-              reset: '',
-            },
-          });
+        name: Components.SoraSwap,
+        params: { assetId: this.assetId, reset: '' },
+      });
     },
   },
 });

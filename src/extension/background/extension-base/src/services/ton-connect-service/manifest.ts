@@ -62,6 +62,11 @@ function displayName(value: unknown): string | undefined {
   return name.length > 0 ? name.slice(0, MAX_NAME_LENGTH) : undefined;
 }
 
+export function isTonSwapTestnetManifest(manifest: TonConnectManifest): boolean {
+  return manifest.url === TONSWAP_TESTNET_ORIGIN && manifest.name === 'TONSWAP Testnet' &&
+    manifest.iconUrl === `${TONSWAP_TESTNET_ORIGIN}/tonswap-icon-180.png`;
+}
+
 export function readTonConnectManifest(value: unknown, source?: string): TonConnectManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new TonConnectError(CONNECT_ERROR.MANIFEST_CONTENT, 'The app manifest is not a JSON object');
@@ -80,10 +85,7 @@ export function readTonConnectManifest(value: unknown, source?: string): TonConn
   if (terms) manifest.termsOfUseUrl = terms.href;
   if (privacy) manifest.privacyPolicyUrl = privacy.href;
 
-  if (source === TONSWAP_TESTNET_MANIFEST_URL && manifest.url === TONSWAP_TESTNET_ORIGIN &&
-      manifest.name === 'TONSWAP Testnet' && manifest.iconUrl === `${TONSWAP_TESTNET_ORIGIN}/tonswap-icon-180.png`) {
-    manifest.verifiedSource = source;
-  }
+  if (source === TONSWAP_TESTNET_MANIFEST_URL && isTonSwapTestnetManifest(manifest)) manifest.verifiedSource = source;
 
   return manifest;
 }

@@ -14,7 +14,7 @@ import { PROVIDER_ERROR } from '@extension-base/utils/jsonRpc';
 import { siteError } from '@extension-base/utils/siteErrors';
 import { TonProviderError } from '@extension-base/services/ton-provider';
 import TonConnectStore, { type TonConnectSession } from './store';
-import { fetchTonConnectManifest, type TonConnectManifest } from './manifest';
+import { fetchTonConnectManifest, isTonSwapTestnetManifest, type TonConnectManifest } from './manifest';
 import {
   findTonConnectAccount,
   sendTonConnectTransaction,
@@ -120,6 +120,11 @@ function tonSwapIdentity(origin: string, manifest: TonConnectManifest, network: 
     : {};
 }
 
+function needsTonSwapVerification(session: TonConnectSession): boolean {
+  return session.origin === TONSWAP_TESTNET_ORIGIN && session.network === TON_CONNECT_TESTNET &&
+    !session.manifest.verifiedSource && isTonSwapTestnetManifest(session.manifest);
+}
+
 const MAX_PENDING_CONNECTS = 8;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
@@ -137,6 +142,7 @@ export class TonConnectService {
   private readonly pending = new Map<string, PendingConnect>();
   private readonly listeners = new Map<string, Set<(event: TonConnectEvent) => void>>();
   private lastEventId = 0;
+  private tonSwapVerification?: Promise<boolean>;
 
   constructor(
     private readonly state: State,
@@ -195,6 +201,30 @@ export class TonConnectService {
     await this.removeSessions((candidate) => candidate.origin === origin, false);
 
     return undefined;
+  }
+
+  /** Older grants store only display metadata. Establish provenance independently, without renewing the grant. */
+  private async verifySavedOrigin(session: TonConnectSession): Promise<TonConnectSession | undefined> {
+    if (!needsTonSwapVerification(session)) return session;
+
+    this.tonSwapVerification ??= this.fetchManifest(TONSWAP_TESTNET_MANIFEST_URL)
+      .then((manifest) => manifest.verifiedSource === TONSWAP_TESTNET_MANIFEST_URL)
+      .catch(() => false)
+      .finally(() => { this.tonSwapVerification = undefined; });
+
+    // Fetch outside the store lock. A disconnect, replacement or newer request may have won the race.
+    const record = await this.tonSwapVerification
+      ? await this.store.mutateSessions(({ sessions }) => {
+          const current = sessions[session.origin];
+
+          if (current && sameGrant(current, session) && needsTonSwapVerification(current)) {
+            current.manifest.verifiedSource = TONSWAP_TESTNET_MANIFEST_URL;
+          }
+        })
+      : await this.store.readSessions();
+    const saved = record.sessions[session.origin];
+
+    return saved && sameGrant(saved, session) ? saved : undefined;
   }
 
   // -------------------------------------------------------------------------------------------------------------
@@ -288,7 +318,8 @@ export class TonConnectService {
   }
 
   async restoreConnection(origin: string): Promise<TonConnectEvent> {
-    const session = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
+    const existing = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
+    const session = existing && await this.verifySavedOrigin(existing);
 
     if (!session) return this.connectError(CONNECT_ERROR.UNKNOWN_APP, 'The app is not connected');
 
@@ -323,7 +354,9 @@ export class TonConnectService {
 
       id = parsed.id;
 
-      const session = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
+      const existing = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
+      const signing = parsed.method === 'sendTransaction' || parsed.method === 'signData';
+      const session = existing && signing ? await this.verifySavedOrigin(existing) : existing;
 
       if (!session) throw new TonConnectError(RPC_ERROR.UNKNOWN_APP, 'The app is not connected');
 
@@ -331,7 +364,7 @@ export class TonConnectService {
       // read above let two concurrent requests with the same or an older ID both reach the approval queue.
       let consumed = 'gone' as 'ok' | 'stale' | 'gone';
 
-      await this.store.mutateSessions((record) => {
+      const updated = await this.store.mutateSessions((record) => {
         const saved = record.sessions[origin];
 
         if (!saved || !sameGrant(saved, session)) return;
@@ -352,9 +385,9 @@ export class TonConnectService {
 
           return { id, result: {} };
         case 'sendTransaction':
-          return { id, result: await this.queueTransaction(session, parsed.params, signal) };
+          return { id, result: await this.queueTransaction(updated.sessions[origin], parsed.params, signal) };
         case 'signData':
-          return { id, result: await this.queueSignData(session, parsed.params, signal) };
+          return { id, result: await this.queueSignData(updated.sessions[origin], parsed.params, signal) };
         default:
           throw new TonConnectError(RPC_ERROR.METHOD_NOT_SUPPORTED, `Fearless Wallet does not support ${parsed.method}`);
       }

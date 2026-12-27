@@ -744,66 +744,119 @@ describe('TON Connect service: requests', () => {
     expect(send).not.toHaveBeenCalled();
   });
 
-  it.each(['extension', 'standalone'])('verifies a saved TONSWAP grant only after reconnecting on %s', async (client) => {
+  describe('existing TONSWAP Testnet grants', () => {
     const origin = 'https://test.tonswap.org';
     const manifestUrl = origin + '/tonconnect-manifest.json';
     const metadata = { name: 'TONSWAP Testnet', url: origin, iconUrl: origin + '/tonswap-icon-180.png' };
-    const grant = { origin, address: ADDRESS, network: '-3', connectedAt: NOW - 60, manifest: metadata };
-    const { state, handler, provider, store } = setup();
-    const fetchManifest = vi.fn(async (url: string) => {
-      const response = new Response(JSON.stringify(metadata));
-      Object.defineProperty(response, 'url', { value: manifestUrl });
-      return fetchTonConnectManifest(url, async () => response);
-    });
-    const start = () => new TonConnectService(state as never, fetchManifest, () => NOW, store);
-    const web = client === 'standalone';
+    const grant = { origin, address: ADDRESS, network: '-3', connectedAt: NOW - 60, lastRequestId: '40', manifest: metadata };
 
-    async function checkReview(service: TonConnectService, id: string, verified: true | undefined) {
-      const restored = web
-        ? await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })
-        : await service.restoreConnection(origin);
-      expect(restored).toMatchObject({ event: 'connect', payload: { items: [{ address: wallet.address.toRawString(), network: '-3' }] } });
+    async function legacy(options: { site?: string; name?: string } = {}) {
+      const { state, handler, provider, store } = setup();
+      const site = options.site ?? origin;
+      const saved = { ...grant, origin: site, manifest: { ...metadata, name: options.name ?? metadata.name } };
+      const record = readTonConnectSessions({ version: 1, sessions: { [site]: saved } });
+      await store.mutateSessions((current) => Object.assign(current, record));
+      const fetchManifest = vi.fn(async (url: string) => {
+        const response = new Response(JSON.stringify(metadata));
+        Object.defineProperty(response, 'url', { value: manifestUrl });
+        return fetchTonConnectManifest(url, async () => response);
+      });
+      const start = () => new TonConnectService(state as never, fetchManifest, () => NOW, store);
 
-      const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
-      const request = { id, method: 'sendTransaction', params: [JSON.stringify({ network: '-3', messages })] };
-      const controller = new AbortController();
-      const pending = web
-        ? handleTonSwapWeb(service, { method: 'send', params: [request] }, controller.signal)
-        : service.send(origin, request, controller.signal);
-      await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)).toHaveLength(1));
-      const [review] = Object.values(handler.signTonSubject.value);
-      expect(review).toMatchObject({ origin, network: '-3', account: { address: ADDRESS } });
-      expect(review.tonSwapOriginVerified).toBe(verified);
-      controller.abort();
-      expect(await pending).toHaveProperty('error');
-      expect(handler.signTonSubject.value).toEqual({});
+      return { start, fetchManifest, handler, provider, store };
     }
 
-    surface.extension = !web;
-    try {
-      // Earlier wallets saved the same visible identity without a record of the manifest fetch.
-      const legacy = readTonConnectSessions({ version: 1, sessions: { [origin]: grant } });
-      await store.mutateSessions((record) => Object.assign(record, legacy));
+    it.each([
+      ['extension', 'restore'], ['extension', 'send'], ['standalone', 'restore'], ['standalone', 'send'],
+    ])('verifies on %s at first %s without reconnecting or resetting request ids', async (client, first) => {
+      const { start, fetchManifest, handler, provider, store } = await legacy();
+      const web = client === 'standalone';
       const service = start();
-      await checkReview(service, '1', undefined);
-      expect(fetchManifest).not.toHaveBeenCalled();
+      const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+      const request = { id: '41', method: 'sendTransaction', params: [JSON.stringify({ network: '-3', messages })] };
 
-      const request = { manifestUrl, items: [{ name: 'ton_addr', network: '-3' }] };
-      const connected = web
-        ? await handleTonSwapWeb(service, { method: 'connect', params: [2, request] })
-        : await service.connect(origin, 2, request);
-      expect(connected).toMatchObject({ event: 'connect' });
-      expect(fetchManifest).toHaveBeenCalledWith(manifestUrl);
+      surface.extension = !web;
+      try {
+        if (first === 'restore') {
+          const restored = web
+            ? await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })
+            : await service.restoreConnection(origin);
+          expect(restored).toMatchObject({ event: 'connect', payload: { items: [{ address: wallet.address.toRawString(), network: '-3' }] } });
+          expect(fetchManifest).toHaveBeenCalledOnce();
+          expect((await store.readSessions()).sessions[origin]).toMatchObject(grant);
+          expect(await service.send(origin, { ...request, id: '40' })).toHaveProperty('error');
+        }
 
-      const saved = readTonConnectSessions(await store.readSessions());
-      expect(saved.sessions[origin]).toMatchObject(grant);
-      await store.mutateSessions((record) => Object.assign(record, saved));
-      await checkReview(start(), '2', true);
+        const controller = new AbortController();
+        const pending = web
+          ? handleTonSwapWeb(service, { method: 'send', params: [request] }, controller.signal)
+          : service.send(origin, request, controller.signal);
+        await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)).toHaveLength(1));
+        expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({
+          origin, network: '-3', account: { address: ADDRESS }, tonSwapOriginVerified: true,
+        });
+        controller.abort();
+        expect(await pending).toHaveProperty('error');
+        expect(handler.signTonSubject.value).toEqual({});
+        expect(service.numConnectRequests).toBe(0);
+
+        const saved = readTonConnectSessions(await store.readSessions());
+        expect(saved.sessions[origin]).toEqual({ ...grant, lastRequestId: '41', manifest: { ...metadata, verifiedSource: manifestUrl } });
+        await store.mutateSessions((current) => Object.assign(current, saved));
+        expect(await start().restoreConnection(origin)).toMatchObject({ event: 'connect' });
+        expect(fetchManifest).toHaveBeenCalledWith(manifestUrl);
+        expect(fetchManifest).toHaveBeenCalledOnce();
+        expect(provider.sendMessage).not.toHaveBeenCalled();
+      } finally {
+        surface.extension = true;
+      }
+    });
+
+    it.each(['offline', 'redirect', 'mismatch'])('keeps a usable unverified grant when verification fails (%s)', async (failure) => {
+      const { start, fetchManifest, store } = await legacy();
+      fetchManifest.mockImplementationOnce(async (url) => {
+        if (failure === 'offline') throw new Error('offline');
+        const body = failure === 'mismatch' ? { ...metadata, name: 'Other' } : metadata;
+        const response = new Response(JSON.stringify({ ...body, verifiedSource: manifestUrl }));
+        Object.defineProperties(response, { url: { value: url }, redirected: { value: failure === 'redirect' } });
+        return fetchTonConnectManifest(url, async () => response);
+      });
+      expect(await start().restoreConnection(origin)).toMatchObject({ event: 'connect' });
       expect(fetchManifest).toHaveBeenCalledOnce();
-      expect(provider.sendMessage).not.toHaveBeenCalled();
-    } finally {
-      surface.extension = true;
-    }
+      expect((await store.readSessions()).sessions[origin]).toEqual(grant);
+    });
+
+    it('does not look up an unrelated origin or different saved identity', async () => {
+      for (const options of [{ site: origin + '.example' }, { name: 'Other' }]) {
+        const { start, fetchManifest } = await legacy(options);
+        expect(await start().restoreConnection(options.site ?? origin)).toMatchObject({ event: 'connect' });
+        expect(fetchManifest).not.toHaveBeenCalled();
+      }
+    });
+
+    it.each(['disconnect', 'replace', 'advance'])('rechecks the grant after a concurrent %s', async (action) => {
+      const { start, fetchManifest, store } = await legacy();
+      const service = start();
+      let finish!: () => void;
+      const gate = new Promise<void>((resolve) => { finish = resolve; });
+      const fetch = fetchManifest.getMockImplementation()!;
+      fetchManifest.mockImplementation(async (url) => { await gate; return fetch(url); });
+      const pending = Promise.all([service.restoreConnection(origin), service.restoreConnection(origin)]);
+      await vi.waitFor(() => expect(fetchManifest).toHaveBeenCalledOnce());
+      await store.mutateSessions(({ sessions }) => {
+        if (action === 'disconnect') delete sessions[origin];
+        if (action === 'replace') sessions[origin].connectedAt = NOW;
+        if (action === 'advance') sessions[origin].lastRequestId = '99';
+      });
+      finish();
+      const events = await pending;
+      expect(fetchManifest).toHaveBeenCalledOnce();
+      const saved = (await store.readSessions()).sessions[origin];
+      for (const event of events) expect(event.event).toBe(action === 'advance' ? 'connect' : 'connect_error');
+      if (action === 'disconnect') expect(saved).toBeUndefined();
+      if (action === 'replace') expect(saved).toEqual({ ...grant, connectedAt: NOW });
+      if (action === 'advance') expect(saved).toMatchObject({ lastRequestId: '99', manifest: { verifiedSource: manifestUrl } });
+    });
   });
 
   it('keeps the verification result bound to the requesting origin and the latest manifest', async () => {

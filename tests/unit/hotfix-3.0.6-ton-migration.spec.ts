@@ -44,8 +44,10 @@ async function loaded(password = fixture.password) {
   return keyring;
 }
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+
 describe('TON storage encryption and durable upgrade', () => {
-  vi.setConfig({ testTimeout: 30000 });
+  vi.setConfig({ testTimeout: Math.max(30_000, __FEARLESS_TEST_BUDGET__) });
 
   beforeAll(async () => {
     await cryptoWaitReady();

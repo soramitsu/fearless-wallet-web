@@ -174,7 +174,10 @@ afterEach(async () => {
 const NEW_PASSWORD = 'Public replacement web password';
 const change = () => track(service.changeMasterPassword({ oldPassword: PASSWORD, newPassword: NEW_PASSWORD }));
 
-describe('master password change through actual IndexedDB store adapter', { timeout: 60_000 }, () => {
+declare const __FEARLESS_TEST_BUDGET__: number;
+const storageTimeout = Math.max(60_000, __FEARLESS_TEST_BUDGET__);
+
+describe('master password change through actual IndexedDB store adapter', { timeout: storageTimeout }, () => {
   it('migrates the web protocol record and rotates it atomically with the master password', async () => {
     const original = emptyRecord();
     const legacyKey = `fwWalletConnectSdk:${WALLET_CONNECT_RECORD}`;

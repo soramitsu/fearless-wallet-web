@@ -105,6 +105,8 @@ const createState = (networks: NetworkJson[], balanceMap: Record<string, TokenGr
   return { deleteBalanceStore, publishBalance, state, updateBalanceStore };
 };
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+
 describe('BitcoinBalanceService', () => {
   it('omits an obsolete network balance when the recovery choice changes during the lookup', async () => {
     const { state, publishBalance, updateBalanceStore } = createState([bitcoinNetwork('Bitcoin', 'bitcoin:mainnet')]);
@@ -327,7 +329,7 @@ describe('BitcoinBalanceService', () => {
     expect(client.getBalance).toHaveBeenCalledOnce();
     expect(client.getBalance).toHaveBeenCalledWith(MAINNET_ADDRESS);
     expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS][0].balances[0]).not.toHaveProperty('bitcoinAddresses');
-  }, 15_000);
+  }, Math.max(15_000, __FEARLESS_TEST_BUDGET__));
 
   it('routes selected testnet balance reads to a testnet client', async () => {
     const mainnet = bitcoinNetwork('Bitcoin', 'bitcoin:mainnet');

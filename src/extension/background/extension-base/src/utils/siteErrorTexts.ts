@@ -6,8 +6,10 @@ import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
 
 const UNAUTHORIZED = [
   'EVM account is not authorized for this site',
+  'Reconnect the WalletConnect session before signing',
   'Solana account is not authorized',
   'Unauthorized sender',
+  'WalletConnect method was not requested on this network',
   'WalletConnect method, chain and account are not authorized',
 ];
 

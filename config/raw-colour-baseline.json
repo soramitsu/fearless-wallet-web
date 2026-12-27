@@ -718,16 +718,6 @@
       "count": 1
     },
     {
-      "path": "src/screens/walletConnect/WalletConnectAuthDetails.vue",
-      "source": "background-color: #00ee77;",
-      "count": 1
-    },
-    {
-      "path": "src/screens/walletConnect/WalletConnectAuthDetails.vue",
-      "source": "border-bottom-color: rgba(255, 255, 255, 0.1);",
-      "count": 1
-    },
-    {
       "path": "src/screens/walletConnect/WalletConnectAuthItem.vue",
       "source": "color: rgba(0, 238, 119, 1);",
       "count": 1

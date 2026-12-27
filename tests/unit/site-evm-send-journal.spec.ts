@@ -126,7 +126,7 @@ let dapp: Eip155RequestHandler;
 let relay: ReturnType<typeof vi.fn>;
 
 /** Starts the background with the wallet storage there is: at first, and after the browser stopped the worker. */
-function startWorker() {
+function startWorker(withProposal = true) {
   const auth = { isAllowed: true, evmAuthorizedAccount: owner.address, currentEvmNetworkKey: 'Ethereum' };
   const node = new Node();
 
@@ -161,6 +161,10 @@ function startWorker() {
       getSession: (topic: string) => ({
         topic, acknowledged: true, expiry: Math.floor(Date.now() / 1000) + 6_000_000,
         peer: { publicKey: 'public-peer', metadata: { url } },
+        ...(withProposal ? {
+          requiredNamespaces: { eip155: { chains: ['eip155:1'], methods: ['eth_sendTransaction'], events: [] } },
+          optionalNamespaces: {},
+        } : {}),
         namespaces: { eip155: { accounts: [`eip155:1:${owner.address}`], methods: ['eth_sendTransaction'], events: [] } },
       }),
       responseRequest: relay,
@@ -262,6 +266,18 @@ afterEach(() => {
   vi.clearAllTimers();
   vi.useRealTimers();
   vi.restoreAllMocks();
+});
+
+it('blocks a legacy WalletConnect payment before approval or journaling when the proposal is missing', () => {
+  startWorker(false);
+  const event = {
+    id: ++wcId, topic: 'public-topic', params: { chainId: 'eip155:1', request: { method: 'eth_sendTransaction', params: [pay()] } },
+  } as unknown as WcSessionRequestEvent;
+
+  expect(() => dapp.handleRequest(event)).toThrow('Reconnect the WalletConnect session before signing');
+  expect(handler.signWcSubject.value).toHaveLength(0);
+  expect(journal()).toHaveLength(0);
+  expect(chain.sent).toHaveLength(0);
 });
 
 describe.each([

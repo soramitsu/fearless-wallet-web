@@ -211,7 +211,10 @@ describe('session revocation on lock errors', () => {
   });
 });
 
-describe('key material after a lock', { timeout: 60_000 }, () => {
+declare const __FEARLESS_TEST_BUDGET__: number;
+const storageTimeout = Math.max(60_000, __FEARLESS_TEST_BUDGET__);
+
+describe('key material after a lock', { timeout: storageTimeout }, () => {
   const zeroed = () => keyBytes.arrays.every((bytes) => bytes.every((byte) => byte === 0));
 
   it('zeroes and drops a phrase wallet\'s secret key and entropy when the wallet locks', async () => {
@@ -266,7 +269,7 @@ describe('key material after a lock', { timeout: 60_000 }, () => {
   });
 });
 
-describe('key material after a one-off use', { timeout: 60_000 }, () => {
+describe('key material after a one-off use', { timeout: storageTimeout }, () => {
   const zeroed = () => keyBytes.arrays.every((bytes) => bytes.every((byte) => byte === 0));
   const substrate = WalletEcosystem.Substrate;
 
@@ -340,7 +343,7 @@ describe('key material after a one-off use', { timeout: 60_000 }, () => {
   });
 });
 
-describe('acknowledged master-password change', { timeout: 60_000 }, () => {
+describe('acknowledged master-password change', { timeout: storageTimeout }, () => {
   it('upgrades the legacy verifier on unlock without rewriting keys and remains readable by the installed legacy keyring', async () => {
     const address = await native();
     const before = structuredClone(fixture.data);

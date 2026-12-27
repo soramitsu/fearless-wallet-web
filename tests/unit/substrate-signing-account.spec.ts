@@ -58,6 +58,14 @@ beforeEach(() => {
         acknowledged: true,
         expiry: 2000000000,
         peer: { publicKey: 'public-peer' },
+        requiredNamespaces: {},
+        optionalNamespaces: {
+          polkadot: {
+            chains: [`polkadot:${'11'.repeat(16)}`],
+            methods: ['polkadot_signTransaction', 'polkadot_signMessage'],
+            events: [],
+          },
+        },
         namespaces: {
           polkadot: {
             accounts: [`polkadot:${'11'.repeat(16)}:${alice.address}`],

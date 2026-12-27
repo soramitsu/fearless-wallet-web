@@ -6,6 +6,7 @@ import type { NetworkJson } from '@extension-base/types';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type { CrossChainCallAsset, CrossChainCallDestination } from '@/cross-chain/dappCrossChainCalls';
 import type { RetiredDestinationCode } from '@/cross-chain/reviewedRoutes';
+import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { evmMessageBytes } from '@/util/evmMessageBytes';
 import { evmTransaction } from '@/util/evmTransaction';
 import { evmTypedData } from '@/util/evmTypedData';
@@ -14,7 +15,7 @@ import { parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
 export type ReviewRequest = SigningRequest | EvmRequestPayload | SolanaRequestPayload | TonRequestPayload;
 export type ReviewAction = {
   transactionIndex?: number;
-  kind: 'message' | 'transfer' | 'typedData' | 'unknown' | 'crossChain';
+  kind: 'message' | 'transfer' | 'swap' | 'claim' | 'typedData' | 'unknown' | 'crossChain';
   text?: string;
   amount?: string;
   from?: string;
@@ -31,6 +32,9 @@ export type ReviewAction = {
   forwardAmount?: string;
   /** Where a jetton or NFT transfer sends the TON it does not use. */
   returnTo?: string;
+  minimum?: string;
+  pool?: string;
+  expires?: string;
 };
 export type SigningReview = {
   protocol: 'Ethereum' | 'Solana' | 'Substrate' | 'TON';
@@ -235,6 +239,32 @@ const tonForwarding = ({ forwardTon, responseDestination }: { forwardTon: string
   ...(responseDestination ? { returnTo: responseDestination } : {}),
 });
 
+function tonSwapActions(request: TonRequestPayload): ReviewAction[] | undefined {
+  const { tonSwap, messages, validUntil } = request;
+  if (!tonSwap || request.network !== '-3' || request.origin !== TONSWAP_TESTNET_ORIGIN ||
+      messages?.length !== 1 || !validUntil || BigInt(tonSwap.fee) <= 0n) return;
+  const [message] = messages;
+  if (message.deploysContract || !message.bounce) return;
+  const owner = request.account.address;
+  const expires = new Date(validUntil * 1000).toISOString();
+  const attached = tonAmount(message.amount);
+  if (tonSwap.kind === 'claim' && message.kind === 'unknown' && message.opcode === '0x46434c4d') {
+    return [{ kind: 'claim', asset: tonSwap.asset, amount: attached, to: message.to, expires }];
+  }
+  if (tonSwap.kind !== 'swap' || message.kind !== 'jettonTransfer' || !message.jetton) return;
+  const units = (value: string, token: string) => `${formatUnits(BigInt(value), token === 'T3' ? 9 : 6).replace(/\.0$/, '')} ${token}`;
+  return [
+    {
+      kind: 'swap', amount: units(message.jetton.amount, tonSwap.input),
+      minimum: units(tonSwap.minimum, tonSwap.output), pool: tonSwap.pool, to: owner, expires,
+    },
+    {
+      kind: 'transfer', from: owner, to: message.to, amount: attached,
+      forwardAmount: tonAmount(message.jetton.forwardTon), returnTo: owner,
+    },
+  ];
+}
+
 function tonReview(request: TonRequestPayload, result: SigningReview): void {
   result.network = request.network === '-3' ? 'TON Testnet' : 'TON Mainnet';
   result.networkIdentity = request.network ?? '-239';
@@ -258,7 +288,15 @@ function tonReview(request: TonRequestPayload, result: SigningReview): void {
     return;
   }
   if (request.method !== 'sendTransaction' || !request.messages?.length) throw new Error('Missing transaction');
-  // Fees are paid separately from the amounts and are not estimated before the network runs the messages.
+  const actions = tonSwapActions(request);
+  if (actions && request.tonSwap) {
+    result.actions = actions;
+    result.feeKind = 'estimate';
+    result.fee = tonAmount(request.tonSwap.fee);
+    result.blind = false;
+    return;
+  }
+  // Unknown contracts and token units still require raw review.
   result.feeKind = 'unavailable';
   result.actions = request.messages.flatMap((message): ReviewAction[] => {
     const value = tonAmount(message.amount);
@@ -291,8 +329,6 @@ function tonReview(request: TonRequestPayload, result: SigningReview): void {
     if (message.deploysContract) actions.push({ kind: 'unknown', to: message.to });
     return actions;
   });
-  // A jetton amount is in units whose decimals the request does not carry, and other bodies run contract code: only
-  // plain transfers and comments show everything the transaction does.
   result.blind = request.messages.some(
     (message) => !TON_ACTIONS_THAT_SHOW_EVERYTHING.has(message.kind) || message.deploysContract
   );

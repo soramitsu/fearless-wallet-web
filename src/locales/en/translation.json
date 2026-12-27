@@ -1448,6 +1448,7 @@
     "reviewFirst": "Expand the raw data and acknowledge the risk before signing.",
     "rawData": "Show raw data",
     "feeUnavailable": "Fee unavailable",
+    "expires": "Expires",
     "signOnlyFee": "No network submission for this signature. It may authorize later transfers.",
     "maximumFee": "Requested execution fee limit",
     "estimateFee": "Estimated fee",

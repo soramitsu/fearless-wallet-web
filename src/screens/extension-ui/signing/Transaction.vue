@@ -54,7 +54,9 @@
             <p v-if="action.transactionIndex" class="signing-method">
               {{ t('assets.transaction') }} {{ action.transactionIndex }}
             </p>
-            <h2>
+            <h2 v-if="action.kind === 'swap'">{{ t('assets.swap') }}</h2>
+            <h2 v-else-if="action.kind === 'claim'">{{ t('farmingPage.claim') }} · {{ action.asset }}</h2>
+            <h2 v-else>
               {{
                 t(
                   action.kind === 'transfer'
@@ -101,6 +103,14 @@
                 v-if="action.from || action.to || action.asset || action.forwardAmount || action.returnTo"
                 class="signing-fields"
               >
+                <template v-if="action.minimum"
+                  ><dt>{{ t('polkamarktPage.minimumReceived') }}</dt>
+                  <dd dir="ltr">{{ action.minimum }}</dd></template
+                >
+                <template v-if="action.pool"
+                  ><dt>{{ t('pools.pool') }}</dt>
+                  <dd dir="ltr">{{ action.pool }}</dd></template
+                >
                 <template v-if="action.from"
                   ><dt>{{ t('historyDetails.from') }}</dt>
                   <dd dir="ltr">{{ action.from }}</dd></template
@@ -109,7 +119,11 @@
                   ><dt>{{ t('historyDetails.to') }}</dt>
                   <dd dir="ltr">{{ action.to }}</dd></template
                 >
-                <template v-if="action.asset"
+                <template v-if="action.expires"
+                  ><dt>{{ t('signingReview.expires') }}</dt>
+                  <dd dir="ltr"><time :datetime="action.expires">{{ action.expires }}</time></dd></template
+                >
+                <template v-if="action.asset && action.kind !== 'claim'"
                   ><dt>{{ t('crossChainPage.asset') }}</dt>
                   <dd dir="ltr">{{ action.asset }}</dd></template
                 >

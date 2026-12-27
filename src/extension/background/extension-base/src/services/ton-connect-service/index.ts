@@ -33,6 +33,7 @@ import type {
   TonSignDataPreview,
 } from '@extension-base/services/request-service/types';
 import { TON_CONNECT_TESTNET, type TonConnectNetwork } from '@/util/tonConnect/device';
+import { decodeTonSwap } from '@/util/tonConnect/tonSwapReview';
 import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { APP_VERSION, IS_EXTENSION } from '@/consts/global';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
@@ -364,7 +365,9 @@ export class TonConnectService {
   }
 
   private async queueTransaction(session: TonConnectSession, params: unknown[], signal?: AbortSignal): Promise<string> {
-    const transaction = parseSendTransactionParams(params, Address.parse(session.address), this.now(), session.network);
+    const owner = Address.parse(session.address);
+    const transaction = parseSendTransactionParams(params, owner, this.now(), session.network);
+    const tonSwap = decodeTonSwap(session.origin, session.network, owner, transaction);
     const response = await this.state.requestService.tonRequestHandler.queue(
       {
         account: this.accountView(session),
@@ -374,6 +377,7 @@ export class TonConnectService {
         url: session.origin,
         origin: session.origin,
         messages: transaction.messages.map(previewTonMessage),
+        ...(tonSwap && { tonSwap }),
         validUntil: transaction.validUntil,
       },
       { transaction },

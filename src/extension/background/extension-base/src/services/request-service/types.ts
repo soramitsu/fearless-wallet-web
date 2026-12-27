@@ -2,6 +2,7 @@ import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { MobileSigningContext } from '@extension-base/services/wallet-connect-service/mobileSigningContext';
 import type { WalletConnectTransactionRequest } from '@extension-base/services/wallet-connect-service/types';
 import type { Resolver, ResponseSigning } from '@extension-base/background/types/types';
+import type { TonSwapReview } from '@/util/tonConnect/tonSwapReview';
 import type { ParsedSignData, TonConnectTransaction, TonMessagePreview } from '@/util/tonConnect/protocol';
 import type {
   SolanaSignMessageRequest,
@@ -137,6 +138,8 @@ export type TonRequestPayload = {
   url: string;
   origin: string;
   messages?: TonMessagePreview[];
+  /** Only the background decoder can supply this after checking the complete signed body. */
+  tonSwap?: TonSwapReview;
   /** Unix seconds after which the request can no longer be sent. */
   validUntil?: number;
   signData?: TonSignDataPreview;

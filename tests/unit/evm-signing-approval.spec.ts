@@ -95,6 +95,12 @@ beforeEach(() => {
         acknowledged: true,
         expiry: Math.floor(Date.now() / 1000) + 600,
         peer: { publicKey: 'public-peer', metadata: { url } },
+        requiredNamespaces: { eip155: {
+          chains: ['eip155:1'],
+          methods: ['personal_sign', 'eth_sign', 'eth_signTypedData', 'eth_signTypedData_v3', 'eth_signTypedData_v4', 'eth_sendTransaction'],
+          events: [],
+        } },
+        optionalNamespaces: {},
         namespaces: {
           eip155: {
             accounts: [`eip155:1:${address}`],
@@ -126,6 +132,8 @@ function mobileSession(topic: string, accounts = [`eip155:1:${address}`]) {
     acknowledged: true,
     expiry: 2000000000,
     peer: { publicKey: 'public-mobile-peer', metadata: { url } },
+    requiredNamespaces: {},
+    optionalNamespaces: { eip155: { chains: ['eip155:1'], methods: ['personal_sign', 'eth_sendTransaction'], events: [] } },
     namespaces: { eip155: { accounts, methods: ['personal_sign', 'eth_sendTransaction'], events: [] } },
   };
 }

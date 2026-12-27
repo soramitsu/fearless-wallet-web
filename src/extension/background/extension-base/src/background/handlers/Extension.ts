@@ -58,11 +58,8 @@ import {
   assertCrossChainSendAvailable,
   crossChainSendOrigin,
 } from '@extension-base/api/substrate/crossChain';
-import {
-  isProposalExpired,
-  isSupportWalletConnectNamespace,
-  isSupportWalletConnectChain,
-} from '@extension-base/services/wallet-connect-service/utils';
+import { isProposalExpired } from '@extension-base/services/wallet-connect-service/utils';
+import { walletConnectGrant } from '@extension-base/services/wallet-connect-service/sessionGrant';
 import { BasicTxErrorCode, TransferErrorCode } from '@extension-base/background/types/types';
 import {
   type RequestConnectWalletConnect,
@@ -80,11 +77,6 @@ import {
   type RequestRejectWalletConnectNotSupport,
   EIP155_SIGNING_METHODS,
 } from '@extension-base/services/wallet-connect-service/types';
-import {
-  WALLET_CONNECT_EIP155_NAMESPACE,
-  WALLET_CONNECT_POLKADOT_NAMESPACE,
-  walletConnectNamespaceMethods,
-} from '@extension-base/services/wallet-connect-service/consts';
 import {
   findSolanaSigningAccount,
   resolveSolanaSignAndSendTransaction,
@@ -264,7 +256,7 @@ import type {
 import type { RequestUpdateLegacyExposure } from '@extension-base/services/legacy-exposure-service';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
 import type State from '@extension-base/background/handlers/State';
-import type { WcProposalNamespaces, WcSession, WcSessionNamespaces } from '@extension-base/services/wallet-connect-service/protocol/types';
+import type { WcSession } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type { HexString } from '@polkadot/util/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { PolkamarktMutationRequest, PolkamarktQuoteRequest } from '@/defi/polkamarkt/types';
@@ -300,7 +292,6 @@ import { type SwapOptions, WalletEcosystem } from '@/interfaces';
 import { getTabAuthorizationTarget, withErrorLog } from '@/extension/background/extension-base/src/background/helpers';
 import {
   isNativeEVMNetwork,
-  uniqueStringArray,
   getBalanceItem,
 } from '@/extension/background/extension-base/src/background/handlers/utils';
 import { LIQUID_SOURCE_FOR_MARKET } from '@/consts/currencies';
@@ -2986,84 +2977,11 @@ export default class Extension extends FWExtensionBase {
     }
 
     const { id: wcId, params } = request.request;
-    const { requiredNamespaces, optionalNamespaces } = params;
-
-    const availableNamespaces: WcProposalNamespaces = {};
-
-    const namespaces: WcSessionNamespaces = {};
-    const chainInfoMap = this.state.networkService.networkMap;
-    const requiredEntries = Object.entries(requiredNamespaces);
-    const optionalEntries = Object.entries(optionalNamespaces);
-
-    for (const [key, namespace] of requiredEntries) {
-      if (isSupportWalletConnectNamespace(key)) {
-        if (namespace.chains) {
-          const unSupportChains = namespace.chains.filter((chain) => !isSupportWalletConnectChain(chain, chainInfoMap));
-
-          if (unSupportChains.length) return this.refuseWalletConnectProposal(request, 'UNSUPPORTED_CHAINS');
-
-          availableNamespaces[key] = namespace;
-        }
-      } else {
-        return this.refuseWalletConnectProposal(request, 'UNSUPPORTED_NAMESPACE_KEY');
-      }
-    }
-
-    for (const [key, namespace] of optionalEntries) {
-      if (!isSupportWalletConnectNamespace(key)) continue;
-      if (!namespace.chains) continue;
-
-      const supportChains = namespace.chains.filter((chain) => isSupportWalletConnectChain(chain, chainInfoMap)) || [];
-
-      const requiredNameSpace = availableNamespaces[key];
-      const defaultChains: string[] = [];
-
-      if (requiredNameSpace) {
-        const chains = [...(requiredNameSpace.chains || defaultChains), ...(supportChains || defaultChains)];
-        availableNamespaces[key] = {
-          chains,
-          events: requiredNameSpace.events,
-          methods: requiredNameSpace.methods,
-        };
-      } else {
-        if (supportChains.length) {
-          availableNamespaces[key] = {
-            chains: supportChains,
-            events: namespace.events,
-            methods: namespace.methods,
-          };
-        }
-      }
-    }
-
-    // Current dApp SDKs send every namespace as optional, so a proposal can get here without a chain the wallet supports.
-    const availableEntries = Object.entries(availableNamespaces);
-
-    if (!availableEntries.length) return this.refuseWalletConnectProposal(request, 'UNSUPPORTED_CHAINS');
-
-    for (const [key, namespace] of availableEntries) {
-      if (!namespace.chains) continue;
-
-      const accounts: string[] = [];
-
-      const chains = uniqueStringArray(namespace.chains);
-      const substrateAddress = this.state.keyringService.getSubstrateAddress(selectedAccounts[0]);
-
-      chains.forEach((chain) => {
-        if (key === WALLET_CONNECT_EIP155_NAMESPACE) accounts.push(`${chain}:${selectedAccounts[0]}`);
-        else if (key === WALLET_CONNECT_POLKADOT_NAMESPACE) accounts.push(`${chain}:${substrateAddress}`);
-      });
-
-      namespaces[key] = {
-        accounts,
-        // The namespace's own methods, never another namespace's or an optional one the wallet does not answer (the
-        // dApp's provider would send it here instead of answering it). A dApp's SDK refuses a session that leaves out
-        // a required method, so those stay; the approval screen warned about them.
-        methods: uniqueStringArray([...walletConnectNamespaceMethods(key), ...(requiredNamespaces[key]?.methods ?? [])]),
-        events: namespace.events,
-        chains: chains,
-      };
-    }
+    const grant = walletConnectGrant(params, this.state.networkService.networkMap, selectedAccounts[0], () =>
+      this.state.keyringService.getSubstrateAddress(selectedAccounts[0])
+    );
+    if ('error' in grant) return this.refuseWalletConnectProposal(request, grant.error);
+    const { namespaces } = grant;
 
     const result: ResultApproveWalletConnectSession = {
       id: wcId,
@@ -3095,7 +3013,7 @@ export default class Extension extends FWExtensionBase {
   ): Promise<NotificationResponse> {
     if (!isProposalExpired(request.request.params))
       await this.state.walletConnectService.rejectSession(request.request.id, reason).catch(() => console.error('Could not refuse the WalletConnect proposal'));
-    request.reject(new Error('Unsupported chain'));
+    request.reject(new Error(reason === 'UNSUPPORTED_METHODS' ? 'Unsupported method' : 'Unsupported chain'));
 
     return {
       message: 'walletConnect.notifications.unsupportedProposal.message',

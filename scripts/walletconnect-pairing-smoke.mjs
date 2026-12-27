@@ -366,10 +366,11 @@ async function main() {
     const accounts = session.namespaces.eip155?.accounts ?? [];
     step('dApp got the session', { topic: session.topic, accounts, methods: session.namespaces.eip155?.methods });
     assert(accounts.some((item) => item.toLowerCase() === `eip155:1:${account.ethereumAddress}`.toLowerCase()), 'The session does not name the wallet\'s Ethereum account');
-    // A dApp's provider sends the wallet every method the session lists, so the list holds only EVM methods, once each.
+    // Even a supported alias or typed-data variant must be absent unless the dApp asked for it.
     const sessionMethods = session.namespaces.eip155?.methods ?? [];
-    assert(new Set(sessionMethods).size === sessionMethods.length, `The session lists a method twice: ${sessionMethods.join(', ')}`);
-    assert(!sessionMethods.some((method) => !method.startsWith('eth_') && method !== 'personal_sign'), `The session lists a method that is not an EVM signing method: ${sessionMethods.join(', ')}`);
+    const requested = NAMESPACES.eip155.methods;
+    assert(sessionMethods.length === requested.length && requested.every((method) => sessionMethods.includes(method)),
+      `Expected exactly ${requested.join(', ')}. Received ${sessionMethods.join(', ')}`);
     // The wallet signs only in a session the dApp has acknowledged. Its session list is not published again when that
     // happens, so read it afresh.
     let listed = [];

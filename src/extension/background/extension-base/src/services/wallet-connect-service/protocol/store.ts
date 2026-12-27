@@ -133,7 +133,9 @@ export async function importSdkRecords(storage: Pick<KeyValueStorage, 'getItem'>
     if (!key) continue;
     if (!isUsableSession(session, { [session.topic]: key })) continue;
     record.keys[session.topic] = key;
-    record.sessions.push(structuredClone(session) as WcSession);
+    const imported = structuredClone(session) as WcSession;
+    delete imported.scopedPermissions;
+    record.sessions.push(imported);
   }
   for (const pairing of Array.isArray(pairings) ? pairings : []) {
     if (!isObject(pairing) || !isHexKey(pairing.topic)) continue;

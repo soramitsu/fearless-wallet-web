@@ -32,6 +32,8 @@ export type WcProposal = {
   expiry?: number;
   relays: WcRelay[];
   proposer: WcParticipant;
+  /** Local evidence that the original chain keys were retained. Never read from the relay. */
+  scopedPermissions?: boolean;
   requiredNamespaces: WcProposalNamespaces;
   optionalNamespaces: WcProposalNamespaces;
   sessionProperties?: Record<string, string>;
@@ -50,6 +52,10 @@ export type WcSession = {
   /** The public key of the wallet side. When it is `self.publicKey`, Fearless is the wallet in this session. */
   controller: string;
   namespaces: WcSessionNamespaces;
+  /** Derived for session views. Never used to grant access. */
+  requiresReconnect?: boolean;
+  /** Local evidence that the original chain keys were retained. Never read from the relay. */
+  scopedPermissions?: boolean;
   requiredNamespaces: WcProposalNamespaces;
   optionalNamespaces: WcProposalNamespaces;
   sessionProperties?: Record<string, string>;

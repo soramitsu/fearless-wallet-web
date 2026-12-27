@@ -2,6 +2,7 @@ import {
   WALLET_CONNECT_EIP155_NAMESPACE,
   WALLET_CONNECT_POLKADOT_NAMESPACE,
 } from '@extension-base/services/wallet-connect-service/consts';
+import { proposalChains } from '@extension-base/services/wallet-connect-service/protocol/methodScope';
 import { getChainInfoByHalfGenesisHash } from '@extension-base/services/network-service/helpers';
 import type { WcProposalNamespaces, WcSessionNamespaces } from '@extension-base/services/wallet-connect-service/protocol/types';
 import { type ChainData, type SessionProposalNamespaces } from '@/interfaces/walletconnect';
@@ -14,12 +15,13 @@ export const chainNamesFromRequest = (
 ): ChainData[] => {
   const networksStore = useNetworksStore();
   const networks = networksStore.networks;
-  const chains = namespaces[key].chains;
+  const chains = proposalChains(key, namespaces[key]);
+  const family = key.split(':')[0];
   const names: ChainData[] = [];
 
   if (!chains) return names;
 
-  if (key === WALLET_CONNECT_EIP155_NAMESPACE) {
+  if (family === WALLET_CONNECT_EIP155_NAMESPACE) {
     for (const chain of chains) {
       const [, chainId] = chain.split(':');
 
@@ -31,7 +33,7 @@ export const chainNamesFromRequest = (
         break;
       }
     }
-  } else if (key === WALLET_CONNECT_POLKADOT_NAMESPACE) {
+  } else if (family === WALLET_CONNECT_POLKADOT_NAMESPACE) {
     for (const chain of chains) {
       const [, chainId] = chain.split(':');
 

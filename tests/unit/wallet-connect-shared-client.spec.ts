@@ -43,6 +43,8 @@ const metadata = { name: 'Public peer', description: '', url: 'https://public.ex
 const self = { publicKey: 'public-fearless-key', metadata };
 const shared = `0x${'11'.repeat(20)}`;
 const dappSession = {
+  requiredNamespaces: { eip155: { chains: ['eip155:1'], methods: ['personal_sign'], events: [] } },
+  optionalNamespaces: {},
   topic: 'public-dapp-session', controller: self.publicKey, self, peer: { publicKey: 'public-dapp-key', metadata },
   namespaces: { eip155: { accounts: [`eip155:1:0x${'22'.repeat(20)}`], methods: ['personal_sign'], events: [] } },
 } as unknown as WcSession;

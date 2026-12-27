@@ -18,7 +18,7 @@ import { getInternalError, getSdkError } from '@extension-base/services/wallet-c
 import { WALLET_CONNECT_RECORD, SDK_KEYCHAIN, SDK_SESSIONS } from '@extension-base/services/wallet-connect-service/protocol/store';
 import { formatPairingUri, parsePairingUri } from '@extension-base/services/wallet-connect-service/protocol/uri';
 import { VerifyClient } from '@extension-base/services/wallet-connect-service/protocol/verify';
-import { formatJsonRpcRequest, formatJsonRpcResult } from '@extension-base/utils/jsonRpc';
+import { formatJsonRpcError, formatJsonRpcRequest, formatJsonRpcResult } from '@extension-base/utils/jsonRpc';
 import { FakeWalletConnectRelay, memoryStorage, offlineVerify } from './helpers/walletConnectRelay';
 import type { WalletConnectRecord } from '@extension-base/services/wallet-connect-service/protocol/store';
 import type { WcEvent, WcEvents } from '@extension-base/services/wallet-connect-service/protocol/types';
@@ -286,6 +286,41 @@ describe('WalletConnect sessions between a dApp and Fearless', () => {
     expect(dapp.session.values).toEqual([]);
   });
 
+  it('rejects extra methods at settlement and refuses an out-of-scope session request before review', async () => {
+    const wallet = await client('Fearless');
+    const dapp = await client('Public dApp');
+    const { uri, approval } = await dapp.connect(PROPOSAL);
+    const proposal = once(wallet, 'session_proposal');
+    await wallet.pair({ uri });
+    const { id } = await proposal;
+    await expect(wallet.approve({
+      id, namespaces: { eip155: { ...GRANT.eip155, methods: ['personal_sign', 'eth_sign'] } },
+    })).rejects.toThrow('Non conforming namespaces');
+    expect(wallet.session.keys).toEqual([]);
+    const approved = await wallet.approve({ id, namespaces: GRANT });
+    const { topic, namespaces } = await approval();
+    await approved.acknowledged();
+    expect(namespaces).toEqual(GRANT);
+    const offered = vi.fn();
+    wallet.on('session_request', offered);
+    await expect(dapp.request({ topic, chainId: 'eip155:1', request: { method: 'eth_sign', params: [EVM, '0x01'] } }))
+      .rejects.toMatchObject({ code: getSdkError('UNAUTHORIZED_METHOD').code });
+    expect(offered).not.toHaveBeenCalled();
+    expect(memoryStorageOf(wallet).requests).toHaveLength(0);
+  });
+
+  it('refuses an update that adds a signing method outside the original phone proposal', async () => {
+    const fearless = await client('Fearless');
+    const { topic, sessionKey } = await dappSessionWithKeys(fearless);
+    const update = formatJsonRpcRequest('wc_sessionUpdate', {
+      namespaces: { polkadot: { ...DOT_GRANT.polkadot, methods: ['polkadot_signMessage', 'polkadot_signTransaction'] } },
+    });
+    await inject(topic, sessionKey, update);
+    await settle();
+    expect(answeredError(topic, sessionKey, update.id)).toBe(getSdkError('INVALID_UPDATE_REQUEST').code);
+    expect(fearless.session.get(topic).namespaces).toEqual(DOT_GRANT);
+  });
+
   it('tells the dApp when Fearless refuses its proposal', async () => {
     const wallet = await client('Fearless');
     const dapp = await client('Public dApp');
@@ -465,7 +500,7 @@ describe('WalletConnect sessions between a dApp and Fearless', () => {
     const record = original.read<WalletConnectRecord>(WALLET_CONNECT_RECORD)!;
 
     wallet.close();
-    // The same session as SDK 2.x stored it, and nothing of this client's own record.
+    delete record.sessions[0].scopedPermissions;
     const sdk = memoryStorage({
       [SDK_KEYCHAIN]: { [topic]: record.keys[topic], client_ed25519_seed: record.clientSeed, unrelated: 'ignored' },
       [SDK_SESSIONS]: record.sessions,
@@ -473,7 +508,8 @@ describe('WalletConnect sessions between a dApp and Fearless', () => {
     });
     const upgraded = await client('Fearless', sdk);
 
-    expect(upgraded.session.get(topic)).toMatchObject({ topic, acknowledged: true });
+    expect(upgraded.session.get(topic)).toMatchObject({ topic, acknowledged: true, namespaces: GRANT });
+    expect(upgraded.session.get(topic).namespaces.eip155.methods).toEqual(['personal_sign']);
     expect(sdk.read<WalletConnectRecord>(WALLET_CONNECT_RECORD)).toMatchObject({ migratedFromSdk: true, clientSeed: record.clientSeed });
     // SDK records stay where they were, so an older version still finds them.
     expect(sdk.read(SDK_SESSIONS)).toEqual(record.sessions);
@@ -481,6 +517,100 @@ describe('WalletConnect sessions between a dApp and Fearless', () => {
     await expect(
       dapp.request({ topic: session.topic, chainId: 'eip155:1', request: { method: 'personal_sign', params: ['0x01', EVM] } })
     ).resolves.toBe('migrated');
+  });
+
+  it('requires a new proposal for merged history and preserves a reviewed multi-network grant after restart', async () => {
+    const storage = memoryStorage();
+    const wallet = await client('Fearless', storage);
+    const dapp = await client('Public dApp');
+    const chains = ['eip155:1', 'eip155:137'];
+    const namespaces = { eip155: { ...GRANT.eip155, chains, accounts: chains.map((id) => id + ':' + EVM) } };
+    const proposal = { optionalNamespaces: { eip155: { ...PROPOSAL.optionalNamespaces.eip155, chains } } };
+    const legacy = await dapp.connect(proposal);
+    const old = once(wallet, 'session_proposal');
+    await wallet.pair({ uri: legacy.uri });
+    const pending = await old;
+    delete memoryStorageOf(wallet).proposals[0].scopedPermissions;
+    await expect(wallet.approve({ id: pending.id, namespaces })).rejects.toThrow('Non conforming namespaces');
+    await wallet.reject({ id: pending.id, reason: getSdkError('USER_REJECTED') });
+
+    const { uri, approval } = await dapp.connect(proposal);
+    const fresh = once(wallet, 'session_proposal');
+    await wallet.pair({ uri });
+    const approved = await wallet.approve({ id: (await fresh).id, namespaces });
+    expect((await approval()).scopedPermissions).toBe(true);
+    await approved.acknowledged();
+    wallet.close();
+
+    const restored = await client('Fearless', storage);
+    expect(restored.session.get(approved.topic).namespaces).toEqual(namespaces);
+    restored.on('session_request', ({ id, topic }) => void restored.respond({ topic, response: formatJsonRpcResult(id, 'reviewed') }));
+    await expect(dapp.request({
+      topic: approved.topic, chainId: chains[1], request: { method: 'personal_sign', params: ['0x01', EVM] },
+    })).resolves.toBe('reviewed');
+  });
+
+  it.each(['missing', 'merged', 'overbroad'] as const)('requires reconnection for %s history across SDK import and restart', async (kind) => {
+    const wallet = await client('Fearless');
+    const { topic, symKey } = await walletSessionWithKeys(wallet);
+    const session = structuredClone(wallet.session.get(topic));
+    expect(session.scopedPermissions).toBe(true);
+    wallet.close();
+    if (kind === 'missing') Reflect.deleteProperty(session, 'requiredNamespaces');
+    if (kind === 'merged') session.optionalNamespaces.eip155.chains!.push('eip155:137');
+    if (kind === 'overbroad') session.namespaces.eip155.methods.push('eth_sign');
+    const sdk = memoryStorage({ [SDK_KEYCHAIN]: { [topic]: symKey }, [SDK_SESSIONS]: [session] });
+    const upgraded = await client('Fearless', sdk);
+    expect(upgraded.session.values[0].requiresReconnect).toBe(true);
+    upgraded.close();
+    const restarted = await client('Fearless', sdk);
+    expect(restarted.session.get(topic).namespaces.eip155.methods).toEqual([]);
+    expect(memoryStorageOf(restarted).sessions[0].namespaces).toEqual(session.namespaces);
+    expect(memoryStorageOf(restarted).sessions[0].scopedPermissions).toBeUndefined();
+    const offered = vi.fn();
+    restarted.on('session_request', offered);
+    const request = formatJsonRpcRequest('wc_sessionRequest', { chainId: 'eip155:1', request: { method: 'personal_sign', params: [] } });
+    await inject(topic, symKey, request);
+    await vi.waitFor(() => expect(answeredError(topic, symKey, request.id)).toBe(getSdkError('UNAUTHORIZED_METHOD').code), { timeout: 6000 });
+    expect(offered).not.toHaveBeenCalled();
+    expect(memoryStorageOf(restarted).requests).toEqual([]);
+    await restarted.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') });
+    expect(restarted.session.keys).toEqual([]);
+  });
+
+  it('allows rejection but prevents a queued result from leaving a blocked session after restart', async () => {
+    const storage = memoryStorage();
+    const wallet = await client('Fearless', storage);
+    const { topic, symKey } = await walletSessionWithKeys(wallet);
+    const offered = once(wallet, 'session_request');
+    await inject(topic, symKey, formatJsonRpcRequest('wc_sessionRequest', { chainId: 'eip155:1', request: { method: 'personal_sign', params: [] } }));
+    const { id } = await offered;
+    wallet.close();
+    const record = storage.read<WalletConnectRecord>(WALLET_CONNECT_RECORD)!;
+    record.sessions[0].optionalNamespaces = {};
+    await storage.setItem(WALLET_CONNECT_RECORD, record);
+    const restored = await client('Fearless', storage);
+    await expect(restored.respond({ topic, response: formatJsonRpcResult(id, 'stale') })).rejects.toThrow(/Reconnect/);
+    await restored.respond({ topic, response: formatJsonRpcError(id, getSdkError('USER_REJECTED')) });
+    expect(answeredError(topic, symKey, id)).toBe(getSdkError('USER_REJECTED').code);
+    expect(memoryStorageOf(restored).requests).toEqual([]);
+  });
+
+  it('refuses outbound phone signing and cannot repair merged permissions by a session update', async () => {
+    const fearless = await client('Fearless');
+    const { topic, sessionKey } = await dappSessionWithKeys(fearless);
+    const session = memoryStorageOf(fearless).sessions[0];
+    delete session.scopedPermissions;
+    session.optionalNamespaces.polkadot.chains!.push('polkadot:' + '11'.repeat(16));
+    const count = relay.published.length;
+    await expect(fearless.request({ topic, chainId: DOT, request: { method: 'polkadot_signMessage', params: {} } }))
+      .rejects.toMatchObject({ code: getSdkError('UNAUTHORIZED_METHOD').code });
+    expect(relay.published.length).toBe(count);
+    const update = formatJsonRpcRequest('wc_sessionUpdate', { namespaces: DOT_GRANT });
+    await inject(topic, sessionKey, update);
+    await settle();
+    expect(answeredError(topic, sessionKey, update.id)).toBe(getSdkError('INVALID_UPDATE_REQUEST').code);
+    expect(fearless.session.get(topic).requiresReconnect).toBe(true);
   });
 
   it('pairs with a phone wallet as the dApp and takes its update, extension and disconnection', async () => {

@@ -3,21 +3,20 @@
     <WalletConnectHeader v-if="url" :title="title" :url="url" />
 
     <Scroll>
-      <div v-for="({ name, icon, connected }, index) in namespaces" class="network" :key="index">
-        <div class="network__content">
-          <div class="network__name">
-            <ExternalLogo :name="icon" :alt="name" />
-            <span>{{ name }}</span>
-          </div>
-          <div class="network__status">
-            <span>{{ $t('authorize.connected') }}</span>
-            <div class="network__status-indicator" :class="getNetworkStatusClass(connected)"></div>
-          </div>
-        </div>
-      </div>
+      <WalletConnectAccess
+        v-if="request"
+        :key="request.topic"
+        :origin="request.peer.metadata.url"
+        :namespaces="request.namespaces"
+        :networks="networksStore.allNetworks ?? networksStore.networks"
+        :expiry="request.expiry"
+        :pending="request.acknowledged === false"
+        :requires-reconnect="request.requiresReconnect"
+      />
     </Scroll>
 
     <FButton
+      v-if="request"
       class="connect-button"
       width="100%"
       size="big"
@@ -32,9 +31,9 @@
 import { computed, onBeforeMount } from 'vue';
 import { useRoute, useRouter } from 'vue-router';
 import WalletConnectHeader from './WalletConnectHeader.vue';
-import type { ChainData } from '@/interfaces/walletconnect';
+import WalletConnectAccess from './WalletConnectAccess.vue';
 import { useI18n } from '@/locales/useI18n';
-import { transformNamespaces } from '@/util/walletConnect';
+import { useNetworksStore } from '@/stores/networks';
 import { disconnectWalletConnectConnection } from '@/extension/messaging/wallet-connect-requests';
 import { useExtensionStore } from '@/stores/extension';
 
@@ -61,15 +60,7 @@ onBeforeMount(async () => {
 const url = computed(() => request.value?.peer.metadata.url);
 const title = computed(() => t('authorize.connectedTo', { url: request.value?.peer.metadata.name ?? '' }).toString());
 
-const namespaces = computed<ChainData[]>(() => {
-  if (!request.value) return [];
-
-  const namespaces = request.value.namespaces;
-
-  return transformNamespaces(namespaces, false);
-});
-
-const getNetworkStatusClass = (status: boolean) => `network__status-indicator--${status ? 'active' : 'inactive'}`;
+const networksStore = useNetworksStore();
 
 const onWCRemoveuth = async () => {
   await disconnectWalletConnectConnection(topic.value);
@@ -84,57 +75,12 @@ const onWCRemoveuth = async () => {
   justify-content: space-between;
   align-items: center;
   height: 100%;
+  min-height: 0;
+  overflow-wrap: anywhere;
 }
 
 .connect-button {
   margin-top: 16px;
-}
-.network {
-  display: flex;
-  flex-flow: row nowrap;
-  justify-content: space-between;
-  width: 100%;
-
-  &__content {
-    display: flex;
-    flex-flow: row nowrap;
-    justify-content: space-between;
-    flex-grow: 1;
-    border: 1px solid transparent;
-    border-bottom-color: rgba(255, 255, 255, 0.1);
-    margin: 0 16px 0 16px;
-    padding: 16px 0 16px 0;
-  }
-
-  &__name,
-  &__status {
-    display: inline-flex;
-    align-items: center;
-    gap: 6px;
-  }
-
-  &__status {
-    font-size: 0.75rem;
-    color: $gray-color;
-  }
-
-  &__name {
-    font-size: 1em;
-    color: $default-white;
-  }
-
-  &__status-indicator {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-
-    &--active {
-      background-color: #00ee77;
-    }
-
-    &--inactive {
-      background-color: $gray-color;
-    }
-  }
+  flex-shrink: 0;
 }
 </style>

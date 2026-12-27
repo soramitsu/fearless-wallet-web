@@ -292,13 +292,13 @@ describe('incoming Polkadot request boundaries', () => {
     expect(pending()).toHaveLength(0);
   });
 
-  it('accepts a chain-scoped approved namespace and SS58 alias without any proposal grant', async () => {
+  it('accepts a matching chain-scoped proposal and approval with an SS58 alias', async () => {
     const session = sessions[topic];
     session.namespaces = {
-      [chainId]: { ...session.namespaces.polkadot, accounts: [`${chainId}:${encodeAddress(alice.publicKey, 2)}`] },
+      [chainId]: { methods: ['polkadot_signMessage'], events: [], accounts: [`${chainId}:${encodeAddress(alice.publicKey, 2)}`] },
     };
     session.requiredNamespaces = {};
-    session.optionalNamespaces = {};
+    session.optionalNamespaces = { [chainId]: { methods: ['polkadot_signMessage'], events: [] } };
     await dispatch(event({ address: encodeAddress(alice.publicKey, 42) }));
     expect(await approveOnly()).toBe(true);
     await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
@@ -306,6 +306,16 @@ describe('incoming Polkadot request boundaries', () => {
       signatureVerify(wrapBytes('0x68656c6c6f'), respond.mock.calls[0][0].response.result.signature, alice.address)
         .isValid
     ).toBe(true);
+  });
+  it('refuses old grants that cannot demonstrate a matching original method', async () => {
+    sessions[topic].requiredNamespaces = {};
+    expect(() => handler.handleRequest(event())).toThrow(/Reconnect/);
+    expect(pending()).toHaveLength(0);
+  });
+  it('blocks even a requested message if another method in the same saved grant lacks history', () => {
+    sessions[topic].requiredNamespaces.polkadot.methods = ['polkadot_signMessage'];
+    expect(() => handler.handleRequest(event())).toThrow(/Reconnect/);
+    expect(pending()).toHaveLength(0);
   });
   it('signs an approved extrinsic with the matching reviewed genesis', async () => {
     await dispatch(event({ extrinsic: true }));
@@ -551,8 +561,8 @@ describe('live incoming WalletConnect lifecycle', () => {
   });
   it('dispatches approved chain-scoped grants without extending expiry on receipt', async () => {
     const { live, client } = liveService();
-    sessions[topic].requiredNamespaces = {};
-    sessions[topic].optionalNamespaces = {};
+    sessions[topic].requiredNamespaces = { [chainId]: { methods: ['polkadot_signMessage'], events: [] } };
+    sessions[topic].namespaces.polkadot.methods = ['polkadot_signMessage'];
     (live as unknown as { onSessionRequest(value: ReturnType<typeof event>): void }).onSessionRequest(event());
     expect(pending()).toHaveLength(1);
     expect(client.extend).not.toHaveBeenCalled();

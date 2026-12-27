@@ -2,11 +2,13 @@
 // repaired, and nothing beyond the protocol's fields is kept.
 
 import { isHexKey } from './crypto';
+import { chainsOf, methodsWereRequested, proposalChains, scopesForChain } from './methodScope';
 import type {
   WcMetadata,
   WcProposalNamespace,
   WcProposalNamespaces,
   WcRelay,
+  WcSession,
   WcSessionNamespace,
   WcSessionNamespaces,
 } from './types';
@@ -139,6 +141,42 @@ export function readSessionNamespaces(value: unknown): WcSessionNamespaces | und
   return result;
 }
 
+type PermissionHistory = Pick<WcSession, 'namespaces' | 'requiredNamespaces' | 'optionalNamespaces' | 'scopedPermissions' | 'requiresReconnect'>;
+
+// Validate the original topic as a whole. Older clients could merge a set of chain keys into a
+// single family or combine methods from different entries. Filtering the grant loses that evidence.
+export function requiresReconnect(session: PermissionHistory): boolean {
+  if (session.requiresReconnect || !isObject(session.requiredNamespaces) || !isObject(session.optionalNamespaces)) return true;
+  const required = readProposalNamespaces(session.requiredNamespaces);
+  const optional = readProposalNamespaces(session.optionalNamespaces);
+  const grants = readSessionNamespaces(session.namespaces);
+  if (!required || !optional || !grants) return true;
+  // Wire readers default omitted lists to empty. A saved grant must actually contain the lists.
+  for (const entries of [session.requiredNamespaces, session.optionalNamespaces, session.namespaces]) {
+    if (Object.values(entries).some((entry) => !Array.isArray(entry.methods))) return true;
+  }
+  const legacy = session.scopedPermissions !== true;
+  for (const [key, scope] of [...Object.entries(required), ...Object.entries(optional)]) {
+    const chains = proposalChains(key, scope);
+    if (!chains.length || (legacy && new Set(chains).size > 1)) return true;
+    if (chains.some((chain) => key !== chain && key !== chain.split(':')[0])) return true;
+  }
+  if (!methodsWereRequested({ requiredNamespaces: required, optionalNamespaces: optional }, grants)) return true;
+  const seen = new Set<string>();
+  for (const grant of Object.values(grants)) {
+    const chains = chainsOf(grant);
+    if (legacy && chains.length > 1) return true;
+    for (const chain of chains) {
+      if (seen.has(chain)) return true;
+      seen.add(chain);
+      if ((grant.chains && !grant.chains.includes(chain)) || !grant.accounts.some((account) => account.startsWith(chain + ':'))) return true;
+      const scopes = [...scopesForChain(required, chain), ...scopesForChain(optional, chain)];
+      if (!scopes.length || (legacy && !scopes.some((scope) => grant.methods.every((method) => scope.methods.includes(method))))) return true;
+    }
+  }
+  return false;
+}
+
 export function readProperties(value: unknown): Record<string, string> | undefined | false {
   if (value === undefined || value === null) return undefined;
   if (!isObject(value)) return false;
@@ -154,16 +192,14 @@ export function readProperties(value: unknown): Record<string, string> | undefin
 /** Whether the granted namespaces cover everything a proposal required: each required chain, method and event. */
 export function coversRequired(required: WcProposalNamespaces, granted: WcSessionNamespaces): boolean {
   return Object.entries(required).every(([key, need]) => {
-    const grant = granted[key] ?? (isChainId(key) ? granted[key.split(':')[0]] : undefined);
-
-    if (!grant) return false;
-    const chains = need.chains ?? (isChainId(key) ? [key] : []);
-    const grantedChains = new Set([...(grant.chains ?? []), ...grant.accounts.map((account) => account.split(':').slice(0, 2).join(':'))]);
-
-    return (
-      chains.every((chain) => grantedChains.has(chain)) &&
-      need.methods.every((method) => grant.methods.includes(method)) &&
-      need.events.every((event) => grant.events.includes(event))
-    );
+    const chains = proposalChains(key, need);
+    if (!chains.length) return false;
+    return chains.every((chain) => {
+      const grant = granted[chain] ?? granted[chain.split(':')[0]];
+      return !!grant && (!grant.chains || grant.chains.includes(chain)) &&
+        grant.accounts.some((account) => account.startsWith(chain + ':')) &&
+        need.methods.every((method) => grant.methods.includes(method)) &&
+        need.events.every((event) => grant.events.includes(event));
+    });
   });
 }

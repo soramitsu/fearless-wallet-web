@@ -52,6 +52,7 @@ beforeEach(async () => {
   vi.mocked(checkIfDenied).mockResolvedValue(false);
   revision = 0;
   session = {
+    scopedPermissions: true,
     topic: 'public-topic',
     acknowledged: true,
     expiry: Math.floor(Date.now() / 1000) + 600,
@@ -218,6 +219,12 @@ describe('WalletConnect approval revalidates the captured session and network', 
       },
     ],
     [
+      'permission history became ambiguous while waiting',
+      () => {
+        delete session.scopedPermissions;
+      },
+    ],
+    [
       'peer identity changed',
       () => {
         session.peer.publicKey = 'different-peer';
@@ -253,6 +260,13 @@ describe('WalletConnect approval revalidates the captured session and network', 
     await expect(extension.wcRequestApprove({ address, approvalId })).rejects.toThrow();
     expect(state.keyringService.accountExportPrivateKey).not.toHaveBeenCalled();
   });
+  it('requires the original request as well as a live session method at signing time', async () => {
+    const approvalId = await admit();
+    session.requiredNamespaces.eip155.methods = ['eth_sendTransaction'];
+    await expect(extension.wcRequestApprove({ address, approvalId })).rejects.toThrow();
+    expect(state.keyringService.accountExportPrivateKey).not.toHaveBeenCalled();
+  });
+
   it('blocks a deleted session before exporting a key', async () => {
     const approvalId = await admit();
     vi.mocked(state.walletConnectService.getSession).mockImplementation(() => {

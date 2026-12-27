@@ -14,6 +14,7 @@ import { balanceStatusMessages } from './balanceStatusMessages';
 import { walletUpgradeMessages } from './walletUpgradeMessages';
 import { feelMessages } from './feelMessages';
 import { dappSigningMessages } from './dappSigningMessages';
+import { connectionAccessMessages } from './connectionAccessMessages';
 import { irohaConnectMessages } from './irohaConnectMessages';
 import { hashiBridgeMessages } from './hashiBridgeMessages';
 import { accountController } from '@/controllers';
@@ -163,6 +164,7 @@ export const i18n = createI18n({
   nexusKeyMessages,
   solanaTransferMessages,
   dappSigningMessages,
+  connectionAccessMessages,
   irohaConnectMessages,
   hashiBridgeMessages,
 ].forEach((bundle) => {

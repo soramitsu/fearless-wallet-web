@@ -1,5 +1,6 @@
 import { decodeAddress } from '@polkadot/util-crypto';
 import { u8aEq } from '@polkadot/util';
+import { requestedMethods } from './protocol/methodScope';
 import { assertWalletConnectRequestActive } from './requestValidity';
 import { captureSessionSigningContext } from './sessionSigningContext';
 import type { SessionSigningContext } from './sessionSigningContext';
@@ -52,6 +53,8 @@ export function capturePolkadotSigningContext(state: State, event: Event): Polka
     method: snapshot.params.request.method,
     address: payload.address,
   });
+  if (!requestedMethods(state.walletConnectService.getSession(snapshot.topic), session.chainId).has(session.method))
+    throw new Error('WalletConnect method was not requested on this network');
   const requester = origin(session.peer.metadata.url);
   const verified = snapshot.verifyContext?.verified;
   if (

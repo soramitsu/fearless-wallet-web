@@ -67,6 +67,11 @@ beforeEach(async () => {
     acknowledged: true,
     expiry: Math.floor(Date.now() / 1000) + 600,
     peer: { publicKey: 'public-peer', metadata: { name: 'Public mobile wallet', url, icons: [], description: '' } },
+    requiredNamespaces: {},
+    optionalNamespaces: {
+      eip155: { chains: ['eip155:1'], methods: ['personal_sign', 'eth_sendTransaction'], events: [] },
+      polkadot: { chains: [chainId], methods: ['polkadot_signTransaction', 'polkadot_signMessage'], events: [] },
+    },
     namespaces: {
       eip155: {
         accounts: [`eip155:1:${wallet.address}`],
@@ -385,6 +390,12 @@ describe('approved mobile namespace admission', () => {
     expect(send).not.toHaveBeenCalled();
     expect(evm.numEvmSignRequest + substrate.numSubstrateRequests).toBe(0);
   });
+  it('blocks an EVM phone request when the Polkadot permission history is missing', () => {
+    delete session.optionalNamespaces.polkadot;
+    expect(() => captureMobileSigningContext(mobile, {
+      topic, method: 'personal_sign', address: wallet.address, chainId: 'eip155:1',
+    })).toThrow(/Reconnect/);
+  });
   it('accepts chain-specific approved namespaces and a checksum-equivalent EVM identity', () => {
     session.namespaces['eip155:1'] = session.namespaces.eip155;
     delete session.namespaces.eip155;
@@ -393,6 +404,8 @@ describe('approved mobile namespace admission', () => {
     expect(context.identity).toBe(wallet.address.toLowerCase());
   });
   it('accepts SS58 prefix aliases and selects an approved stable raw-message route', () => {
+    session.scopedPermissions = true;
+    session.optionalNamespaces.polkadot.chains = [chainId, 'polkadot:' + '22'.repeat(16)];
     session.namespaces.polkadot.accounts = [
       `polkadot:${'22'.repeat(16)}:${alice.address}`,
       `${chainId}:${encodeAddress(alice.publicKey, 0)}`,

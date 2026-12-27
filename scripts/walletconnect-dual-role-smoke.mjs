@@ -11,12 +11,15 @@
 //   CHROME_BIN=<Chrome for Testing 147> [WALLETCONNECT_REFERENCE_SDK=<dir>] node scripts/walletconnect-dual-role-smoke.mjs \
 //     [--extension dist/extension/chrome] [--out build/reports/walletconnect-pairing-smoke/<time>] [--worker-console] [--keep-going]
 //
+// With --reconnect, exercise legacy permission recovery instead, using the same throwaway Chrome profile.
+// With --upgrade-from <older unpacked directory>, pair and sign with that build before upgrading a disposable
+// copy in place to --extension. This never edits the wallet's stored session history.
 // It needs the network: the wallet reads the registry, and every side uses the public relay (wss://relay.walletconnect.com).
 // The dApps and the mobile wallet run here in Node with their records in memory.
 // `--worker-console` adds the worker's console and its relay frames (method, id and topic) to the report.
 // `--keep-going` records a failed check and runs the rest, to see everything a build gets wrong in one run.
 import { spawn } from 'node:child_process';
-import { randomBytes, scryptSync } from 'node:crypto';
+import { createHash, randomBytes, scryptSync } from 'node:crypto';
 import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
@@ -34,6 +37,7 @@ const option = (name, fallback) => {
   return index >= 0 ? process.argv[index + 1] : fallback;
 };
 const extensionDir = path.resolve(root, option('--extension', 'dist/extension/chrome'));
+const upgradeFrom = option('--upgrade-from');
 const outDir = path.resolve(root, option('--out', `build/reports/walletconnect-pairing-smoke/${new Date().toISOString().replace(/[:.]/g, '-')}`));
 const chromeBinary = process.env.CHROME_BIN;
 const workerConsole = process.argv.includes('--worker-console');
@@ -41,7 +45,7 @@ const keepGoing = process.argv.includes('--keep-going');
 const PORT_EXTENSION = 'fw-fearless-extension';
 const PASSWORD = 'fearless-walletconnect-smoke-password';
 const RELAY_MS = 90_000;
-const NAMESPACES = { eip155: { chains: ['eip155:1'], methods: ['personal_sign', 'eth_sendTransaction'], events: ['accountsChanged', 'chainChanged'] } };
+const NAMESPACES = { eip155: { chains: ['eip155:1'], methods: ['personal_sign'], events: ['accountsChanged', 'chainChanged'] } };
 // The plaintext record the client used to keep. It now seals that record with the wallet password in the accounts
 // store (protocol/vault.ts) and removes the plaintext one.
 const LEGACY_WALLET_CONNECT_RECORD = 'fearless:walletconnect:v1';
@@ -202,12 +206,19 @@ const MESSAGING = `
   true;
 `;
 
-async function openWalletPage(cdp, extensionId) {
+async function openWalletPage(cdp, extensionId, route = '', allowClosed = false) {
   const url = `chrome-extension://${extensionId}/popup.html`;
-  const { targetId } = await cdp.send('Target.createTarget', { url });
+  const { targetId } = await cdp.send('Target.createTarget', { url: url + route });
   const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
   await cdp.send('Runtime.enable', {}, sessionId);
-  await eventually(() => evaluate(cdp, sessionId, `location.href.startsWith(${JSON.stringify(url)}) && document.readyState === 'complete'`), 'the wallet page to load');
+  const state = await eventually(async () => {
+    if (allowClosed) {
+      const { targetInfos } = await cdp.send('Target.getTargets');
+      if (!targetInfos.some((info) => info.targetId === targetId)) return 'closed';
+    }
+    return evaluate(cdp, sessionId, `location.href.startsWith(${JSON.stringify(url)}) && document.readyState === 'complete'`);
+  }, 'the wallet page to load');
+  if (state === 'closed') return undefined;
   await evaluate(cdp, sessionId, MESSAGING);
   return { targetId, sessionId };
 }
@@ -436,15 +447,36 @@ async function enableUnpackedReload(cdp) {
 
 // A new worker on the same storage, as after Chrome ends an idle worker or restarts: the wallet starts locked, and
 // both WalletConnect roles start from what is stored. Extension pages close with the old worker.
-async function restartWorker(cdp, extensionId, page) {
+async function restartWorker(cdp, extensionId, page, beforeUnlock) {
   const before = await workerTarget(cdp, extensionId);
   await evaluate(cdp, page.sessionId, 'setTimeout(() => chrome.runtime.reload(), 0); true');
   await eventually(async () => {
     const { targetInfos } = await cdp.send('Target.getTargets');
     return !targetInfos.some((info) => info.targetId === before.targetId);
   }, 'the old worker to end');
-  const wallet = await openWalletPage(cdp, extensionId);
-  await eventually(() => call(cdp, wallet, 'pri(app.isReady)', null), 'the restarted background to answer');
+  return openRestartedWallet(cdp, extensionId, beforeUnlock);
+}
+
+async function openRestartedWallet(cdp, extensionId, beforeUnlock) {
+  // During an extension update Chrome can close pages created while the new worker registers.
+  await workerTarget(cdp, extensionId);
+  let wallet;
+  await eventually(async () => {
+    if (!wallet) wallet = await openWalletPage(cdp, extensionId, '', true);
+    if (!wallet) return false;
+    try {
+      // A page can outlive the messaging port it opened during installation. Only repeat the
+      // read-only readiness check, never a proposal, signing request or approval.
+      const ready = await within(call(cdp, wallet, 'pri(app.isReady)', null), 10_000);
+      if (ready !== undefined) return ready;
+    } catch (error) {
+      if (!/Session with given id not found|context was destroyed|Cannot find context|Wallet port closed/i.test(error.message)) throw error;
+    }
+    await cdp.send('Target.closeTarget', { targetId: wallet.targetId }).catch(() => undefined);
+    wallet = undefined;
+    return false;
+  }, 'the restarted background to answer');
+  if (beforeUnlock) await beforeUnlock(wallet);
   assert(await call(cdp, wallet, 'pri(keyring.unlock)', { password: PASSWORD }) === true, 'The wallet did not unlock after the restart');
   return wallet;
 }
@@ -460,17 +492,24 @@ async function nextProposal(cdp, wallet, uri, known) {
 
 // A dApp proposes a session and the wallet approves it with its Ethereum account. The wallet signs only in a session
 // the dApp has acknowledged; its session list is not published again when that happens, so it is read afresh.
-async function pairDapp(cdp, wallet, dapp, account, known) {
-  const { uri, approval } = await dapp.client.connect({ requiredNamespaces: NAMESPACES });
+async function pairDapp(cdp, wallet, dapp, account, known, legacy = false) {
+  const requiredNamespaces = legacy
+    ? { eip155: { ...NAMESPACES.eip155, chains: ['eip155:1', 'eip155:137'] } }
+    : NAMESPACES;
+  const { uri, approval } = await dapp.client.connect({ requiredNamespaces });
   const sessionApproved = approval();
   sessionApproved.catch(() => undefined);
   const proposal = await nextProposal(cdp, wallet, uri, known);
   known.push(proposal.id);
-  assert(!Object.hasOwn(dapp.proposals.at(-1), 'expiry'), 'The dApp sent an expiry: this is not the SDK the check is about');
+  const explicitExpiry = legacy && process.argv.includes('--legacy-expiry');
+  assert(Object.hasOwn(dapp.proposals.at(-1), 'expiry') === explicitExpiry, 'Unexpected proposal expiry field');
   const approved = await call(cdp, wallet, 'pri(walletConnect.session.approve)', { id: proposal.id, accounts: [account.ethereumAddress] });
   assert(approved?.status === true, `The wallet did not approve the session: ${JSON.stringify(approved)}`);
   const session = await within(sessionApproved, RELAY_MS);
   assert(session, 'The dApp got no session');
+  const methods = session.namespaces.eip155?.methods ?? [];
+  if (legacy) assert(methods.includes('personal_sign'), 'Legacy grant is missing message signing');
+  else assert(methods.length === 1 && methods[0] === 'personal_sign', `Message-only pairing received ${methods.join(', ')}`);
   const accounts = session.namespaces.eip155?.accounts ?? [];
   assert(accounts.some((item) => item.toLowerCase() === `eip155:1:${account.ethereumAddress}`.toLowerCase()), 'The session does not name the wallet\'s Ethereum account');
   let listed = [];
@@ -527,6 +566,199 @@ async function storedSessions(cdp, wallet) {
   return (openSealedRecord(sealed).sessions ?? []).map(({ topic, peer }) => ({ topic, peer: peer?.metadata?.name }));
 }
 
+// Reproduce earlier stored proposals only in the single-session, disposable profile created by this test.
+// The live dApp keeps its original session throughout the worker restart.
+async function restoreHistoryFixture(cdp, page, topic, kind) {
+  const key = JSON.stringify(SEALED_WALLET_CONNECT_RECORD);
+  const envelope = await evaluate(cdp, page.sessionId, `chrome.storage.local.get(${key}).then(data => data[${key}])`);
+  const { createServer } = await import('vite');
+  const server = await createServer({
+    configFile: false, root, logLevel: 'error',
+    server: { middlewareMode: true, hmr: false, ws: false },
+    optimizeDeps: { noDiscovery: true, include: [] },
+  });
+  try {
+    const { ProtocolKey } = await server.ssrLoadModule('/src/extension/background/extension-base/src/services/wallet-connect-service/protocol/vault.ts');
+    const vault = new ProtocolKey(PASSWORD, envelope.salt);
+    try {
+      const record = JSON.parse(vault.open(envelope));
+      const saved = record.sessions[0];
+      assert(record.sessions.length === 1 && saved.topic === topic && saved.scopedPermissions === true, 'Expected one fresh test session');
+      delete saved.scopedPermissions;
+      // Some SDK versions move required EVM chains into the optional map on the wire.
+      const source = ['requiredNamespaces', 'optionalNamespaces'].find((field) =>
+        saved[field].eip155?.chains?.includes('eip155:1') && saved[field].eip155.methods.includes('personal_sign')
+      );
+      assert(source, 'The reference peer did not send the expected Ethereum proposal');
+      if (kind === 'missing') delete saved[source];
+      else saved[source].eip155.chains.push('eip155:137');
+      const fixture = vault.seal(JSON.stringify(record));
+      await evaluate(cdp, page.sessionId, `chrome.storage.local.set({[${key}]:${JSON.stringify(fixture)}})`);
+    } finally {
+      vault.clear();
+    }
+  } finally {
+    await server.close();
+  }
+}
+
+// A new manifest alone does not prove that Chrome has replaced the cached background worker.
+async function runningBackground(cdp, extensionId) {
+  const { targetId } = await workerTarget(cdp, extensionId);
+  const { sessionId } = await cdp.send('Target.attachToTarget', { targetId, flatten: true });
+  let scriptId;
+  cdp.onEvent(({ method, params, sessionId: from }) => {
+    if (from === sessionId && method === 'Debugger.scriptParsed' && params.url.endsWith('/background-runtime.js')) {
+      scriptId = params.scriptId;
+    }
+  });
+  try {
+    await cdp.send('Debugger.enable', {}, sessionId);
+    await eventually(() => scriptId, 'the running background script');
+    const { scriptSource } = await cdp.send('Debugger.getScriptSource', { scriptId }, sessionId);
+    return createHash('sha256').update(scriptSource).digest('hex');
+  } finally {
+    await cdp.send('Target.detachFromTarget', { sessionId });
+  }
+}
+
+// Chrome ties local data to the extension ID. Keep the public key in both disposable builds.
+async function prepareUpgrade(profile, from) {
+  const manifest = async (dir) => JSON.parse(await fs.readFile(path.join(dir, 'manifest.json'), 'utf8'));
+  const old = await manifest(from);
+  const current = await manifest(extensionDir);
+  assert(old.key && (!current.key || old.key === current.key), 'Mismatched extension identity');
+  assert(old.version.localeCompare(current.version, 'en', { numeric: true }) < 0, 'The upgrade source must be older');
+  const runtimeHash = async (dir) => createHash('sha256').update(await fs.readFile(path.join(dir, 'background-runtime.js'))).digest('hex');
+  const installed = path.join(profile, 'wallet-extension');
+  const next = path.join(profile, 'wallet-next');
+  await fs.cp(from, installed, { recursive: true });
+  await fs.cp(extensionDir, next, { recursive: true });
+  if (!current.key) await fs.writeFile(path.join(next, 'manifest.json'), JSON.stringify({ ...current, key: old.key }));
+  return {
+    installed, from: old.version, to: current.version,
+    oldHash: await runtimeHash(installed), newHash: await runtimeHash(next),
+    async replace() {
+      await fs.rename(installed, path.join(profile, 'wallet-old'));
+      await fs.rename(next, installed);
+    },
+  };
+}
+
+async function verifyReconnect(cdp, extensionId, wallet, dapp, account, step, upgrade) {
+  const known = [];
+  const previous = new Set();
+  const sessions = () => read(cdp, wallet, 'pri(walletConnect.session.subscribe)', null);
+  const kinds = upgrade ? ['upgraded', 'fresh'] : ['missing', 'merged', 'fresh'];
+  for (const kind of kinds) {
+    // 4.2.2 treats a proposal without an explicit expiry as expired. Give only the old proposal
+    // a five-minute lifetime. Leave the new pairing on the reference SDK's normal wire format.
+    const timed = kind === 'upgraded' && process.argv.includes('--legacy-expiry');
+    const codec = timed ? dapp.client.core?.crypto : undefined;
+    assert(!timed || codec, 'Legacy expiry needs the reference SDK');
+    const encode = codec?.encode;
+    if (codec) {
+      codec.encode = (pairing, payload, options) => {
+        if (payload?.method === 'wc_sessionPropose') payload.params.expiry = Math.floor(Date.now() / 1000) + 300;
+        return encode(pairing, payload, options);
+      };
+    }
+    const { session } = await pairDapp(cdp, wallet, dapp, account, known, kind === 'upgraded').finally(() => {
+      if (codec) codec.encode = encode;
+    });
+    assert(!previous.has(session.topic), 'Reconnection reused a prior session');
+    previous.add(session.topic);
+    const { topic } = session;
+    if (kind === 'upgraded') {
+      const afterPairing = process.argv.includes('--upgrade-after-pairing');
+      await step(afterPairing ? 'legacy session settled before upgrade' : 'legacy session signed before upgrade', async () => {
+        const from = await evaluate(cdp, wallet.sessionId, 'chrome.runtime.getManifest().version');
+        const background = await runningBackground(cdp, extensionId);
+        assert(from === upgrade.from && background === upgrade.oldHash, 'Chrome did not load the old release');
+        if (!afterPairing) await signOnWallet(cdp, wallet, dapp, session, account, 'before upgrade');
+        return {
+          from, background, methods: session.namespaces.eip155.methods, chains: session.namespaces.eip155.chains,
+          acknowledged: true, messageVerified: !afterPairing,
+        };
+      });
+      await step('upgrade in the same profile', async () => {
+        cdp = await upgrade.restart();
+        const initial = await runningBackground(cdp, extensionId);
+        // Chrome can start the installed worker from its code cache after a cold restart.
+        // Activate the new package and check its running code before unlocking the wallet.
+        const checkWorker = async () => {
+          assert(await runningBackground(cdp, extensionId) === upgrade.newHash, 'Chrome did not activate the current background worker');
+        };
+        if (initial === upgrade.newHash) {
+          wallet = await openRestartedWallet(cdp, extensionId, checkWorker);
+        } else {
+          assert(initial === upgrade.oldHash, 'Unexpected background worker after the upgrade');
+          wallet = await restartWorker(cdp, extensionId, await openWalletPage(cdp, extensionId), checkWorker);
+        }
+        const to = await evaluate(cdp, wallet.sessionId, 'chrome.runtime.getManifest().version');
+        assert(to === upgrade.to, 'Chrome did not load the current release');
+        return { to, sameExtensionId: true, coldRestart: true, background: upgrade.newHash, initial };
+      });
+    } else {
+      const fixture = kind === 'fresh' ? undefined : (page) => restoreHistoryFixture(cdp, page, topic, kind);
+      wallet = await restartWorker(cdp, extensionId, wallet, fixture);
+    }
+    const restored = await eventually(async () => (await sessions()).find((item) => item.topic === topic),
+      'the restored session after unlocking', RELAY_MS);
+    const methods = restored.namespaces.eip155.methods;
+    if (kind === 'fresh') {
+      await step('fresh message-only grant signed after restart', async () => {
+        assert(!restored.requiresReconnect && methods.length === 1 && methods[0] === 'personal_sign', 'Unexpected fresh grant');
+        await signOnWallet(cdp, wallet, dapp, session, account, 'after reconnect');
+        return { methods, differentTopic: true, messageVerified: true, afterRestart: true };
+      });
+    } else {
+      await step(`${kind} permissions refused before review`, async () => {
+        assert(restored.requiresReconnect && !methods.length, 'Unverified session retained signing access');
+        const code = await within(dapp.client.request({
+          topic, chainId: 'eip155:1',
+          request: { method: 'personal_sign', params: [hexlify(toUtf8Bytes('Fearless reconnect ' + kind)), account.ethereumAddress] },
+        }).then(() => 0, (error) => error.code), RELAY_MS);
+        const pending = await read(cdp, wallet, 'pri(walletConnect.signing.requests.subscribe)', null);
+        assert(!pending.some((item) => item.topic === topic), 'Blocked request reached signing review');
+        assert(code === 3001, `Expected unauthorized method, received ${code}`);
+        return { code, methods, noPrompt: true, afterRestart: true };
+      });
+    }
+    await step(`${kind} session details and disconnect`, async () => {
+      // The initial onboarding fetch can finish after creation of the test wallet.
+      await call(cdp, wallet, 'pri(onboarding.setComplete)', null);
+      assert(!await call(cdp, wallet, 'pri(onboarding.isRequired)', null), 'Test onboarding is incomplete');
+      // Reopen the popup after unlocking so it subscribes to the restored session list.
+      const details = await openWalletPage(cdp, extensionId, '#/wc');
+      const review = 'document.querySelector("[data-testid=walletConnectAccess]")';
+      const row = 'document.querySelector(".auth-content .row-content")';
+      const waitForUi = async (selector, label) => {
+        await eventually(async () => {
+          if (await evaluate(cdp, details.sessionId, `!!${selector}`)) return true;
+          const route = await evaluate(cdp, details.sessionId, 'location.hash.split("?")[0].replace(/[0-9a-f]{32,}/gi, "…")');
+          throw new Error(`Current route ${route}`);
+        }, label, 40_000);
+      };
+      await waitForUi(row, 'the session in the connections list');
+      const labeled = await evaluate(cdp, details.sessionId, `${row}.innerText.includes("Reconnect to sign")`);
+      assert(labeled === (kind !== 'fresh'), 'Incorrect reconnect label');
+      await evaluate(cdp, details.sessionId, `${row}.click(); true`);
+      await waitForUi(review, 'session details');
+      const warning = await evaluate(cdp, details.sessionId, `${review}.innerText.includes("Disconnect and reconnect")`);
+      assert(warning === (kind !== 'fresh'), 'Incorrect reconnect warning');
+      const deleted = new Promise((resolve) => dapp.client.on('session_delete', (event) => {
+        if (event.topic === topic) resolve(true);
+      }));
+      await evaluate(cdp, details.sessionId, 'document.querySelector(".connect-button button:not(:disabled)").click(); true');
+      await eventually(async () => !(await sessions()).some((item) => item.topic === topic), 'the old session to disappear');
+      assert(await within(deleted, RELAY_MS), 'The dApp did not receive the disconnect');
+      await cdp.send('Target.closeTarget', { targetId: details.targetId });
+      return { kind, removed: true };
+    });
+  }
+}
+
 // The reference SDK throws from a timer when it gets a second answer to one of its requests ("emitting ... without any
 // listeners"). Those are recorded and fail the run; anything else still ends it.
 const peerErrors = [];
@@ -543,9 +775,13 @@ async function main() {
   const userDataDir = await fs.mkdtemp(path.join(os.tmpdir(), 'fearless-walletconnect-smoke-'));
   const keyringFields = await loadKeyringFields();
   const stderr = [];
-  const chrome = launchChrome(userDataDir);
-  chrome.stderr.on('data', (chunk) => stderr.push(chunk.toString()));
-  const cdp = new Cdp(chrome);
+  const launch = () => {
+    const browser = launchChrome(userDataDir);
+    browser.stderr.on('data', (chunk) => stderr.push(chunk.toString()));
+    return browser;
+  };
+  let chrome = launch();
+  let cdp = new Cdp(chrome);
   const report = {
     build: extensionDir,
     version: JSON.parse(await fs.readFile(path.join(extensionDir, 'manifest.json'), 'utf8')).version,
@@ -586,7 +822,23 @@ async function main() {
 
   try {
     report.chrome = (await cdp.send('Browser.getVersion')).product;
-    ({ id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: extensionDir }));
+    const upgrade = upgradeFrom ? await prepareUpgrade(userDataDir, path.resolve(upgradeFrom)) : undefined;
+    ({ id: extensionId } = await cdp.send('Extensions.loadUnpacked', { path: upgrade?.installed ?? extensionDir }));
+    if (upgrade) {
+      // Replace the unpacked package with Chrome closed. Keep the same profile, path, ID and dApp.
+      upgrade.restart = async () => {
+        const stopped = new Promise((resolve) => chrome.once('exit', () => resolve(true)));
+        await cdp.send('Browser.close');
+        assert(await within(stopped, 30_000), 'Chrome did not exit before the upgrade');
+        await upgrade.replace();
+        chrome = launch();
+        cdp = new Cdp(chrome);
+        const { id } = await cdp.send('Extensions.loadUnpacked', { path: upgrade.installed });
+        assert(id === extensionId, 'Chrome did not retain the extension ID');
+        await enableUnpackedReload(cdp);
+        return cdp;
+      };
+    }
     await enableUnpackedReload(cdp);
     let wallet = await openWalletPage(cdp, extensionId);
     await eventually(() => call(cdp, wallet, 'pri(app.isReady)', null), 'the background to answer');
@@ -596,6 +848,16 @@ async function main() {
     // WalletConnect's eip155:1 is the registry's Ethereum.
     await call(cdp, wallet, 'pri(networkMap.getSubscription)', null, '(map) => !!map && Object.values(map).some((n) => n.name === "Ethereum" && Number(n.chainId) === 1)');
     report.steps.push({ name: 'wallet created', at: new Date().toISOString(), result: 'passed', ...account });
+
+    if (upgrade || process.argv.includes('--reconnect')) {
+      const dapp = await startPeer('Fearless reconnect smoke dApp');
+      peers.push(dapp);
+      report.peer = dapp.kind;
+      await verifyReconnect(cdp, extensionId, wallet, dapp, account, step, upgrade);
+      assert(!peerErrors.length && !failures.length, 'The reconnect peer reported an error');
+      report.result = 'passed';
+      return;
+    }
 
     const dappA = await startPeer('Fearless WalletConnect smoke dApp A');
     const dappB = await startPeer('Fearless WalletConnect smoke dApp B');

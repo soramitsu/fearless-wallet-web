@@ -6,31 +6,30 @@
             <div class="auth-confirmation">
               <WalletConnectHeader :title="title" :url="url" />
 
-              <ContentForm v-if="isAbleToConnect" class="permissions">
-                <h3 class="list__header">{{ $t('walletConnect.permissions.title') }}</h3>
-                <div class="list">
-                  <div v-for="(item, index) in permissionList" class="list__item" :key="index">
-                    <Icon icon="check" className="permission-icon" iconColor="success" />
-
-                    <span>{{ item }}</span>
-                  </div>
-                </div>
-              </ContentForm>
-
-              <div v-else class="alert">
-                <Alert :headerText="alertContent.header" :message="alertContent.message" sizeText="small" />
-              </div>
-
-              <ContentForm v-if="isAbleToConnect" class="width-100" @click="toggleWalletSelectForm">
-                <div class="wallet">
+              <ContentForm v-if="isAbleToConnect" class="width-100">
+                <button type="button" class="wallet" :disabled="settling" @click="toggleWalletSelectForm">
                   <Icon icon="wallet-logo-transaction" class="wallet__logo" />
 
                   <span class="wallet__name">{{ selectedWalletName }}</span>
                   <span class="wallet__address">{{ cutAddress }}</span>
 
                   <Icon icon="chevron-right" class="wallet__icon" />
-                </div>
+                </button>
               </ContentForm>
+
+              <WalletConnectAccess
+                v-if="isAbleToConnect && request && grant"
+                :key="request.id"
+                :origin="request.url"
+                :proposal="request.request.params"
+                :verified="request.request.verifyContext?.verified"
+                :namespaces="grant"
+                :networks="allNetworks"
+              />
+
+              <div v-else class="alert">
+                <Alert :headerText="alertContent.header" :message="alertContent.message" sizeText="small" />
+              </div>
 
               <ContentForm v-if="isSupportNetwork" class="namespaces-form" :bottomRightCorner="true">
                 <div class="namespaces">
@@ -85,6 +84,8 @@
 import { computed, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { walletConnectNamespaceMethods } from '@extension-base/services/wallet-connect-service/consts';
+import { walletConnectGrant } from '@extension-base/services/wallet-connect-service/sessionGrant';
+import WalletConnectAccess from './WalletConnectAccess.vue';
 import WalletConnectHeader from './WalletConnectHeader.vue';
 import WalletChooseForm from './WalletChooseForm.vue';
 import type { ChainData } from '@/interfaces/walletconnect';
@@ -96,6 +97,7 @@ import { cut } from '@/helpers';
 import { Components } from '@/router/routes';
 import { IS_POPUP } from '@/consts/globalClient';
 import { useExtensionStore } from '@/stores/extension';
+import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
 
@@ -111,11 +113,8 @@ const accountsStore = useAccountsStore();
 const notify = useNotify();
 const { t } = useI18n();
 
-const permissionList = [
-  t('walletConnect.permissions.viewAddress'),
-  t('walletConnect.permissions.viewBalances'),
-  t('walletConnect.permissions.transferAssets'),
-];
+const networksStore = useNetworksStore();
+const allNetworks = computed(() => networksStore.allNetworks ?? networksStore.networks);
 
 const wallets = computed(() => accountsStore.accounts.filter((el) => el.ethereumAddress && !el.isMobile));
 
@@ -125,6 +124,12 @@ const selectedWalletName = computed(
   () => wallets.value.find(({ ethereumAddress }) => ethereumAddress === selectedAddress.value)?.name ?? ''
 );
 const request = computed(() => extensionStore.wcConnectRequests[0]);
+const approval = computed(() => {
+  const wallet = wallets.value.find(({ ethereumAddress }) => ethereumAddress === selectedAddress.value);
+  if (!request.value || !wallet) return;
+  return walletConnectGrant(request.value.request.params, Object.fromEntries(allNetworks.value.entries()), selectedAddress.value, () => wallet.address);
+});
+const grant = computed(() => approval.value && 'namespaces' in approval.value ? approval.value.namespaces : undefined);
 const id = computed(() => request.value?.id);
 const settling = ref(false);
 watch(wallets, (available) => {
@@ -146,7 +151,7 @@ const isSupportAllMethods = computed(() => {
   );
 
   for (const [key, namespace] of [...Object.entries(requiredNamespaces), ...approvedOptionalNamespaces]) {
-    const supported = walletConnectNamespaceMethods(key);
+    const supported = walletConnectNamespaceMethods(key.split(':')[0]);
 
     for (const method of namespace.methods) {
       if (!supported.includes(method)) return false;
@@ -184,11 +189,13 @@ const namespaces = computed<ChainData[]>(() => {
 });
 const isSuitableWalletsExist = computed(() => wallets.value.length !== 0);
 const isSupportNetwork = computed(() => namespaces.value.length !== 0);
-const isAbleToConnect = computed(() => Boolean(request.value && isSupportNetwork.value && isSuitableWalletsExist.value && wallets.value.some(({ ethereumAddress }) => ethereumAddress === selectedAddress.value)));
+const isAbleToConnect = computed(() => Boolean(request.value && grant.value && isSupportNetwork.value && isSuitableWalletsExist.value && wallets.value.some(({ ethereumAddress }) => ethereumAddress === selectedAddress.value)));
 const alertContent = computed(() => {
   return {
     header: 'walletConnect.walletConnectErrorAlertTitle',
-    message: `walletConnect.${!isSuitableWalletsExist.value ? 'noSuitableWallets' : 'requiredNetworkAlert'}`,
+    message: approval.value && 'error' in approval.value && approval.value.error === 'UNSUPPORTED_METHODS'
+      ? 'access.requiredMethod'
+      : `walletConnect.${!isSuitableWalletsExist.value ? 'noSuitableWallets' : 'requiredNetworkAlert'}`,
   };
 });
 
@@ -239,8 +246,14 @@ const onReject = async () => {
 
 <style lang="scss" scoped>
 .wallet {
+  border: 0;
+  background: transparent;
+  text-align: left;
+  font: inherit;
+  &:focus-visible { outline: 2px solid var(--fw-focus); outline-offset: -2px; }
   display: grid;
-  grid-template-columns: 24px max-content 3fr;
+  grid-template-columns: 24px minmax(0, 1fr) 18px;
+  overflow-wrap: anywhere;
   grid-template-rows: 1fr;
   grid-template-areas:
     'logo name chevron'
@@ -285,10 +298,13 @@ const onReject = async () => {
   flex-direction: row;
   gap: 10px;
   width: 100%;
+  flex-shrink: 0;
 }
 
 .scroll__container {
+  flex: 1;
   height: 460px;
+  min-height: 0;
   overflow-y: hidden;
 }
 
@@ -301,7 +317,7 @@ const onReject = async () => {
   align-items: center;
   flex-direction: column;
   gap: 10px;
-  height: 100%;
+  min-height: 100%;
 }
 
 .namespaces-form {
@@ -320,7 +336,7 @@ const onReject = async () => {
 
   &__icons {
     display: flex;
-    flex-flow: row nowrap;
+    flex-flow: row wrap;
     gap: 7px;
   }
 }
@@ -352,7 +368,7 @@ const onReject = async () => {
 }
 
 .alert {
-  width: 500px;
+  width: 100%;
 }
 
 .auth-content {
@@ -362,32 +378,4 @@ const onReject = async () => {
   height: 100%;
 }
 
-.permissions {
-  width: 100%;
-
-  .permission-icon {
-    width: 16px;
-    height: 16px;
-  }
-
-  .list__header {
-    text-align: left;
-    padding: 16px 0 0 16px;
-    font-size: 1em;
-    font-weight: 600;
-    line-height: 24px;
-    color: $default-white;
-  }
-
-  .list__item {
-    display: flex;
-    align-items: flex-start;
-    gap: 9px;
-    padding: 16px;
-    font-size: 0.875em;
-    font-weight: 400;
-    line-height: 19px;
-    color: $grayish-white;
-  }
-}
 </style>

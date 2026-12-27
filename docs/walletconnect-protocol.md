@@ -15,12 +15,22 @@ The client plays both of Fearless's roles with one relay connection and one stor
 A session in which Fearless is the controller is a wallet session. The client refuses signing requests in any other
 session, and namespace updates or extensions from a peer that is not the controller.
 
-A wallet session lists, for each namespace, only the methods Fearless answers there (`walletConnectNamespaceMethods`
-in `consts.ts`), plus any method a dApp still sends as required, which its SDK needs in the session. A dApp's provider
-sends the wallet every method the session lists and answers the others itself or from its node, so an optional method
-Fearless cannot answer stays out: AppKit dApps ask for 24 EVM methods, among them `wallet_getCapabilities`,
-`wallet_watchAsset` and `eth_sendRawTransaction`. The approval screen still warns about every requested method the
-wallet does not answer.
+A wallet session grants only supported signing methods the dApp requested on each network. Two required
+network commands, `wallet_switchEthereumChain` and `wallet_addEthereumChain`, can also appear in a grant.
+Neither authorizes a signature.
+
+## When a session needs reconnection
+
+The wallet and mobile-account roles check the whole session before signing. A missing required or optional
+proposal record, overlapping grants, or a method without an original request blocks signing on every network.
+Older clients could merge networks or method lists. Each legacy proposal entry and grant must refer to one
+chain, and one original entry must account for all the methods in that grant. Explicitly empty proposal maps
+are valid when the other map supplies the evidence.
+
+New proposals carry a local `scopedPermissions` flag into settlement. The client ignores flags supplied by peers
+or imported SDK sessions. New sessions may group equivalent networks after checking the requested methods on
+each one. The stored grant remains intact across restarts, including for a blocked session. Session updates
+cannot clear the block. Disconnect and pair again to review permissions on a new topic.
 
 ## Files
 
@@ -84,3 +94,32 @@ worker was stopped.
   `WALLETCONNECT_REFERENCE_SDK` set to a directory outside this repository where `@walletconnect/sign-client` and
   `@walletconnect/utils` are installed, the peer is the SDK most dApps ship instead. That checks Fearless against what
   real dApps and phone wallets run, without making the SDK part of this repository.
+- For simulated missing and merged history, run `node scripts/walletconnect-dual-role-smoke.mjs --reconnect --extension <directory>`
+  with `CHROME_BIN` pointing to Chrome for Testing. The test creates an isolated profile, pairs over the public relay
+  and restarts the wallet with missing and merged history in its own test record. It checks for a refusal before
+  signing review, the warning in the connection list and details, and the dApp’s receipt of each disconnect.
+  It then pairs again, restarts, and verifies a signature from a session granted only `personal_sign`.
+
+### Upgrade a real session over the live relay
+
+With Chrome for Testing and the external reference SDK configured as above, run this against an unpacked
+release and a newer build.
+
+```sh
+node scripts/walletconnect-dual-role-smoke.mjs --upgrade-from <old-directory> --extension <new-directory>
+```
+
+The old manifest must carry its public extension key. When the new build has no key, the test copies the
+old key into a disposable copy of the new manifest to preserve the extension ID. Both builds run in the
+same temporary Chrome profile. The test pairs the old wallet on Ethereum and Polygon and verifies a message
+signature. It then closes Chrome, replaces the extension files and starts Chrome again. The test checks
+the SHA-256 of the running background script on both versions. If Chrome started from its cached old
+worker, the test reloads the unpacked extension and verifies the new script before unlocking the wallet.
+The original session must refuse signing before review. It checks the list and details warnings and clicks Disconnect. The dApp
+must observe deletion, a fresh topic, a grant limited to `personal_sign` and a valid signature after restart.
+The test never edits the saved session.
+
+For 4.2.2 add `--legacy-expiry` to include a five-minute expiry on the historical SDK proposal.
+The fresh proposal uses the reference peer's default format. To upgrade just after both peers acknowledge
+the old session, use `--upgrade-after-pairing`. This omits the pre-upgrade signature. All post-upgrade
+checks, including the independently verified signature on a fresh topic, still run.

@@ -1,4 +1,6 @@
 import { evmSigningAddress } from '@extension-base/services/request-service/handlers/evmSigningContext';
+import { requestedMethods } from './protocol/methodScope';
+import { requiresReconnect } from './protocol/validation';
 import { assertWalletConnectRequestActive } from './requestValidity';
 import type State from '@extension-base/background/handlers/State';
 import type { WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
@@ -14,8 +16,7 @@ function origin(value: string): string {
   return url.origin;
 }
 
-// Proposal namespaces express what a peer asked for. Only the current approved
-// session namespace can authorize a method and a complete chain/account tuple.
+// The original request limits the live grant. Neither alone can authorize signing.
 export function captureWalletConnectSigningContext(
   state: State,
   event: WcSessionRequestEvent
@@ -36,6 +37,7 @@ export function captureWalletConnectSigningContext(
     session.expiry <= Date.now() / 1000
   )
     throw new Error('WalletConnect session is unavailable or expired');
+  if (requiresReconnect(session)) throw new Error('Reconnect the WalletConnect session before signing');
   const approved = Object.entries(session.namespaces).some(
     ([key, grant]) =>
       (key === 'eip155' || key === chainId) &&
@@ -43,7 +45,7 @@ export function captureWalletConnectSigningContext(
       (!grant.chains || grant.chains.includes(chainId)) &&
       grant.accounts.some((account) => account.toLowerCase() === `${chainId}:${address}`.toLowerCase())
   );
-  if (!approved) throw new Error('WalletConnect method, chain and account are not authorized');
+  if (!approved || !requestedMethods(session, chainId).has(request.method)) throw new Error('WalletConnect method, chain and account are not authorized');
   const requester = origin(session.peer.metadata.url);
   if (!session.peer.publicKey) throw new Error('WalletConnect peer identity is unavailable');
   const verified = event.verifyContext?.verified;

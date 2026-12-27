@@ -183,6 +183,8 @@ function qualifyWcRequest(
     acknowledged: true,
     expiry: Math.floor(Date.now() / 1000) + 600,
     peer: { publicKey: 'public-peer', metadata: { url: 'https://public.example' } },
+    requiredNamespaces: { eip155: { chains: ['eip155:1'], methods: [request.request.params.request.method], events: [] } },
+    optionalNamespaces: {},
     namespaces: {
       eip155: { accounts: [`eip155:1:${address}`], methods: [request.request.params.request.method], events: [] },
     },

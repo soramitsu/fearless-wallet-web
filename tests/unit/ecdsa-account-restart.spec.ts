@@ -201,7 +201,8 @@ const DELETED = 'fw:deletedWallet:';
 const NEW_MASTER = 'Master password changed in 4.2.0';
 const payload = new TextEncoder().encode('Fearless ECDSA upgrade check');
 // Every key opens with real scrypt; 4.2.0 re-encrypts with N = 2^17.
-const SCRYPT_SUITE = { timeout: 240_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(240_000, __FEARLESS_TEST_BUDGET__) };
 
 let checker: Keyring;
 

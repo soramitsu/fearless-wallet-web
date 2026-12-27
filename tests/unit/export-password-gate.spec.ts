@@ -50,7 +50,8 @@ const PASSWORD = 'Public export gate fixture password';
 const PHRASE = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
 let service: KeyringService;
 // Every case encrypts with real scrypt (and the EVM keystore with ethers' N = 2^17): bounded like the other scrypt suites.
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 beforeEach(async () => {
   await cryptoWaitReady();

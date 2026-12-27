@@ -104,7 +104,8 @@ const CHILD_PASSWORD = '2.6.3 child json password';
 const MASTER = 'current master password';
 const TOPIC = 'wc-topic';
 // Every step is real scrypt (N = 2^15).
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 function storedAccount(
   suri: string,

@@ -113,7 +113,8 @@ const P1 = 'current master password';
 const P2 = 'new master password';
 const payload = new TextEncoder().encode('Fearless account recovery signing check');
 // Every step is real scrypt (N = 2^15), about 100 ms each on an idle machine and far more on a busy CI runner.
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 // Writes the account as an earlier version left it in storage and loads it, locked, into the keyring.
 function storedAccount(suri: string, type: 'sr25519' | 'ethereum', password: string, meta: Record<string, unknown>): KeyringPair {

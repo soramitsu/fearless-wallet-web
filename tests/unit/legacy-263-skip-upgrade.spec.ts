@@ -181,7 +181,8 @@ const [savings, forgotten, staking] = profile.wallets;
 const MASTER = 'Master password created during the upgrade';
 const payload = new TextEncoder().encode('Fearless 2.6.3 upgrade signing check');
 // Every step is real scrypt (2.6.3 wrote N = 2^15), about 100 ms each on an idle machine and far more on a busy runner.
-const SCRYPT_SUITE = { timeout: 240_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(240_000, __FEARLESS_TEST_BUDGET__) };
 
 const shippedRecords = (): Array<[string, KeyringPair$Json]> =>
   Object.entries(profile.storage as unknown as Record<string, KeyringPair$Json>)

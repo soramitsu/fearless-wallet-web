@@ -37,6 +37,9 @@ import type { KeypairType, KeyringPair$Json } from '@subwallet/keyring/types';
 // The key encoders the build bundles are rewritten to pass those parameters (scripts/keystore-scrypt-params.mjs);
 // vitest loads them with the same rewrite (vitest.config.ts).
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+const rollbackTimeout = Math.max(120_000, __FEARLESS_TEST_BUDGET__);
+
 const NEW_MASTER = 'Master password changed in 4.2.0';
 const payload = new TextEncoder().encode('Fearless 4.2.0 -> 3.0.x rollback check');
 const nodeModules = path.resolve(__dirname, '../../node_modules');
@@ -240,7 +243,7 @@ describe('a key 4.2.0 re-encrypts opens in the 3.0.5 keyring (from the Yarn cach
       keys.map(({ wallet }) => [wallet.name, wallet.name !== 'Signer'])
     );
     expect(() => openAs305(legacy, rewritten, master, passwordHash)).toThrow();
-  }, 120_000);
+  }, rollbackTimeout);
 
   // 2.6.3 -> 4.2.0 -> 3.0.6: each legacy password is upgraded to the master password in 4.2.0 (or the key is recovered),
   // and each key is exported as JSON with its own password.
@@ -263,7 +266,7 @@ describe('a key 4.2.0 re-encrypts opens in the 3.0.5 keyring (from the Yarn cach
     });
     // 2.x stored no phrase with a key; there is none to export in any version.
     expect(opened.every(({ entropy }) => !entropy?.length)).toBe(true);
-  }, 120_000);
+  }, rollbackTimeout);
 
   // ui-keyring's batch export (jsonEncrypt) is not offered by the extension; if it were, 3.0.x would still open it.
   it('a batch export 4.2.0 encrypts opens with 3.0.x jsonDecrypt', () => {

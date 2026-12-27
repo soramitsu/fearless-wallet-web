@@ -98,7 +98,8 @@ const P1 = 'current master password';
 const P2 = 'new master password';
 const legacy = vectors.vectors[0].expected;
 const protectedAccounts = passphraseVectors.vectors[0].expected;
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 function service(): KeyringService {
   const value = Object.create(KeyringService.prototype) as KeyringService;

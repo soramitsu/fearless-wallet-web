@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Subject } from 'rxjs';
 import {
   KeyringLockService,
-  serviceWorkerKeepAlive,
+  backgroundKeepAlive,
   UNLOCKED_HEARTBEAT_MS,
   type KeepAlive,
 } from '@extension-base/services/keyring-service/KeyringLock';
@@ -11,6 +11,7 @@ import type State from '@extension-base/background/handlers/State';
 import { MIN30 } from '@/consts/time';
 
 const CHROME_MANIFEST = { background: { service_worker: 'background.js', type: 'module' } };
+const FIREFOX_MANIFEST = { manifest_version: 3, background: { scripts: ['background.js'], type: 'module' } };
 const env = vi.hoisted(() => ({
   extension: true,
   manifest: {} as unknown,
@@ -64,7 +65,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-describe('an unlocked wallet in Chrome keeps its worker until the session ends', () => {
+describe('an unlocked wallet keeps its background until the session ends', () => {
   it('calls a local API at unlock and every 20 s, and still locks at the 30-minute deadline', async () => {
     const keepAlive = vi.fn<KeepAlive>(async () => undefined);
     const f = fixture(keepAlive);
@@ -194,12 +195,45 @@ describe('which background gets the heartbeat', () => {
     expect(env.getPlatformInfo).toHaveBeenCalledOnce();
   });
 
-  it("leaves Firefox's event page and the web wallet as they are", () => {
-    expect(serviceWorkerKeepAlive()).toBeTypeOf('function');
-    env.manifest = { background: { scripts: ['background.js'], type: 'module' } };
-    expect(serviceWorkerKeepAlive()).toBeUndefined();
-    env.manifest = CHROME_MANIFEST;
+  it('keeps the Firefox event page alive between approvals without extending the session', async () => {
+    env.manifest = FIREFOX_MANIFEST;
+    const f = fixture();
+    await vi.advanceTimersByTimeAsync(UNLOCKED_HEARTBEAT_MS);
+    expect(env.getPlatformInfo).not.toHaveBeenCalled();
+
+    f.service.setExtensionAutoLockTimeout();
+    // No open wallet page, port traffic or further unlock during the approval gap.
+    await vi.advanceTimersByTimeAsync(70_000);
+    expect(env.getPlatformInfo).toHaveBeenCalledTimes(4);
+    expect(f.password()).not.toBe('');
+
+    await vi.advanceTimersByTimeAsync(MIN30 - 70_000);
+    expect(f.password()).toBe('');
+    expect(f.requestService.cancelSigningRequests).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('stops the Firefox heartbeat immediately on manual lock', async () => {
+    env.manifest = FIREFOX_MANIFEST;
+    const f = fixture();
+    f.service.setExtensionAutoLockTimeout();
+    await settle();
+    f.keyringService.lockKeyring();
+    await vi.advanceTimersByTimeAsync(UNLOCKED_HEARTBEAT_MS * 3);
+    expect(env.getPlatformInfo).toHaveBeenCalledOnce();
+    expect(f.requestService.cancelSigningRequests).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it('skips persistent backgrounds, absent scripts and standalone web', () => {
+    env.manifest = { ...FIREFOX_MANIFEST, manifest_version: 2 };
+    expect(backgroundKeepAlive()).toBeUndefined();
+    env.manifest = { manifest_version: 3, background: { scripts: [] } };
+    expect(backgroundKeepAlive()).toBeUndefined();
+    env.manifest = {};
+    expect(backgroundKeepAlive()).toBeUndefined();
+    env.manifest = FIREFOX_MANIFEST;
     env.extension = false;
-    expect(serviceWorkerKeepAlive()).toBeUndefined();
+    expect(backgroundKeepAlive()).toBeUndefined();
   });
 });

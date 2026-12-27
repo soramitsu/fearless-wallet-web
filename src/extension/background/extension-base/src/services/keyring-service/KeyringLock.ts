@@ -4,22 +4,23 @@ import type State from '@extension-base/background/handlers/State';
 import { IS_EXTENSION } from '@/consts/global';
 import { MIN30 } from '@/consts/time';
 
-/** Chrome ends an idle MV3 service worker 30 s after its last event or extension API call. */
+// Both MV3 backgrounds may be suspended after 30 seconds of inactivity.
 export const UNLOCKED_HEARTBEAT_MS = 20_000;
 
-/** A local extension API call: it resets Chrome's idle timer and opens no connection. */
 export type KeepAlive = () => Promise<unknown>;
 
 /**
- * The unlocked keys live only in the background's memory. Chrome ends its service worker once nothing has called it
- * for 30 s, and with it the keys; Firefox runs the background as an event page with its own lifetime, and the web
- * wallet has no worker to keep.
+ * The unlocked keyring lives only in the background. Firefox can suspend its event page
+ * between approvals even with a port open. getPlatformInfo runs in Firefox's parent
+ * process and resets the idle timer, just as it does for Chrome's service worker.
  */
-export function serviceWorkerKeepAlive(): KeepAlive | undefined {
+export function backgroundKeepAlive(): KeepAlive | undefined {
   if (!IS_EXTENSION) return undefined;
-  const background = chrome?.runtime?.getManifest?.().background as { service_worker?: string } | undefined;
+  const manifest = chrome?.runtime?.getManifest?.();
+  const background = manifest?.background as { service_worker?: string; scripts?: string[] } | undefined;
+  const eventPage = manifest?.manifest_version === 3 && background?.scripts?.length;
 
-  return background?.service_worker ? () => chrome.runtime.getPlatformInfo() : undefined;
+  return background?.service_worker || eventPage ? () => chrome.runtime.getPlatformInfo() : undefined;
 }
 
 export class KeyringLockService extends TimeoutService {
@@ -27,7 +28,7 @@ export class KeyringLockService extends TimeoutService {
   // A lock or a newer session ends the heartbeat of the session before it.
   private session = 0;
 
-  constructor(state: State, private readonly keepAlive = serviceWorkerKeepAlive()) {
+  constructor(state: State, private readonly keepAlive = backgroundKeepAlive()) {
     super(state);
     state.keyringService.setSessionExpiryCheck(() => this.lockIfExpired());
     state.keyringService.lockSubject.subscribe(() => {
@@ -65,10 +66,7 @@ export class KeyringLockService extends TimeoutService {
     return this.deadline !== undefined;
   }
 
-  /**
-   * Keeps Chrome's worker, and the unlocked keys in it, until the session ends, as before the worker could sleep. It
-   * calls a local API and opens nothing: the networks still go quiet once no page or site needs them.
-   */
+  // This local call neither opens network connections nor renews the unlock deadline.
   private keepUnlocked(session: number): void {
     if (!this.keepAlive) return;
     this.lockIfExpired();
@@ -76,7 +74,7 @@ export class KeyringLockService extends TimeoutService {
     if (session !== this.session || this.deadline === undefined || !this.state.keyringService.getPassword()) return;
     Promise.resolve().then(this.keepAlive).catch(() => {
       if (session !== this.session) return;
-      // Chrome may now end the worker at any moment: lock at once rather than at an unknown time.
+      // If the browser can suspend the background at any moment, lock immediately.
       // The browser's error text can name extension paths, so only a fixed line is logged.
       console.error('Could not keep the unlocked wallet');
       this.state.keyringService.lockKeyring();

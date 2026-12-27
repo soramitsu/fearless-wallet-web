@@ -126,6 +126,7 @@ const props = withDefaults(
     syncProgress?: { done: number; failed: number; total: number };
     /** A single wallet can swap; All wallets asks for a wallet first. */
     showSwap: boolean;
+    tonSwap?: boolean;
     showSend?: boolean;
     /** False for a recovery-only wallet: nothing new should be sent to it. */
     showReceive?: boolean;
@@ -295,7 +296,13 @@ const actions = computed<RoundAction[]>(() =>
       label: t('walletHome.receive'),
       aria: t('walletHome.receiveAria'),
     },
-    props.showSwap && { id: 'swap', icon: 'polkaswap', testId: 'heroSwap', label: t('portfolioDashboard.actions.swap'), aria: t('portfolioDashboard.actions.swapAria') }
+    props.showSwap && {
+      id: 'swap',
+      icon: props.tonSwap ? 'swap' : 'polkaswap',
+      testId: 'heroSwap',
+      label: t('portfolioDashboard.actions.swap'),
+      aria: props.tonSwap ? t('portfolioDashboard.actions.tonSwapAria') : t('portfolioDashboard.actions.swapAria'),
+    }
   ).filter((action): action is RoundAction => Boolean(action))
 );
 

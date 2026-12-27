@@ -44,7 +44,7 @@ const en = {
     otherDetail: 'Other: {names}',
     selected: 'Highlighted',
   },
-  actions: { swap: 'Swap', swapAria: 'Swap on Polkaswap' },
+  actions: { swap: 'Swap', swapAria: 'Swap on Polkaswap', tonSwapAria: 'Swap on TONSWAP Testnet' },
   rows: {
     networks: '1 network | {count} networks',
     holdings: '1 holding | {count} holdings',
@@ -225,7 +225,7 @@ const ru: typeof en = {
     otherDetail: 'Другое: {names}',
     selected: 'Выделено',
   },
-  actions: { swap: 'Обмен', swapAria: 'Обмен в Polkaswap' },
+  actions: { swap: 'Обмен', swapAria: 'Обмен в Polkaswap', tonSwapAria: 'Обмен в тестовой сети TONSWAP' },
   rows: {
     networks: '1 сеть | Сетей: {count}',
     holdings: '1 позиция | Позиций: {count}',

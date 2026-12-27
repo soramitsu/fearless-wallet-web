@@ -14,6 +14,7 @@
       :syncProgress="heroSyncProgress"
       :showSend="true"
       :showReceive="singleWallet ? receiveAvailable : anyWalletTakesFunds"
+      :tonSwap="tonTestnetSelected"
       :showSwap="swapNetworkAvailable && (singleWallet ? swapAvailable : anyWalletTakesFunds)"
       @openFiats="$emit('openFiats')"
       @openCounting="countingOpen = true"

@@ -59,6 +59,18 @@ describe('the portfolio hero', () => {
     expect(caption).toBe('Showing Ethereum · $1,620.00 · Balance update failed · Pool stakes not included');
   });
 
+  it('keeps the swap name and icon in sync when switching networks', async () => {
+    const wrapper = hero({ tonSwap: true });
+    const swap = () => wrapper.get('[data-testid="heroSwap"]');
+    expect(swap().attributes('aria-label')).toBe('Swap on TONSWAP Testnet');
+    expect(swap().get('icon-stub').attributes('icon')).toBe('swap');
+    await swap().trigger('click');
+    expect(wrapper.emitted('swap')).toHaveLength(1);
+    await wrapper.setProps({ tonSwap: false });
+    expect(swap().attributes('aria-label')).toBe('Swap on Polkaswap');
+    expect(swap().get('icon-stub').attributes('icon')).toBe('polkaswap');
+  });
+
   it('puts Send, Receive and Swap in one row under the balance, as Exodus does', async () => {
     const wrapper = hero();
     const actions = wrapper.get('[data-testid="heroActions"]');

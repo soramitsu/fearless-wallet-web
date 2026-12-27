@@ -21,7 +21,7 @@ vi.mock('@/extension/messaging', () => ({ updateCurrentAccount: boundary.updateA
 vi.mock('@/portfolio/refreshBalances', () => ({ refreshWalletBalancesWithin: boundary.discover }));
 vi.mock('@/consts/global', async original => ({ ...await original<typeof import('@/consts/global')>(), IS_EXTENSION: true }));
 vi.mock('@/util/walletRecoveryPolicy', () => ({ isSelectedWalletRecoveryOnly: (_accounts: unknown, address: string) => boundary.recoveryOnly.has(address) }));
-vi.mock('@/screens/portfolio/PortfolioHero.vue', () => ({ default: { name: 'PortfolioHero', props: ['total', 'changeAmount', 'changePercent', 'caption', 'hiddenCount', 'unpricedCount', 'unavailableCount', 'poolStakesExcluded', 'loading', 'showSwap', 'showSend', 'showReceive'], template: '<div />' } }));
+vi.mock('@/screens/portfolio/PortfolioHero.vue', () => ({ default: { name: 'PortfolioHero', props: ['total', 'changeAmount', 'changePercent', 'caption', 'hiddenCount', 'unpricedCount', 'unavailableCount', 'poolStakesExcluded', 'loading', 'showSwap', 'tonSwap', 'showSend', 'showReceive'], template: '<div />' } }));
 vi.mock('@/screens/portfolio/PortfolioAllWallets.vue', () => ({ default: { name: 'PortfolioAllWallets', props: ['focus', 'activeKey', 'slotOf', 'lens'], template: '<div />' } }));
 vi.mock('@/screens/portfolio/PortfolioCountingSheet.vue', () => ({ default: { name: 'PortfolioCountingSheet', props: ['allWallets'], template: '<div />' } }));
 vi.mock('@/screens/portfolio/PortfolioSyncSheet.vue', () => ({ default: { name: 'PortfolioSyncSheet', props: ['refreshing'], template: '<div />' } }));
@@ -96,7 +96,7 @@ describe('portfolio dashboard orchestration', () => {
       disabled: false, assets: [{ id: TON_ID, isNative: true, precision: 9 }] });
     try {
       const wrapper = form({ summaryInput: { networks: [network] } });
-      expect(hero(wrapper).props('showSwap')).toBe(true);
+      expect(hero(wrapper).props()).toMatchObject({ showSwap: true, tonSwap: true });
       hero(wrapper).vm.$emit('swap');
       await wrapper.setProps({ swapAvailable: false });
       hero(wrapper).vm.$emit('swap');

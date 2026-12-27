@@ -61,7 +61,11 @@ export async function startWallet(
       (async () => {
         await prepare();
         const application = await load();
-        if (!expired) await application.mountApplication();
+        if (expired) return;
+        // Routing can finish after the timeout has offered recovery. Only a successful
+        // mount may dismiss that notice, without reloading or mounting a second time.
+        await application.mountApplication();
+        surface.remove();
       })(),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
@@ -70,7 +74,6 @@ export async function startWallet(
         }, timeoutMs);
       }),
     ]);
-    surface.remove();
   } catch (error) {
     console.error('Wallet initialization failed');
     expired = true;

@@ -1,5 +1,5 @@
 import type { TonConnectEvent, TonConnectService, TonConnectWalletResponse } from '.';
-import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
+import { TONSWAP_TESTNET_MANIFEST_URL as manifestUrl, TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { parseAppRequest, TON_CONNECT_PROTOCOL_VERSION, TON_CONNECT_TESTNET } from '@/util/tonConnect/protocol';
 
 export type TonSwapWebRequest = {
@@ -7,8 +7,6 @@ export type TonSwapWebRequest = {
   params: unknown[];
   cancelId?: string;
 };
-
-const manifestUrl = `${TONSWAP_TESTNET_ORIGIN}/tonconnect-manifest.json`;
 
 // The standalone wallet has its own entry in TONSWAP's picker and does not offer signing arbitrary data.
 function webEvent(event: TonConnectEvent): TonConnectEvent {

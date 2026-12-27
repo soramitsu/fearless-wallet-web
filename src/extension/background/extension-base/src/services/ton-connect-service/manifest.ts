@@ -1,3 +1,4 @@
+import { TONSWAP_TESTNET_MANIFEST_URL, TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { CONNECT_ERROR, TonConnectError } from '@/util/tonConnect/protocol';
 
 /** The dApp metadata a connect prompt shows (spec/manifest.md). It names the app; it never decides the signing domain. */
@@ -7,6 +8,8 @@ export type TonConnectManifest = {
   iconUrl: string;
   termsOfUseUrl?: string;
   privacyPolicyUrl?: string;
+  /** Set by the wallet for a direct fetch of the pinned manifest. Never read from the JSON body. */
+  verifiedSource?: typeof TONSWAP_TESTNET_MANIFEST_URL;
 };
 
 const MAX_MANIFEST_BYTES = 64 * 1024;
@@ -59,7 +62,7 @@ function displayName(value: unknown): string | undefined {
   return name.length > 0 ? name.slice(0, MAX_NAME_LENGTH) : undefined;
 }
 
-export function readTonConnectManifest(value: unknown): TonConnectManifest {
+export function readTonConnectManifest(value: unknown, source?: string): TonConnectManifest {
   if (!value || typeof value !== 'object' || Array.isArray(value))
     throw new TonConnectError(CONNECT_ERROR.MANIFEST_CONTENT, 'The app manifest is not a JSON object');
 
@@ -76,6 +79,11 @@ export function readTonConnectManifest(value: unknown): TonConnectManifest {
 
   if (terms) manifest.termsOfUseUrl = terms.href;
   if (privacy) manifest.privacyPolicyUrl = privacy.href;
+
+  if (source === TONSWAP_TESTNET_MANIFEST_URL && manifest.url === TONSWAP_TESTNET_ORIGIN &&
+      manifest.name === 'TONSWAP Testnet' && manifest.iconUrl === `${TONSWAP_TESTNET_ORIGIN}/tonswap-icon-180.png`) {
+    manifest.verifiedSource = source;
+  }
 
   return manifest;
 }
@@ -167,7 +175,8 @@ export async function fetchTonConnectManifest(
       throw new TonConnectError(CONNECT_ERROR.MANIFEST_CONTENT, 'The app manifest is not valid JSON');
     }
 
-    return readTonConnectManifest(parsed);
+    const source = !response.redirected && response.url === manifestUrl ? manifestUrl : undefined;
+    return readTonConnectManifest(parsed, source);
   } finally {
     clearTimeout(timer);
   }

@@ -140,6 +140,8 @@ export type TonRequestPayload = {
   messages?: TonMessagePreview[];
   /** Only the background decoder can supply this after checking the complete signed body. */
   tonSwap?: TonSwapReview;
+  /** Verified by the background for this specific site and network, independently of transaction decoding. */
+  tonSwapOriginVerified?: true;
   /** Unix seconds after which the request can no longer be sent. */
   validUntil?: number;
   signData?: TonSignDataPreview;

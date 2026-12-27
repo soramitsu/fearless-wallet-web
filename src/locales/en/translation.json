@@ -1457,6 +1457,7 @@
     "tonForwardAmount": "Passed on to the recipient",
     "tonReturnTo": "Unused TON returns to",
     "typedData": "Structured message",
+    "verifiedOrigin": "Verified origin",
     "flagged": "Flagged as phishing",
     "checking": "Checking requester…",
     "signed": "Signed for {origin}",

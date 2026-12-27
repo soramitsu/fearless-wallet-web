@@ -24,15 +24,7 @@
               ><span>{{ requester.after }}</span>
             </p>
             <p class="ton-connect__status" :class="{ 'ton-connect__status--flagged': siteStatus === 'flagged' }" role="status">
-              {{
-                t(
-                  siteStatus === 'checking'
-                    ? 'signingReview.checking'
-                    : siteStatus === 'flagged'
-                      ? 'signingReview.flagged'
-                      : 'portfolioPage.unverified'
-                )
-              }}
+              {{ t(siteStatusLabels[siteStatus]) }}
             </p>
           </div>
         </section>
@@ -110,7 +102,7 @@
 <script lang="ts" setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { checkIfDenied } from '@polkadot/phishing';
+import { checkSiteStatus, siteStatusLabels, type SiteStatus } from '../signing/siteStatus';
 import { signingRequester } from '../signing/requester';
 import WalletInfo from '../signing/WalletInfo.vue';
 import { useI18n } from '@/locales/useI18n';
@@ -137,7 +129,7 @@ const pending = ref<'approve' | 'reject' | null>(null);
 const actionError = ref(false);
 const actionErrorElement = ref<HTMLElement | null>(null);
 const iconFailed = ref(false);
-const siteStatus = ref<'checking' | 'flagged' | 'unverified'>('checking');
+const siteStatus = ref<SiteStatus>('checking');
 let active = true;
 let checkGeneration = 0;
 
@@ -163,7 +155,8 @@ const cannotApprove = computed(
   () =>
     !!pending.value ||
     paused.value ||
-    siteStatus.value !== 'unverified' ||
+    siteStatus.value === 'checking' ||
+    siteStatus.value === 'flagged' ||
     !request.value?.accounts.some(({ address }) => address === selected.value)
 );
 
@@ -174,14 +167,11 @@ const checkSite = async () => {
   siteStatus.value = 'checking';
   if (!captured) return;
 
-  let denied = false;
-
-  try {
-    denied = await checkIfDenied(captured.origin);
-  } catch {
-    /* Unverified is not an assurance of trust. */
-  }
-  if (active && generation === checkGeneration) siteStatus.value = denied ? 'flagged' : 'unverified';
+  const status = await checkSiteStatus(
+    captured.origin,
+    captured.tonSwapOriginVerified === true && captured.manifestMatchesOrigin
+  );
+  if (active && generation === checkGeneration) siteStatus.value = status;
 };
 
 const leaveEmpty = () => {

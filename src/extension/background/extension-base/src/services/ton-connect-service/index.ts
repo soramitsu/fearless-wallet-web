@@ -34,7 +34,7 @@ import type {
 } from '@extension-base/services/request-service/types';
 import { TON_CONNECT_TESTNET, type TonConnectNetwork } from '@/util/tonConnect/device';
 import { decodeTonSwap } from '@/util/tonConnect/tonSwapReview';
-import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
+import { TONSWAP_TESTNET_MANIFEST_URL, TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { APP_VERSION, IS_EXTENSION } from '@/consts/global';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { assertWalletAllowsNormalUse } from '@/util/walletRecoveryPolicy';
@@ -81,6 +81,8 @@ export type TonConnectApprovalRequest = {
   manifest: TonConnectManifest;
   /** The manifest's app URL is on the page's own host. */
   manifestMatchesOrigin: boolean;
+  /** The browser origin matches the wallet-verified testnet manifest. */
+  tonSwapOriginVerified?: true;
   /** The page asks for a `ton_proof` signature bound to this domain. */
   proofDomain?: string;
   accounts: TonConnectAccount[];
@@ -108,6 +110,15 @@ type PendingConnect = TonConnectApprovalRequest & {
 /** Same grant: a reconnect or a new approval in between replaces it even when the address is the same. */
 const sameGrant = (a: TonConnectSession, b: TonConnectSession) =>
   a.address === b.address && (a.network ?? '-239') === (b.network ?? '-239') && a.connectedAt === b.connectedAt;
+
+// The page origin comes from the browser bridge, never from manifest metadata or RPC arguments.
+// The connection prompt for this origin offers only testnet. Signing also checks the saved grant.
+function tonSwapIdentity(origin: string, manifest: TonConnectManifest, network: string | undefined) {
+  return origin === TONSWAP_TESTNET_ORIGIN && network === TON_CONNECT_TESTNET &&
+    manifest.verifiedSource === TONSWAP_TESTNET_MANIFEST_URL
+    ? { tonSwapOriginVerified: true as const }
+    : {};
+}
 
 const MAX_PENDING_CONNECTS = 8;
 
@@ -373,6 +384,7 @@ export class TonConnectService {
         account: this.accountView(session),
         network: session.network ?? '-239',
         appName: session.manifest.name,
+        ...tonSwapIdentity(session.origin, session.manifest, session.network),
         method: 'sendTransaction',
         url: session.origin,
         origin: session.origin,
@@ -398,6 +410,7 @@ export class TonConnectService {
         account: this.accountView(session),
         network: session.network ?? '-239',
         appName: session.manifest.name,
+        ...tonSwapIdentity(session.origin, session.manifest, session.network),
         method: 'signData',
         url: session.origin,
         origin: session.origin,
@@ -708,6 +721,7 @@ function publicRequest(pending: PendingConnect): TonConnectApprovalRequest {
     origin: pending.origin,
     manifest: pending.manifest,
     manifestMatchesOrigin: pending.manifestMatchesOrigin,
+    ...tonSwapIdentity(pending.origin, pending.manifest, pending.request.addressItem.network ?? TON_CONNECT_TESTNET),
     proofDomain: pending.proofDomain,
     accounts: pending.accounts,
     defaultAddress: pending.defaultAddress,

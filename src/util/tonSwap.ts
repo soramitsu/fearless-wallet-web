@@ -3,6 +3,7 @@ import { APP_VERSION, IS_EXTENSION } from '@/consts/global';
 import { TON_ID } from '@/consts/currencies';
 
 export const TONSWAP_TESTNET_ORIGIN = 'https://test.tonswap.org';
+export const TONSWAP_TESTNET_MANIFEST_URL = `${TONSWAP_TESTNET_ORIGIN}/tonconnect-manifest.json`;
 export const TONSWAP_TESTNET_URL = `${TONSWAP_TESTNET_ORIGIN}/swap`;
 
 // Both TON networks use the same asset id. Only the registry's testnet row can offer this route.

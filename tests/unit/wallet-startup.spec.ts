@@ -62,6 +62,25 @@ describe('wallet startup recovery', () => {
     expect(document.querySelector('[role="alert"] button')).not.toBeNull();
     expect(vi.getTimerCount()).toBe(0);
   });
+  it.each(['resolves', 'rejects'])('keeps the recovery action until an in-progress mount succeeds (%s)', async (outcome) => {
+    vi.useFakeTimers();
+    let settle!: () => void;
+    const routing = new Promise<void>((resolve, reject) => {
+      settle = outcome === 'resolves' ? resolve : () => reject(new Error('routing failed'));
+    });
+    const mountApplication = vi.fn(() => routing);
+    const pending = startWallet(async () => ({ mountApplication }));
+    await vi.advanceTimersByTimeAsync(20000);
+    await pending;
+    const retry = document.querySelector('[data-testid="walletStartup"][role="alert"] button');
+    expect(retry).not.toBeNull();
+    settle();
+    await vi.advanceTimersByTimeAsync(0);
+    if (outcome === 'resolves') expect(document.querySelector('[data-testid="walletStartup"]')).toBeNull();
+    else expect(document.querySelector('[role="alert"] button')).toBe(retry);
+    expect(mountApplication).toHaveBeenCalledTimes(1);
+    expect(vi.getTimerCount()).toBe(0);
+  });
   it('registers the web background as a module before waiting for it', async () => {
     const register = vi.fn().mockResolvedValue({});
     vi.stubGlobal('navigator', { language: 'en', serviceWorker: { register, ready: Promise.resolve({}), addEventListener: vi.fn() } });

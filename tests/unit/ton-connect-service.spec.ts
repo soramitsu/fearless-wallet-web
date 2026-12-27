@@ -23,6 +23,7 @@ import TonRequestHandler from '@extension-base/services/request-service/handlers
 import { createStorageTonPendingSendStore, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import { TonProviderError } from '@extension-base/services/ton-provider';
 import { memoryStorageBackend } from './helpers/tonPendingSends';
+import type { TonConnectManifest } from '@extension-base/services/ton-connect-service/manifest';
 import type { TonConnectSessionsRecord } from '@extension-base/services/ton-connect-service/store';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -55,7 +56,7 @@ function memoryStore() {
   };
 }
 
-function setup(options: { signingAllowed?: boolean; deployed?: boolean } = {}) {
+function setup(options: { signingAllowed?: boolean; deployed?: boolean; manifest?: TonConnectManifest } = {}) {
   const sent: Cell[] = [];
   const provider = {
     getWalletState: vi.fn(async () => ({ seqno: 7, deployed: options.deployed ?? false })),
@@ -104,7 +105,7 @@ function setup(options: { signingAllowed?: boolean; deployed?: boolean } = {}) {
   requestService.tonRequestHandler = new TonRequestHandler(requestService as never);
 
   const store = memoryStore();
-  const service = new TonConnectService(state as never, async () => manifest, () => NOW, store);
+  const service = new TonConnectService(state as never, async () => options.manifest ?? manifest, () => NOW, store);
 
   return { service, state, provider, sent, tonAccounts, store, handler: requestService.tonRequestHandler as TonRequestHandler };
 }
@@ -650,9 +651,12 @@ describe('TON Connect service: requests', () => {
   });
 
   it('runs the standalone TONSWAP connection and transaction through both reviews and one testnet broadcast', async () => {
-    const context = setup();
-    const { service, state, provider, handler } = context;
     const origin = 'https://test.tonswap.org';
+    const context = setup({ manifest: {
+      url: origin, name: 'TONSWAP Testnet', iconUrl: origin + '/tonswap-icon-180.png',
+      verifiedSource: 'https://test.tonswap.org/tonconnect-manifest.json',
+    } });
+    const { service, state, provider, handler } = context;
     state.networkService.networkValues.push({ name: 'TON Testnet' });
     Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: async () => provider } } });
     const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
@@ -662,7 +666,7 @@ describe('TON Connect service: requests', () => {
     });
     await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
     const [prompt] = service.connectRequestsSubject.value;
-    expect(prompt.origin).toBe(origin);
+    expect(prompt).toMatchObject({ origin, tonSwapOriginVerified: true });
     expect(await service.approveConnect(prompt.id, ADDRESS, '-3')).toBe(true);
 
     const connected = {
@@ -684,7 +688,7 @@ describe('TON Connect service: requests', () => {
     expect(await send('-239', '0')).toMatchObject({ error: { code: 1 } });
     expect(handler.signTonSubject.value).toEqual({});
     const result = send('-3', '1');
-    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ origin, network: '-3' }));
+    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ origin, network: '-3', tonSwapOriginVerified: true }));
     expect(provider.sendMessage).not.toHaveBeenCalled();
     await approveQueued(context);
     expect(await result).toMatchObject({ id: '1', result: expect.any(String) });
@@ -738,6 +742,31 @@ describe('TON Connect service: requests', () => {
     })).rejects.toThrow('Unsupported');
     expect(connect).not.toHaveBeenCalled();
     expect(send).not.toHaveBeenCalled();
+  });
+
+  it('keeps the verification result bound to the requesting origin and the latest manifest', async () => {
+    const origin = 'https://test.tonswap.org';
+    const verified: TonConnectManifest = {
+      url: origin, name: 'TONSWAP Testnet', iconUrl: origin + '/tonswap-icon-180.png',
+      verifiedSource: 'https://test.tonswap.org/tonconnect-manifest.json',
+    };
+    const options = { manifest: verified };
+    const { service, store } = setup(options);
+    const connect = (site: string) => service.connect(site, 2, {
+      manifestUrl: verified.verifiedSource, items: [{ name: 'ton_addr', network: '-3' }],
+    });
+    const other = origin + '.example';
+    for (const site of [other, origin]) {
+      const event = connect(site);
+      await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+      const [prompt] = service.connectRequestsSubject.value;
+      expect(prompt.tonSwapOriginVerified).toBe(site === origin ? true : undefined);
+      await service.approveConnect(prompt.id, ADDRESS, '-3');
+      expect(await event).toMatchObject({ event: 'connect' });
+    }
+    options.manifest = manifest;
+    expect(await connect(origin)).toMatchObject({ event: 'connect' });
+    expect((await store.readSessions()).sessions[origin].manifest.verifiedSource).toBeUndefined();
   });
 
   it('pins TONSWAP to testnet before approval and refuses old mainnet grants', async () => {

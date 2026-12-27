@@ -95,3 +95,42 @@ describe('TON Connect saved sessions', () => {
     expect(readTonConnectSessions({ version: 2, sessions: { a: session } })).toEqual({ version: 1, sessions: {} });
   });
 });
+
+describe('TONSWAP site identity', () => {
+  const origin = 'https://test.tonswap.org';
+  const url = origin + '/tonconnect-manifest.json';
+  const body = { name: 'TONSWAP Testnet', url: origin, iconUrl: origin + '/tonswap-icon-180.png' };
+  const read = (data: typeof body, requested = url, final = url, redirected = false) => {
+    const response = respond(JSON.stringify({ ...data, verifiedSource: url }), { url: final });
+    Object.defineProperty(response, 'redirected', { value: redirected });
+    return fetchTonConnectManifest(requested, async () => response);
+  };
+
+  it('recognizes the direct fetch and revalidates the saved manifest after a restart', async () => {
+    const manifest = await read(body);
+    expect(manifest.verifiedSource).toBe(url);
+    const session = { origin, network: '-3', address: 'wallet', connectedAt: 1, manifest };
+    const restored = () => readTonConnectSessions({ version: 1, sessions: { [origin]: session } }).sessions[origin];
+    expect(restored().manifest.verifiedSource).toBe(url);
+    manifest.iconUrl += '?changed';
+    expect(restored().manifest.verifiedSource).toBeUndefined();
+  });
+
+  it('ignores provenance supplied by the app, redirects and alternate sources', async () => {
+    expect(readTonConnectManifest({ ...body, verifiedSource: url }).verifiedSource).toBeUndefined();
+    for (const [requested, final] of [
+      [url + '?alternate', url + '?alternate'], [url, origin + '/other.json'],
+      [url, 'https://test.tonswap.org.example/tonconnect-manifest.json'], [url, ''],
+    ]) {
+      expect((await read(body, requested, final)).verifiedSource).toBeUndefined();
+    }
+    expect((await read(body, url, url, true)).verifiedSource).toBeUndefined();
+  });
+
+  it.each([
+    { name: 'Other site' }, { url: origin + '.example' }, { url: origin + ':8443' },
+    { iconUrl: 'https://other.example/tonswap-icon-180.png' },
+  ])('leaves changed identity unverified %o', async (change) => {
+    expect((await read({ ...body, ...change })).verifiedSource).toBeUndefined();
+  });
+});

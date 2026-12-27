@@ -1,14 +1,14 @@
 import { flushPromises, mount } from '@vue/test-utils';
 import { reactive } from 'vue';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import type { EvmRequestPayload } from '@extension-base/services/request-service/types';
+import type { EvmRequestPayload, TonRequestPayload } from '@extension-base/services/request-service/types';
 import FButton from '@/components/FButton.vue';
 import Checkbox from '@/components/Checkbox.vue';
 import Transaction from '@/screens/extension-ui/signing/Transaction.vue';
 import WalletInfo from '@/screens/extension-ui/signing/WalletInfo.vue';
 
 type Fixture = {
-  signAllRequests: { substrate: never[]; evm: Record<string, EvmRequestPayload>; solana: Record<string, never> };
+  signAllRequests: { substrate: never[]; evm: Record<string, EvmRequestPayload>; solana: Record<string, never>; ton?: Record<string, TonRequestPayload> };
   approveSign: ReturnType<typeof vi.fn>;
   signCancel: ReturnType<typeof vi.fn>;
 };
@@ -93,6 +93,36 @@ beforeEach(() => {
 });
 
 describe('signing review owns consent and rendered request', () => {
+  it('verifies only testnet TON requests and still requires consent for unknown calls', async () => {
+    const origin = 'https://test.tonswap.org';
+    const ton: TonRequestPayload = {
+      id: 'ton.1', origin, url: origin, appName: 'TONSWAP Testnet', ecosystem: 'ton', network: '-3',
+      method: 'sendTransaction', account: { address, publicKey: 'ab'.repeat(32) }, tonSwapOriginVerified: true,
+      messages: [{ kind: 'unknown', to: 'contract', amount: '1', deploysContract: false, bounce: true }],
+    };
+    setRequest();
+    mocks.store.signAllRequests.ton = { first: ton };
+    const wrapper = open();
+    await flushPromises();
+    expect(wrapper.get('.signing-status').text()).toBe('signingReview.verifiedOrigin');
+    expect(wrapper.text()).toContain('signingReview.blindWarning');
+    expect(button(wrapper, 'approve').attributes('aria-disabled')).toBe('true');
+    for (const change of [
+      { network: '-239' as const }, { url: origin + '.example' }, { origin: origin + '.example' },
+      { tonSwapOriginVerified: undefined },
+    ]) {
+      mocks.store.signAllRequests.ton = { first: { ...ton, ...change } };
+      await flushPromises();
+      expect(wrapper.get('.signing-status').text()).toBe('portfolioPage.unverified');
+    }
+    mocks.deny.mockResolvedValueOnce(true);
+    mocks.store.signAllRequests.ton = { first: ton };
+    await flushPromises();
+    expect(wrapper.text()).toContain('signingReview.flagged');
+    expect(wrapper.find('[data-testid="approveSigning"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('handles an empty queue and navigation errors without a missing-account dereference', async () => {
     setRequest();
     mocks.push.mockRejectedValueOnce(new Error('route unavailable'));

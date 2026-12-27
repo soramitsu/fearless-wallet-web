@@ -29,15 +29,7 @@
               ><span>{{ requester.after }}</span>
             </p>
             <p class="signing-status" :class="{ 'signing-status--flagged': siteStatus === 'flagged' }" role="status">
-              {{
-                t(
-                  siteStatus === 'checking'
-                    ? 'signingReview.checking'
-                    : siteStatus === 'flagged'
-                      ? 'signingReview.flagged'
-                      : 'portfolioPage.unverified'
-                )
-              }}
+              {{ t(siteStatusLabels[siteStatus]) }}
             </p>
             <p class="signing-method">
               <template v-if="walletConnect">WalletConnect · </template>{{ review.protocol }} · {{ review.method }}
@@ -259,7 +251,7 @@
 <script lang="ts" setup>
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue';
 import { useRouter } from 'vue-router';
-import { checkIfDenied } from '@polkadot/phishing';
+import { checkSiteStatus, siteStatusLabels, type SiteStatus } from './siteStatus';
 import { signingRequester } from './requester';
 import { signingRequestKind, signingReview, type ReviewRequest } from './review';
 import { walletConnectReview } from './walletConnectReview';
@@ -343,7 +335,7 @@ const faviconUrl = computed(() => {
 const faviconFailed = ref(false);
 const isMobile = computed(() => request.value && 'isMobile' in request.value.account && request.value.account.isMobile);
 const pending = ref<'approve' | 'reject' | null>(null);
-const siteStatus = ref<'checking' | 'flagged' | 'unverified'>('checking');
+const siteStatus = ref<SiteStatus>('checking');
 const actionError = ref(false);
 const actionErrorElement = ref<HTMLElement | null>(null);
 const previousSend = shallowRef<BasicTxResponse | null>(null);
@@ -379,7 +371,8 @@ const cannotApprove = computed(
   () =>
     !!pending.value ||
     !!pausedFamily.value ||
-    siteStatus.value !== 'unverified' ||
+    siteStatus.value === 'checking' ||
+    siteStatus.value === 'flagged' ||
     !review.value ||
     review.value.blocked ||
     (review.value.blind && (!rawExpanded.value || !acknowledged.value)) ||
@@ -420,13 +413,10 @@ const checkSite = async () => {
     siteStatus.value = 'flagged';
     return;
   }
-  let denied = false;
-  try {
-    denied = await checkIfDenied(captured.url);
-  } catch {
-    /* Unverified is not an assurance of trust. */
-  }
-  if (active && generation === checkGeneration) siteStatus.value = denied ? 'flagged' : 'unverified';
+  const verified = !props.walletConnect && 'ecosystem' in captured && captured.ecosystem === 'ton' &&
+    captured.network === '-3' && captured.origin === captured.url && captured.tonSwapOriginVerified === true;
+  const status = await checkSiteStatus(captured.url, verified);
+  if (active && generation === checkGeneration) siteStatus.value = status;
 };
 /** Shows why an earlier transfer stopped this approval, and tells the background once that is on screen. */
 const showPreviousSend = async (stop: BasicTxResponse) => {

@@ -48,7 +48,7 @@ function readSession(origin: string, value: unknown): TonConnectSession | undefi
       origin,
       address: session.address,
       ...(session.network && { network: session.network }),
-      manifest: readTonConnectManifest(session.manifest),
+      manifest: readTonConnectManifest(session.manifest, session.manifest?.verifiedSource),
       connectedAt: session.connectedAt,
       ...(session.lastRequestId === undefined ? {} : { lastRequestId: session.lastRequestId }),
     };

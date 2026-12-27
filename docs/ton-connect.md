@@ -8,10 +8,10 @@ What a dApp can do:
 
 | Request | Behaviour |
 | --- | --- |
-| `connect` with `ton_addr` | The popup shows the site (its origin, not the manifest's claim), the manifest's name and icon, and the TON wallets to choose from. A page connected before reconnects without a prompt. |
+| `connect` with `ton_addr` | The popup shows the site (its origin, not the manifest's claim), the manifest's name and icon, and the TON wallets to choose from. An existing session can reconnect silently on its approved network. |
 | `connect` with `ton_proof` | Always prompts. The proof's domain is the page's own host as the browser reports it, never a domain from the manifest or the request, so a site cannot get a proof for another domain. Names without a dot (`localhost`) get no proof, as the spec requires. |
 | `restoreConnection` | The saved session's address, or `connect_error` 100. |
-| `sendTransaction` | Up to 4 raw messages (`messages[]`; structured `items` are refused with 400). Friendly addresses only, their bounce flag kept; `network` must be `-239`, `from` must be the connected wallet, `valid_until` becomes the wallet message's expiry. The popup decodes TON transfers, comments, jetton and NFT transfers; anything else, a jetton amount (whose decimals the request does not carry) or a state init asks for the raw data first. Send mode 3, through the verified TON provider. |
+| `sendTransaction` | Up to 4 raw messages (`messages[]`; structured `items` are refused with 400). Message destinations must use friendly addresses. The wallet preserves the bounce flag. If supplied, `network` must match the session (mainnet `-239` or testnet `-3`) and `from` must identify the connected wallet. The normalized `valid_until` sets the wallet message expiry. The popup decodes TON transfers, comments, jetton and NFT transfers; anything else, a jetton amount (whose decimals the request does not carry) or a state init asks for the raw data first. Send mode 3, through the verified TON provider. |
 | `signData` | `text`, `binary` and `cell`, bound to the page's host, with the spec's byte layouts. Text is shown; binary and cells get the unknown-content warning. |
 | `disconnect` | Ends the session; no event back to the page. |
 | wallet events | Disconnecting a site in Settings → TON Connect, removing its TON wallet, or resetting the wallet sends the page a `disconnect` event. |
@@ -19,7 +19,7 @@ What a dApp can do:
 Checks every approval passes: the phishing list, the `ton_dapp_signing_enabled` remote veto (it also pauses a connect
 that asks for a proof), the recovery-only wallet policy, the session still being bound to the same wallet, request ids
 rising within a session, and the wallet not being locked or reset meanwhile. Sessions (`fwTonConnect:sessions`) hold
-the origin, the wallet address and the manifest, no key: the JS bridge is not encrypted.
+the origin, the wallet address, the approved network and the manifest. They contain no private keys. The JS bridge is unencrypted.
 
 Only wallets in the TON keyring (those Send signs for) can be connected.
 
@@ -68,3 +68,24 @@ entry:
   proof, restore after a reload, sign text and send a transaction, each approved in the popup; the proof and
   signatures are verified independently, the TON provider is answered inside the browser so nothing is broadcast, and
   the wallet-side disconnect must reach the page. Screenshots and `report.json` go to `build/reports/ton-connect-smoke/`.
+
+## Live TONSWAP Testnet check
+
+[TONSWAP Testnet](https://test.tonswap.org/swap) requires TON Testnet (`-3`). The extension rejects
+a mainnet connection from this origin and ignores old grants that lack an explicit testnet selection.
+In standalone web, select **TON Testnet** in the portfolio and choose **Swap on TONSWAP Testnet**.
+The site opens in a new tab. The connected extension signs the transaction.
+
+Use isolated browser profiles and disposable testnet wallets. Complete first-run onboarding before opening
+the picker. A test that creates an account through extension messaging can still land on the welcome
+screen. Run `node --test scripts/test-ton-connect-smoke-profile.mjs` to check the setup guards.
+
+1. Open a fresh swap page for each of Chrome, Firefox and the standalone web launcher. Select
+   **Fearless Wallet** once. Check the origin, the testnet label and the wallet address in the approval.
+2. Claim test T3 if needed. Record both token balances, the input amount and the quoted minimum output.
+   Review and approve a single T3 to test USDT swap. Keep the original page open.
+3. Wait for confirmation. Match the wallet transaction to the T3 debit and USDT credit in the same
+   testnet trace. Check the credited amount against the quoted minimum and the final balances.
+4. Record the build revision, package hashes, document identity, approval count and a distinct transaction
+   hash for each run. A reload or repeated request fails the first-attempt check. If the status is unclear,
+   inspect the original transaction before doing anything else.

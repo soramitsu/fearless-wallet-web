@@ -22,6 +22,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRelaxed, loadStateInit } from '@ton/core';
 import { signVerify } from '@ton/crypto';
+import { prepareTonConnectProfile, unlockTonConnectProfile } from './ton-connect-smoke-profile.mjs';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const root = path.resolve(__dirname, '..');
@@ -451,8 +452,7 @@ async function main() {
 
     await eventually(() => send('pri(app.isReady)'), 'extension readiness');
     await send('pri(keyring.reset)').catch(() => undefined);
-    assert(await send('pri(keyring.changePassword)', { newPassword: PASSWORD, oldPassword: '' }), 'could not set the password');
-    await send('pri(onboarding.setComplete)');
+    await prepareTonConnectProfile(send, PASSWORD);
 
     const mnemonic = await send('pri(keyring.generateMnemonic)', { walletEcosystem: 'ton', wordCount: 24 });
     const address = await send('pri(accounts.create)', {
@@ -465,7 +465,7 @@ async function main() {
 
     assert(typeof address === 'string' && Address.isFriendly(address), 'no TON wallet was created');
     await send('pri(accounts.update.current)', { address, walletEcosystem: 'ton' });
-    assert(await send('pri(keyring.unlock)', { password: PASSWORD }), 'could not unlock');
+    await unlockTonConnectProfile(send, PASSWORD);
 
     const exposure = await send('pri(security.legacyExposure.status)').catch(() => undefined);
 

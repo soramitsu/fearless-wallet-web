@@ -120,7 +120,8 @@ vi.mock('@extension-base/services/keyring-service/LegacyNetworkEnrollment', () =
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 
 // tonweb derives native and 3.0.x keys with 100 000 PBKDF2 rounds per check.
-const PBKDF2_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const PBKDF2_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 type Written306 = { description: string; masterPassword: string; earlierPassword?: string; records: TonStoreAccount[] };
 const states = written306.states as Record<string, Written306>;
 // States whose phrases open with the master password, and states that keep them for the earlier password.

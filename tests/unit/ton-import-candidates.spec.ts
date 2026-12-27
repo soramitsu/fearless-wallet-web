@@ -107,7 +107,8 @@ import {
 } from '@/util/tonKeyring';
 
 // tonweb derives native and 3.0.x keys with 100 000 PBKDF2 rounds per phrase.
-const PBKDF2_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const PBKDF2_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 const MASTER_PASSWORD = 'current master password';
 const hex = (bytes: Uint8Array) => Buffer.from(bytes).toString('hex');
 const payload = Buffer.from('TON import chooser fixture');

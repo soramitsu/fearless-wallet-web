@@ -58,7 +58,8 @@ const TON_BIP39 = 'UQC-UdqQ66NWBZO-TGQ3YBfis8kz37HNFju2aKWBNESTSb44';
 const TON_NATIVE = 'UQCG65A1CoCyKH3Xet8GNkEcfyGiZolh2DG2zc8rXRVHSPJ0';
 const SHIPPED = MASTER_305.storage[`fw:ton:${TON_BIP39}`];
 // tonweb checks a 3.0.5 phrase with 100 000 PBKDF2 rounds.
-const PBKDF2_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const PBKDF2_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 /** A new service worker: fresh modules, the same chrome.storage.local. */
 async function startWorker() {

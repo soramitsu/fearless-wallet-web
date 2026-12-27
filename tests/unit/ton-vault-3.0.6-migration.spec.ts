@@ -132,7 +132,8 @@ vi.mock('@extension-base/services/keyring-service/LegacyNetworkEnrollment', () =
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 
 // tonweb derives native and 3.0.x keys with 100 000 PBKDF2 rounds per check.
-const PBKDF2_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const PBKDF2_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 // The 3.0.5 records are under the fixture's password; LATER stands for a master password set afterwards in 3.0.5,
 // which never re-encrypted TON phrases. All test-only.
 const P305 = fixture.password;

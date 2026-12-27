@@ -56,6 +56,9 @@ const observe = (promise: Promise<string>) => promise.then(() => 'resolved', () 
 let backup: KeyringPair$Json;
 let storedAccount: KeyringPair$Json;
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+const storageTimeout = Math.max(60_000, __FEARLESS_TEST_BUDGET__);
+
 beforeAll(async () => {
   await cryptoWaitReady();
   const pair = new Keyring({ type: 'sr25519' }).createFromUri(phrase);
@@ -63,12 +66,12 @@ beforeAll(async () => {
   backup = pair.toJson(backupPassword);
   storedAccount = pair.toJson(P1);
   pair.lock();
-}, 60_000);
+}, storageTimeout);
 
 describe.each([
   { extension: true, json: false }, { extension: false, json: false },
   { extension: true, json: true }, { extension: false, json: true },
-])('local account through real store adapter (extension: $extension, JSON: $json)', { timeout: 60_000 }, ({ extension, json }) => {
+])('local account through real store adapter (extension: $extension, JSON: $json)', { timeout: storageTimeout }, ({ extension, json }) => {
   let flush: () => Promise<void>;
   let importAccount: () => Promise<string>;
 

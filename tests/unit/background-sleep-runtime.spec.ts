@@ -51,14 +51,18 @@ async function startWorker() {
     restore: vi.fn(async () => { order.push('restore'); }),
   };
   const handled: string[] = [];
+  const initialized = vi.fn(() => false);
+  const readiness: boolean[] = [];
   const answers = new Map<string, Promise<void>>();
   mocks.handlers = async (data: unknown) => {
-    const { id } = data as { id: string };
+    const { id, message } = data as { id: string; message: string };
+    if (message === 'pri(app.isReady)') readiness.push(initialized());
     order.push(`handle ${id}`);
     await answers.get(id);
     handled.push(id);
   };
   mocks.state = {
+    isReady: initialized,
     keyringService: {
       loadAll: () => Promise.resolve(),
       tonKeyring: { loadAll: () => Promise.resolve() },
@@ -86,7 +90,7 @@ async function startWorker() {
     return {
       send: (id: string, answer?: Promise<void>) => {
         if (answer) answers.set(id, answer);
-        port.onMessage.emit({ id, message: 'request', request: null });
+        port.onMessage.emit({ id, message: id, request: null });
       },
       close: () => port.onDisconnect.emit(),
     };
@@ -94,7 +98,7 @@ async function startWorker() {
   const popup = () => open(PORT_EXTENSION, `${WALLET}popup.html`);
   const site = () => open(PORT_CONTENT, 'https://dapp.example/');
   const flush = () => vi.advanceTimersByTimeAsync(0);
-  return { host, order, handled, popup, site, flush, state: mocks.state as { onWalletPageOpened: ReturnType<typeof vi.fn> } };
+  return { host, order, handled, initialized, readiness, popup, site, flush, state: mocks.state as { onWalletPageOpened: ReturnType<typeof vi.fn> } };
 }
 
 beforeEach(() => { vi.useFakeTimers(); });
@@ -177,6 +181,62 @@ describe('the extension worker sleeping between uses', () => {
     await worker.flush();
 
     expect(worker.handled).toEqual(['pri(keyring.keyringIsLocked)']);
+  });
+
+  it('waits for the first restore before answering readiness, without delaying a lock check', async () => {
+    const worker = await startWorker();
+    const loading = deferred();
+    worker.host.restore.mockImplementationOnce(async () => {
+      await loading.promise;
+      worker.initialized.mockReturnValue(true);
+    });
+
+    const page = worker.popup();
+    page.send('pri(app.isReady)');
+    worker.popup().send('pri(app.isReady)');
+    page.send('pri(keyring.keyringIsLocked)');
+    await worker.flush();
+    expect(worker.handled).toEqual(['pri(keyring.keyringIsLocked)']);
+    expect(worker.readiness).toEqual([]);
+
+    loading.resolve();
+    await worker.flush();
+    expect(worker.readiness).toEqual([true, true]);
+    expect(worker.host.restore).toHaveBeenCalledOnce();
+  });
+
+  it('answers from initialized state while a later reconnect is pending', async () => {
+    const worker = await startWorker();
+    worker.initialized.mockReturnValue(true);
+    worker.host.restore.mockImplementationOnce(() => new Promise(() => undefined));
+    worker.popup().send('pri(app.isReady)');
+    await worker.flush();
+    expect(worker.readiness).toEqual([true]);
+  });
+
+  it('reports false when the cold start fails', async () => {
+    const worker = await startWorker();
+    worker.host.restore.mockRejectedValue(new Error('Cannot load settings'));
+    worker.popup().send('pri(app.isReady)');
+    await worker.flush();
+    expect(worker.readiness).toEqual([false]);
+  });
+
+  it('reports the actual readiness at the deadline and never answers the same request twice', async () => {
+    const worker = await startWorker();
+    const loading = deferred();
+    worker.host.restore.mockImplementationOnce(() => loading.promise);
+
+    worker.popup().send('pri(app.isReady)');
+    await vi.advanceTimersByTimeAsync(14_999);
+    expect(worker.readiness).toEqual([]);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(worker.readiness).toEqual([false]);
+
+    worker.initialized.mockReturnValue(true);
+    loading.resolve();
+    await worker.flush();
+    expect(worker.readiness).toEqual([false]);
   });
 
   it("handles a site's request after 15 s when the connections do not open", async () => {

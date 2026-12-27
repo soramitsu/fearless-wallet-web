@@ -22,8 +22,8 @@ const STORAGE_READ = { attempts: 3, retryDelaysMs: [250, 1000] };
 // A request is answered within this time even when a read never answers. It is shorter
 // than the popup's own 20 s start-up limit, so the popup can show the storage message.
 const STORAGE_WAIT_MS = 15000;
-// How long a site's request waits for a quiet wallet to open its connections again (WorkerSleepService).
-// After that it runs as requests run while the worker starts, with what is connected by then.
+// Bound the wait for site requests and the initial wallet readiness check.
+// The restore continues after the deadline. Handlers then see the current state.
 const RESTORE_WAIT_MS = 15000;
 
 axios.defaults.adapter = 'fetch';
@@ -147,9 +147,8 @@ async function onInstalled(details: chrome.runtime.InstalledDetails) {
   initStorage().then(() => state.onInstall());
 }
 
-// Every request keeps the wallet's connections open while it is handled, and opens them when the
-// wallet is quiet. A site's request waits for them: it asks about a network. A wallet page shows
-// what is cached meanwhile, as it does while the worker starts.
+// A wallet page can use cached data while the worker starts. Only an explicit readiness
+// check needs to join the initial restore, which waits for State.init() to finish.
 async function handleMessage(data: TransportRequestMessage<MessageTypes>, port: Port): Promise<void> {
   const release = state.workerSleepService.hold();
 
@@ -158,9 +157,16 @@ async function handleMessage(data: TransportRequestMessage<MessageTypes>, port: 
 
     const restored = state.workerSleepService.wake();
 
-    if (port.name === PORT_EXTENSION) void restored.catch(() => undefined);
-    else await withDeadline(restored, RESTORE_WAIT_MS, 'Wallet connections are still opening')
-      .catch(() => console.warn('Site request handled before the wallet reconnected'));
+    const walletRequest = port.name === PORT_EXTENSION;
+    const checkingStartup = walletRequest && data.message === 'pri(app.isReady)' && isWalletPagePort(port) && !state.isReady();
+
+    if (walletRequest && !checkingStartup) {
+      void restored.catch(() => undefined);
+    } else {
+      await withDeadline(restored, RESTORE_WAIT_MS, 'Wallet connections are still opening').catch(() => {
+        if (!walletRequest) console.warn('Site request handled before the wallet reconnected');
+      });
+    }
 
     return await handlers(data, port);
   } finally {

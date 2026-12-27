@@ -20,6 +20,7 @@ import type {
   TonConnectSessionView,
   TonConnectWalletResponse,
 } from '@extension-base/services/ton-connect-service';
+import type { TonSwapWebRequest } from '@extension-base/services/ton-connect-service/tonSwapWeb';
 import type { AccountLiquidity } from '@/sora/types';
 import type { RequestArguments } from '@extension-base/utils/jsonRpc';
 import type {
@@ -322,6 +323,8 @@ export interface RequestSignatures {
 
   // TON Connect: connect prompts and connected pages
   'pri(tonConnect.requests)': [null, TonConnectApprovalRequest[], TonConnectApprovalRequest[]];
+  'pri(tonConnect.tonSwapWeb)': [TonSwapWebRequest, TonConnectEvent | TonConnectWalletResponse | boolean];
+  'pri(tonConnect.cancelTonSwapWeb)': [string, boolean];
   'pri(tonConnect.approve)': [RequestTonConnectApprove, boolean];
   'pri(tonConnect.reject)': [RequestTonConnectReject, boolean];
   'pri(tonConnect.sessions)': [null, TonConnectSessionView[], TonConnectSessionView[]];

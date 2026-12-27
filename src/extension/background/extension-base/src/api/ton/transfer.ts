@@ -12,11 +12,11 @@ import { Address, beginCell, external, internal, storeMessage, toNano, SendMode,
 import { APIItemState } from '@extension-base/api/types/networks';
 import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
-import { exportUniversalWalletSecret } from '@extension-base/services/keyring-service/UniversalWalletPassword';
+import { verifiedUniversalTonPair } from './universalSigning';
 import type { RequestCheckTransfer, ResponseCheckTransfer, TonTransferPlan } from '@extension-base/background/types/types';
 import type State from '@extension-base/background/handlers/State';
 import { tonRecipient } from '@/helpers/tonAddress';
-import { deriveUniversalTonPair, TonKeyringError } from '@/util/tonKeyring';
+import { TonKeyringError } from '@/util/tonKeyring';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
 
@@ -250,19 +250,7 @@ export async function makeTonTransfer(
       report: (error) => params.callback?.(previousSendResponse(error)),
     });
     assertSender();
-    const universalKey = () => {
-      if (!universal) reviewRequired();
-      const { seed, passphrase } = exportUniversalWalletSecret(
-        state.keyringService, { address: from, walletEcosystem: universal.walletEcosystem }, 'ton', universal
-      );
-      const pair = deriveUniversalTonPair({ mnemonic: seed, passphrase });
-      if (!publicKey.every((b, i) => pair.publicKey[i] === b)) {
-        pair.secretKey.fill(0);
-        throw new TonKeyringError('ton_key_mismatch');
-      }
-      return pair;
-    };
-    const { secretKey } = universal ? universalKey() : await tonKeyring.decodeMnemonicVerified(from).then((seed) => {
+    const { secretKey } = universal ? verifiedUniversalTonPair(state, from, universal, publicKey) : await tonKeyring.decodeMnemonicVerified(from).then((seed) => {
       assertSender();
       return tonKeyring.mnemonicToKeyPair(seed.split(' '), undefined, publicKey)
         .catch((error: unknown) => {

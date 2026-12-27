@@ -1,5 +1,7 @@
 import { Address, type Cell, SendMode, beginCell, external, internal, storeMessage } from '@ton/core';
 import { sign } from '@ton/crypto';
+import { verifiedUniversalTonPair } from '@extension-base/api/ton/universalSigning';
+import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import { withLocalTransferLock } from '@extension-base/api/localTransferLock';
 import {
@@ -15,6 +17,7 @@ import { type Shown } from '@extension-base/utils/onceShown';
 import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type State from '@extension-base/background/handlers/State';
+import { IS_EXTENSION } from '@/consts/global';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { TonKeyringError } from '@/util/tonKeyring';
 import {
@@ -26,19 +29,59 @@ import {
   type TonConnectTransaction,
 } from '@/util/tonConnect/protocol';
 
-/** A TON wallet TON Connect can use: one the TON keyring holds, which Send also signs for. */
+/** Only public TON information is passed to the review screen and the dApp. */
 export type TonConnectAccount = {
   address: string;
   name: string;
   publicKeyHex: string;
 };
 
+// The standalone wallet creates a universal wallet by default. Its signer is indexed by
+// a primary account, but the connection and the approval must show only its TON address.
+function* webTonAccounts(state: State, requested?: string) {
+  if (IS_EXTENSION) return;
+  for (const { address: primary, meta } of state.keyringService.getAccounts?.() ?? []) {
+    const address = meta.tonAddress;
+    if (typeof address !== 'string' || !address || (requested && address !== requested) ||
+        meta.isMobile || meta.isExternal || meta.isMnemonicUnverified ||
+        state.keyringService.tonKeyring.accountSubject.value[address]) continue;
+    // Invalid legacy metadata on another account must not hide a valid signer.
+    let account: ReturnType<typeof tonAccount>;
+    try {
+      account = tonAccount(state, primary);
+    } catch {
+      continue;
+    }
+    if (account?.universal?.tonAddress === address) yield { primary, address, account };
+  }
+}
+
+function resolveTonAccount(state: State, address: string, allowUniversal: boolean) {
+  if (state.keyringService.tonKeyring.accountSubject.value[address]) {
+    const account = tonAccount(state, address);
+    if (account) return { primary: address, account };
+  }
+  if (allowUniversal) {
+    for (const match of webTonAccounts(state, address)) return match;
+  }
+
+  return undefined;
+}
+
 export function tonConnectAccounts(state: State): TonConnectAccount[] {
-  return Object.values(state.keyringService.tonKeyring.accountSubject.value).map(({ address, name, publicKey }) => ({
+  const accounts = Object.values(state.keyringService.tonKeyring.accountSubject.value).map(({ address, name, publicKey }) => ({
     address,
     name: name ?? '',
     publicKeyHex: Buffer.from(publicKey).toString('hex'),
   }));
+  for (const { primary, address, account } of webTonAccounts(state)) {
+    if (accounts.some((candidate) => candidate.address === address)) continue;
+    const entry = { address, name: account.universal?.name ?? '', publicKeyHex: Buffer.from(account.publicKey).toString('hex') };
+    if (primary === state.currentAccount?.address) accounts.unshift(entry);
+    else accounts.push(entry);
+  }
+
+  return accounts;
 }
 
 export function findTonConnectAccount(state: State, address: string): TonConnectAccount | undefined {
@@ -47,7 +90,7 @@ export function findTonConnectAccount(state: State, address: string): TonConnect
 
 /** The `ton_addr` reply for a TON keyring wallet. */
 export function tonAddressReply(state: State, address: string, network: TonConnectNetwork = '-239') {
-  const account = state.keyringService.tonKeyring.accountSubject.value[address];
+  const account = resolveTonAccount(state, address, network === '-3')?.account;
 
   if (!account) throw new Error('TON account not found');
 
@@ -62,27 +105,31 @@ export function tonAddressReply(state: State, address: string, network: TonConne
 
 // Capture one sender before the first await. A vault migration may replace
 // the record with an equivalent one while the phrase is being verified.
-function captureTonSigner(state: State, address: string) {
+function captureTonSigner(state: State, address: string, allowUniversal = false) {
   const assertCurrent = captureWalletResetGuard(state);
   const { tonKeyring } = state.keyringService;
-  const account = tonKeyring.accountSubject.value[address];
+  const resolved = resolveTonAccount(state, address, allowUniversal);
+  const account = resolved?.account;
   const sender = Address.parse(address);
 
-  if (!account || account.publicKey.length !== 32 || !account.walletContract.address.equals(sender)) {
+  if (!resolved || !account || account.publicKey.length !== 32 || !account.walletContract.address.equals(sender)) {
     throw new Error('TON account not found');
   }
 
-  const { walletContract } = account;
+  const { primary } = resolved;
+  const { walletContract, universal } = account;
   const publicKey = Buffer.from(account.publicKey);
   const assertSender = () => {
     assertCurrent();
-    const current = tonKeyring.accountSubject.value[address];
+    const live = resolveTonAccount(state, address, allowUniversal);
+    if (!live || live.primary !== primary) throw new Error('TON account changed');
+    const current = live.account;
     if (state.keyringService.tonKeyring !== tonKeyring || !current || !current.walletContract.address.equals(sender) ||
       !walletContract.address.equals(sender) || current.publicKey.length !== publicKey.length ||
       !publicKey.every((byte, i) => byte === current.publicKey[i])) throw new Error('TON account changed');
   };
 
-  return { address, tonKeyring, walletContract, publicKey, assertSender };
+  return { state, address, primary, universal, tonKeyring, walletContract, publicKey, assertSender };
 }
 
 // All three signing callbacks are synchronous. Clear both mutable views
@@ -91,8 +138,8 @@ async function withTonSecretKey<T extends string | Cell | { name: 'ton_proof' }>
   signer: ReturnType<typeof captureTonSigner>,
   use: (secretKey: Buffer) => T
 ): Promise<T> {
-  const { address, tonKeyring, publicKey, assertSender } = signer;
-  const { secretKey } = await tonKeyring.decodeMnemonicVerified(address).then((seed) => {
+  const { state, address, primary, universal, tonKeyring, publicKey, assertSender } = signer;
+  const { secretKey } = universal ? verifiedUniversalTonPair(state, primary, universal, publicKey) : await tonKeyring.decodeMnemonicVerified(address).then((seed) => {
     assertSender();
     return tonKeyring.mnemonicToKeyPair(seed.split(' '), undefined, publicKey)
       .catch((error: unknown) => {
@@ -201,7 +248,7 @@ export async function sendTonConnectTransaction(
   approved: TonConnectNetwork = '-239',
   pendingStore: TonPendingSendStore = getDefaultTonPendingSendStore()
 ): Promise<string> {
-  const signer = captureTonSigner(state, address);
+  const signer = captureTonSigner(state, address, approved === '-3');
   const { walletContract, assertSender } = signer;
   if (transaction.network !== undefined && transaction.network !== approved) throw new Error('TON network changed');
   const broadcaster = await tonBroadcaster(state, approved);

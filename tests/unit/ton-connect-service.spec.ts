@@ -2,8 +2,13 @@ import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const phishing = vi.hoisted(() => ({ denied: vi.fn(async () => false) }));
+const surface = vi.hoisted(() => ({ extension: true }));
 
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: phishing.denied }));
+vi.mock('@/consts/global', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@/consts/global')>()),
+  get IS_EXTENSION() { return surface.extension; },
+}));
 
 vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
   (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
@@ -12,7 +17,8 @@ import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRela
 import { keyPairFromSeed, signVerify } from '@ton/crypto';
 import { WalletContractV4 } from '@ton/ton';
 import { TonConnectService, type TonConnectEvent } from '@extension-base/services/ton-connect-service';
-import { sendTonConnectTransaction, signTonData, signTonProof } from '@extension-base/services/ton-connect-service/signer';
+import { handleTonSwapWeb } from '@extension-base/services/ton-connect-service/tonSwapWeb';
+import { sendTonConnectTransaction, signTonData, signTonProof, tonConnectAccounts } from '@extension-base/services/ton-connect-service/signer';
 import TonRequestHandler from '@extension-base/services/request-service/handlers/TonRequestHandler';
 import { createStorageTonPendingSendStore, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import { TonProviderError } from '@extension-base/services/ton-provider';
@@ -21,6 +27,7 @@ import type { TonConnectSessionsRecord } from '@extension-base/services/ton-conn
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 import { signDataSigningHash, tonProofSigningHash } from '@/util/tonConnect/protocol';
+import { createTonWalletContractV4R2, deriveTonAccount } from '@/util/tonKeyring';
 
 const NOW = 1_800_000_000;
 const ORIGIN = 'https://app.example';
@@ -580,6 +587,157 @@ describe('TON Connect service: requests', () => {
 
     service.subscribe(ORIGIN, true, (event) => events.push(event));
     await vi.waitFor(() => expect(events.map(({ event }) => event)).toEqual(['disconnect']));
+  });
+
+  it('signs the selected universal wallet on standalone web without a dedicated TON keyring row', async () => {
+    const context = setup();
+    const { state, service, handler, provider, tonAccounts } = context;
+    const primary = 'primary-account';
+    const mnemonic = 'abandon '.repeat(11) + 'about';
+    const passphrase = 'test-fixture';
+    const ton = deriveTonAccount({ mnemonic, passphrase });
+    const raw = Address.parse(ton.address).toRawString();
+    const meta = { name: 'Universal', tonAddress: ton.address, tonPublicKeyHex: ton.publicKeyHex };
+    const accounts = () => [{ address: primary, meta }];
+    const exportMnemonic = vi.fn(() => ({ seed: mnemonic }));
+    delete tonAccounts[ADDRESS];
+    state.currentAccount.address = primary;
+    Object.assign(state.keyringService, {
+      getAccounts: accounts, getAllMainAccounts: accounts, exportMnemonic,
+      universalWalletPassphraseCandidates: () => [passphrase],
+    });
+    Object.assign(state.keyringService.tonKeyring, { createContractV4: createTonWalletContractV4R2 });
+    state.networkService.networkValues.push({ name: 'TON Testnet' });
+    Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: async () => provider } } });
+    expect(tonConnectAccounts(state as never)).toEqual([]);
+    surface.extension = false;
+    try {
+      const connection = handleTonSwapWeb(service, {
+        method: 'connect',
+        params: [2, { manifestUrl: 'https://test.tonswap.org/tonconnect-manifest.json', items: [{ name: 'ton_addr' }] }],
+      });
+      await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+      const [prompt] = service.connectRequestsSubject.value;
+      expect(prompt.defaultAddress).toBe(ton.address);
+      expect(prompt.accounts).toEqual([{ address: ton.address, name: 'Universal', publicKeyHex: ton.publicKeyHex }]);
+      expect(await service.approveConnect(prompt.id, ton.address, '-3')).toBe(true);
+      expect(await connection).toMatchObject({
+        event: 'connect', payload: { items: [{ name: 'ton_addr', address: raw, network: '-3', publicKey: ton.publicKeyHex }] },
+      });
+      const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+      const result = handleTonSwapWeb(service, {
+        method: 'send', params: [{ id: '1', method: 'sendTransaction', params: [JSON.stringify({ network: '-3', from: raw, messages })] }],
+      });
+      await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({
+        account: { address: ton.address, name: 'Universal', publicKey: ton.publicKeyHex }, network: '-3',
+      }));
+      expect(exportMnemonic).not.toHaveBeenCalled();
+      await approveQueued(context);
+      expect(await result).toHaveProperty('result');
+      expect(exportMnemonic).toHaveBeenCalledWith(expect.objectContaining({ address: primary }));
+      expect(state.keyringService.tonKeyring.decodeMnemonicVerified).not.toHaveBeenCalled();
+      expect(provider.sendMessage).toHaveBeenCalledOnce();
+      const external = loadMessage(context.sent[0].beginParse());
+      expect(external.info.dest?.toString()).toBe(Address.parse(ton.address).toString());
+      const body = external.body.beginParse();
+      const signature = body.loadBuffer(64);
+      expect(signVerify(body.asCell().hash(), signature, Buffer.from(ton.publicKey))).toBe(true);
+      meta.tonAddress = RECIPIENT.toString();
+      expect(await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })).toMatchObject({ event: 'connect_error' });
+    } finally {
+      surface.extension = true;
+    }
+  });
+
+  it('runs the standalone TONSWAP connection and transaction through both reviews and one testnet broadcast', async () => {
+    const context = setup();
+    const { service, state, provider, handler } = context;
+    const origin = 'https://test.tonswap.org';
+    state.networkService.networkValues.push({ name: 'TON Testnet' });
+    Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: async () => provider } } });
+    const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
+    const connect = handleTonSwapWeb(service, {
+      method: 'connect',
+      params: [2, { manifestUrl: origin + '/tonconnect-manifest.json', items: [{ name: 'ton_addr', network: '-3' }] }],
+    });
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+    const [prompt] = service.connectRequestsSubject.value;
+    expect(prompt.origin).toBe(origin);
+    expect(await service.approveConnect(prompt.id, ADDRESS, '-3')).toBe(true);
+
+    const connected = {
+      event: 'connect',
+      payload: {
+        items: [{ name: 'ton_addr', network: '-3' }],
+        device: { appName: 'FearlessWeb', features: ['SendTransaction', { name: 'SendTransaction' }] },
+      },
+    };
+    expect(await connect).toMatchObject(connected);
+    expect(await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })).toMatchObject(connected);
+
+    const send = (network: string, id: string) => handleTonSwapWeb(service, {
+      method: 'send',
+      params: [{ id, method: 'sendTransaction', params: [JSON.stringify({
+        network, valid_until: NOW + 120, messages: [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }],
+      })] }],
+    });
+    expect(await send('-239', '0')).toMatchObject({ error: { code: 1 } });
+    expect(handler.signTonSubject.value).toEqual({});
+    const result = send('-3', '1');
+    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ origin, network: '-3' }));
+    expect(provider.sendMessage).not.toHaveBeenCalled();
+    await approveQueued(context);
+    expect(await result).toMatchObject({ id: '1', result: expect.any(String) });
+    expect(provider.sendMessage).toHaveBeenCalledOnce();
+    expect(mainnet).not.toHaveBeenCalled();
+    expect(await handleTonSwapWeb(service, { method: 'disconnect', params: [] })).toBe(true);
+    expect(await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })).toMatchObject({ event: 'connect_error' });
+  });
+
+  it('removes standalone connection and signing prompts when the requesting page closes', async () => {
+    const { service, handler, provider } = setup();
+    const request = { manifestUrl: 'https://test.tonswap.org/tonconnect-manifest.json', items: [{ name: 'ton_addr' }] };
+    const opening = new AbortController();
+    const cancelled = handleTonSwapWeb(service, { method: 'connect', params: [2, request] }, opening.signal);
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+    opening.abort();
+    expect(await cancelled).toMatchObject({ event: 'connect_error', payload: { code: 300 } });
+    expect(service.numConnectRequests).toBe(0);
+
+    const connected = handleTonSwapWeb(service, { method: 'connect', params: [2, request] });
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(1));
+    await service.approveConnect(service.connectRequestsSubject.value[0].id, ADDRESS, '-3');
+    await connected;
+    const sending = new AbortController();
+    const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+    const result = handleTonSwapWeb(service, {
+      method: 'send', params: [{ id: '1', method: 'sendTransaction', params: [JSON.stringify({ messages })] }],
+    }, sending.signal);
+    await vi.waitFor(() => expect(Object.keys(handler.signTonSubject.value)).toHaveLength(1));
+    sending.abort();
+    expect(await result).toHaveProperty('error');
+    expect(handler.signTonSubject.value).toEqual({});
+    expect(provider.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it('rejects a substituted manifest, a mainnet connection and arbitrary signatures on standalone web', async () => {
+    const { service } = setup();
+    const manifestUrl = 'https://test.tonswap.org/tonconnect-manifest.json';
+    const address = { name: 'ton_addr', network: '-3' };
+    const connect = vi.spyOn(service, 'connect');
+    const send = vi.spyOn(service, 'send');
+    for (const request of [
+      { manifestUrl: manifestUrl + '?elsewhere', items: [address] },
+      { manifestUrl, items: [{ ...address, network: '-239' }] },
+      { manifestUrl, items: [address, { name: 'ton_proof', payload: 'nonce' }] },
+    ]) {
+      await expect(handleTonSwapWeb(service, { method: 'connect', params: [2, request] })).rejects.toThrow('TON Testnet');
+    }
+    await expect(handleTonSwapWeb(service, {
+      method: 'send', params: [{ id: '1', method: 'signData', params: ['{}'] }],
+    })).rejects.toThrow('Unsupported');
+    expect(connect).not.toHaveBeenCalled();
+    expect(send).not.toHaveBeenCalled();
   });
 
   it('pins TONSWAP to testnet before approval and refuses old mainnet grants', async () => {

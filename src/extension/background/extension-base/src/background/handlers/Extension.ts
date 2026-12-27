@@ -131,6 +131,7 @@ import {
 import { HashiBridgeService, HashiError, type HashiWallet } from '@extension-base/services/hashi-bridge-service';
 import { createHashiEnvironment, resolveHashiWallet } from '@extension-base/services/hashi-bridge-service/environment';
 import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceiptRequest, type SwapReceiptStatus } from '@extension-base/stores/SoraSwapJournal';
+import { handleTonSwapWeb, type TonSwapWebRequest } from '@extension-base/services/ton-connect-service/tonSwapWeb';
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
 import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
@@ -397,6 +398,7 @@ export default class Extension extends FWExtensionBase {
   }
 
   private readonly pendingSiteApprovals = siteApprovalsInProgress;
+  private readonly pendingTonSwapWeb = new Map<string, AbortController>();
   private readonly activeSwapAccounts = new Set<string>();
   /** The requests whose send or cancel has an outcome that no page has shown yet (`untilShown`). */
   private readonly unshownOutcomes = new Map<string, () => void>();
@@ -3761,6 +3763,31 @@ export default class Extension extends FWExtensionBase {
         return this.signingTonSubscribe(id, port);
 
       // TON Connect
+      case 'pri(tonConnect.tonSwapWeb)': {
+        if (IS_EXTENSION || port) throw new Error('Standalone wallet required');
+        const rpc = request as TonSwapWebRequest;
+        const { cancelId } = rpc;
+        if (!cancelId) return handleTonSwapWeb(this.state.tonConnectService, rpc);
+        if (typeof cancelId !== 'string' || cancelId.length !== 36 || this.pendingTonSwapWeb.has(cancelId))
+          throw new Error('Invalid TONSWAP review identifier');
+
+        const controller = new AbortController();
+        this.pendingTonSwapWeb.set(cancelId, controller);
+        try {
+          return await handleTonSwapWeb(this.state.tonConnectService, rpc, controller.signal);
+        } finally {
+          this.pendingTonSwapWeb.delete(cancelId);
+        }
+      }
+
+      case 'pri(tonConnect.cancelTonSwapWeb)': {
+        if (IS_EXTENSION || port) throw new Error('Standalone wallet required');
+        const controller = this.pendingTonSwapWeb.get(request as string);
+        controller?.abort();
+
+        return !!controller;
+      }
+
       case 'pri(tonConnect.requests)':
         return this.tonConnectRequestsSubscribe(id, port);
 

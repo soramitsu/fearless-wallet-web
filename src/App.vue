@@ -103,6 +103,9 @@ export default defineComponent({
 
         if (popupIds.includes(win.id ?? 0) && hasRequests) return;
       }
+    } else {
+      // Standalone TONSWAP reviews run in this wallet window, without an extension popup.
+      await Promise.all([this.extensionStore.subscribeTonConnectRequests(), this.extensionStore.subscribeTonSignRequests()]);
     }
 
     setTitle();

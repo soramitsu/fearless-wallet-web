@@ -16,6 +16,7 @@ import { TonProviderError } from '@extension-base/services/ton-provider';
 import TonConnectStore, { type TonConnectSession } from './store';
 import { fetchTonConnectManifest, type TonConnectManifest } from './manifest';
 import {
+  findTonConnectAccount,
   sendTonConnectTransaction,
   signTonData,
   signTonProof,
@@ -25,14 +26,14 @@ import {
 } from './signer';
 import type { TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
 import type { Shown } from '@extension-base/utils/onceShown';
-import { TON_CONNECT_TESTNET, type TonConnectNetwork } from '@/util/tonConnect/device';
-import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import type State from '@extension-base/background/handlers/State';
 import type {
   TonRequestsSubjectPayload,
   TonSigningResponse,
   TonSignDataPreview,
 } from '@extension-base/services/request-service/types';
+import { TON_CONNECT_TESTNET, type TonConnectNetwork } from '@/util/tonConnect/device';
+import { TONSWAP_TESTNET_ORIGIN } from '@/util/tonSwap';
 import { APP_VERSION, IS_EXTENSION } from '@/consts/global';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { assertWalletAllowsNormalUse } from '@/util/walletRecoveryPolicy';
@@ -351,14 +352,14 @@ export class TonConnectService {
   }
 
   private accountView(session: TonConnectSession) {
-    const account = this.state.keyringService.tonKeyring.accountSubject.value[session.address];
+    const account = findTonConnectAccount(this.state, session.address);
 
     if (!account) throw new TonConnectError(RPC_ERROR.UNKNOWN_APP, 'The connected wallet is gone');
 
     return {
       address: session.address,
       name: account.name ?? '',
-      publicKey: Buffer.from(account.publicKey).toString('hex'),
+      publicKey: account.publicKeyHex,
     };
   }
 

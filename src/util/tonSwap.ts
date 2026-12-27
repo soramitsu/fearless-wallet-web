@@ -1,4 +1,5 @@
 import type { NetworkJson } from '@extension-base/types';
+import { APP_VERSION, IS_EXTENSION } from '@/consts/global';
 import { TON_ID } from '@/consts/currencies';
 
 export const TONSWAP_TESTNET_ORIGIN = 'https://test.tonswap.org';
@@ -12,5 +13,61 @@ export function supportsTonSwap(network: NetworkJson | undefined): boolean {
 }
 
 export function openTonSwap(): void {
-  window.open(TONSWAP_TESTNET_URL, '_blank', 'noopener,noreferrer');
+  if (IS_EXTENSION) {
+    window.open(TONSWAP_TESTNET_URL, '_blank', 'noopener,noreferrer');
+
+    return;
+  }
+
+  const url = new URL(TONSWAP_TESTNET_URL);
+  url.hash = new URLSearchParams({ fearlessWeb: window.location.origin }).toString();
+  const popup = window.open(url.href, '_blank');
+  if (!popup) return;
+
+  // Each launch gets one channel from the exact tab opened by this click. Navigation
+  // cannot transfer that channel to a new document, even at the same origin.
+  const handshake = 'fearless:tonswap:testnet:v1';
+  const controller = new AbortController();
+  let port: MessagePort | undefined;
+  let lastId = 0;
+  let busy = false;
+  const stop = () => {
+    window.removeEventListener('message', onHello);
+    window.removeEventListener('pagehide', stop);
+    window.clearTimeout(timer);
+    controller.abort();
+    port?.close();
+  };
+  const onHello = (event: MessageEvent) => {
+    if (event.origin !== TONSWAP_TESTNET_ORIGIN || event.source !== popup ||
+        event.data?.type !== handshake || event.ports.length !== 1) return;
+
+    window.removeEventListener('message', onHello);
+    window.clearTimeout(timer);
+    const channel = event.ports[0];
+    port = channel;
+    channel.onmessage = async ({ data }) => {
+      if (popup.closed || data?.type === 'close') return stop();
+      const { id, method, params } = data ?? {};
+      if (!Number.isSafeInteger(id) || id <= lastId || busy || !Array.isArray(params) ||
+          !['connect', 'restoreConnection', 'send', 'disconnect'].includes(method)) return;
+
+      lastId = id;
+      busy = true;
+      try {
+        const { requestTonSwap } = await import('@/extension/messaging/ton-connect');
+        const result = await requestTonSwap(method, params, controller.signal);
+        channel.postMessage({ id, result });
+      } catch {
+        channel.postMessage({ id });
+      } finally {
+        busy = false;
+        if (!controller.signal.aborted && !popup.closed && (method === 'connect' || method === 'send')) popup.focus();
+      }
+    };
+    channel.postMessage({ type: handshake, version: APP_VERSION });
+  };
+  const timer = window.setTimeout(stop, 60000);
+  window.addEventListener('message', onHello);
+  window.addEventListener('pagehide', stop);
 }

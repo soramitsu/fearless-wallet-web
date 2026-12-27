@@ -25,6 +25,7 @@ import type {
   SigningRequest,
 } from '@extension-base/background/types/types';
 import type { Features } from '@/stores/extension/types';
+import { IS_EXTENSION } from '@/consts/global';
 import {
   subscribeAuthorizeRequests,
   approveAuthRequest,
@@ -384,7 +385,7 @@ export const actions: Actions = {
     removeSigningRequest(this, queue, id);
     routeSigningRequests(this);
 
-    this.fetchTabStatus();
+    if (IS_EXTENSION) this.fetchTabStatus();
     return signed;
   },
 

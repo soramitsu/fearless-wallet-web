@@ -32,6 +32,7 @@ export class PopupHandler {
   }
 
   public updateIcon(shouldClose?: boolean): void {
+    if (!IS_EXTENSION) return;
     const numRequests = this.state.requestService.numRequests;
     const text = numRequests > 0 ? numRequests.toString() : '';
 

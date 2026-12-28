@@ -74,14 +74,14 @@ entry:
 [TONSWAP Testnet](https://test.tonswap.org/swap) requires TON Testnet (`-3`). The extension rejects
 a mainnet connection from this origin and ignores old grants that lack an explicit testnet selection.
 In standalone web, select **TON Testnet** in the portfolio and choose **Swap on TONSWAP Testnet**.
-The site opens in a new tab. The connected extension signs the transaction.
+The site opens in a new tab. Select **Fearless Web** to sign in the standalone wallet with extensions disabled.
 
 Use isolated browser profiles and disposable testnet wallets. Complete first-run onboarding before opening
 the picker. A test that creates an account through extension messaging can still land on the welcome
 screen. Run `node --test scripts/test-ton-connect-smoke-profile.mjs` to check the setup guards.
 
-1. Open a fresh swap page for each of Chrome, Firefox and the standalone web launcher. Select
-   **Fearless Wallet** once. Check the origin, the testnet label and the wallet address in the approval.
+1. Open a fresh swap page in each client. For a new connection, select **Fearless Wallet** in Chrome
+   and Firefox, or **Fearless Web** from the standalone launcher. Check the origin, the testnet label and the wallet address in the approval.
 2. Claim test T3 if needed. Record both token balances, the input amount and the quoted minimum output.
    Review and approve a single T3 to test USDT swap. Keep the original page open.
 3. Wait for confirmation. Match the wallet transaction to the T3 debit and USDT credit in the same
@@ -89,3 +89,32 @@ screen. Run `node --test scripts/test-ton-connect-smoke-profile.mjs` to check th
 4. Record the build revision, package hashes, document identity, approval count and a distinct transaction
    hash for each run. A reload or repeated request fails the first-attempt check. If the status is unclear,
    inspect the original transaction before doing anything else.
+
+### Check a saved connection across an upgrade
+
+1. Start with a build that predates origin verification, such as `705554ce7`. Connect once on testnet.
+   Confirm that the wallet saved the correct account, origin and network without a `verifiedSource`.
+   Keep both the wallet and TONSWAP browser storage intact. Close the setup tab without disconnecting.
+2. Install the candidate in the same profile. In Firefox, replace the temporary add-on under its original ID.
+   For standalone web, keep the wallet origin and wait for the updated service worker to activate.
+   Check the saved connection again before opening TONSWAP. Its timestamp and request history must be unchanged.
+3. Open TONSWAP once. Expect `restoreConnection` and no `connect`, picker selection or connection approval.
+   Check **Verified origin** on the claim and swap approvals. An unused connection starts with request ID
+   `0`, followed by `1`. A connection used before the upgrade must continue from its saved counter.
+4. Verify the balances and trace as above. Keep the swap tab open from restoration through confirmation.
+   Do not edit wallet storage or repeat a submission to recover a failed check.
+
+Chrome can keep a cached background worker when two unpacked builds have the same version. In a disposable
+Chrome for Testing profile, use the browser CDP session with extension debugging enabled over a pipe.
+`installTonConnectWallet` checks the running script hash against the production bundle before the dApp opens.
+Use the same unpacked path for the two installs to keep the extension ID stable.
+
+```js
+import { installTonConnectWallet } from './scripts/ton-connect-upgrade.mjs';
+
+const previous = await installTonConnectWallet(cdp, directory);
+// Connect once, close the setup tabs and replace the files in directory.
+const upgraded = await installTonConnectWallet(cdp, directory, previous);
+```
+
+Run `node --test scripts/test-ton-connect-upgrade.mjs` to check the installer guards.

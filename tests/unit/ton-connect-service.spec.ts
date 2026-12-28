@@ -748,12 +748,18 @@ describe('TON Connect service: requests', () => {
     const origin = 'https://test.tonswap.org';
     const manifestUrl = origin + '/tonconnect-manifest.json';
     const metadata = { name: 'TONSWAP Testnet', url: origin, iconUrl: origin + '/tonswap-icon-180.png' };
-    const grant = { origin, address: ADDRESS, network: '-3', connectedAt: NOW - 60, lastRequestId: '40', manifest: metadata };
+    const grant = { origin, address: ADDRESS, network: '-3', connectedAt: (NOW - 60) * 1000, lastRequestId: '40', manifest: metadata };
 
-    async function legacy(options: { site?: string; name?: string } = {}) {
-      const { state, handler, provider, store } = setup();
+    async function legacy(options: { site?: string; name?: string; unused?: boolean } = {}) {
+      const context = setup();
+      const { state, store } = context;
       const site = options.site ?? origin;
-      const saved = { ...grant, origin: site, manifest: { ...metadata, name: options.name ?? metadata.name } };
+      const saved = {
+        ...grant,
+        origin: site,
+        manifest: { ...metadata, name: options.name ?? metadata.name },
+        lastRequestId: options.unused ? undefined : grant.lastRequestId,
+      };
       const record = readTonConnectSessions({ version: 1, sessions: { [site]: saved } });
       await store.mutateSessions((current) => Object.assign(current, record));
       const fetchManifest = vi.fn(async (url: string) => {
@@ -763,8 +769,56 @@ describe('TON Connect service: requests', () => {
       });
       const start = () => new TonConnectService(state as never, fetchManifest, () => NOW, store);
 
-      return { start, fetchManifest, handler, provider, store };
+      return { ...context, start, fetchManifest };
     }
+
+    it.each(['extension', 'standalone'])('restores an unused pre-verification grant and signs IDs 0 and 1 on %s', async (client) => {
+      const web = client === 'standalone';
+      const context = await legacy({ unused: true });
+      const { start, provider, store, handler, state, fetchManifest } = context;
+      const service = start();
+      const connect = vi.spyOn(service, 'connect');
+      const saved = (await store.readSessions()).sessions[origin];
+
+      // The old wallet persisted the grant before the SDK sent its first transaction.
+      expect(saved).not.toHaveProperty('lastRequestId');
+      expect(saved.manifest).not.toHaveProperty('verifiedSource');
+      state.networkService.networkValues.push({ name: 'TON Testnet' });
+      Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: async () => provider } } });
+
+      surface.extension = !web;
+      try {
+        const restored = web
+          ? await handleTonSwapWeb(service, { method: 'restoreConnection', params: [] })
+          : await service.restoreConnection(origin);
+        expect(restored).toMatchObject({ event: 'connect', payload: { items: [{ address: wallet.address.toRawString(), network: '-3' }] } });
+        const verified = { ...saved, manifest: { ...metadata, verifiedSource: manifestUrl } };
+        expect((await store.readSessions()).sessions[origin]).toEqual(verified);
+
+        for (const id of ['0', '1']) {
+          provider.getWalletState.mockResolvedValue({ seqno: Number(id), deployed: id === '1' });
+          const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+          const request = { id, method: 'sendTransaction', params: [JSON.stringify({ network: '-3', messages })] };
+          const result = web
+            ? handleTonSwapWeb(service, { method: 'send', params: [request] })
+            : service.send(origin, request);
+
+          await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)).toMatchObject([
+            { origin, network: '-3', tonSwapOriginVerified: true, account: { address: ADDRESS } },
+          ]));
+          expect(provider.sendMessage).toHaveBeenCalledTimes(Number(id));
+          await approveQueued({ ...context, service });
+          expect(await result).toMatchObject({ id, result: expect.any(String) });
+          expect(provider.sendMessage).toHaveBeenCalledTimes(Number(id) + 1);
+          expect((await store.readSessions()).sessions[origin]).toEqual({ ...verified, lastRequestId: id });
+        }
+        expect(fetchManifest).toHaveBeenCalledOnce();
+        expect(connect).not.toHaveBeenCalled();
+        expect(service.numConnectRequests).toBe(0);
+      } finally {
+        surface.extension = true;
+      }
+    });
 
     it.each([
       ['extension', 'restore'], ['extension', 'send'], ['standalone', 'restore'], ['standalone', 'send'],

@@ -42,10 +42,15 @@ export function assertHeadedWindow(session, native, view) {
   identity(app, pid);
   assert.equal(native.pid, pid);
   assert.equal(native.active, true, 'Browser is not frontmost');
-  const win = native.windows[0];
+  // macOS reports attached panels (e.g. Chrome's translation bubble) before
+  // the window they belong to. Keep the first surface large enough to show
+  // the review, so an approval popup still wins over a larger main window.
+  const win = native.windows.find(
+    ({ bounds }) =>
+      Number.isFinite(bounds.Width) && Number.isFinite(bounds.Height) && bounds.Width >= 240 && bounds.Height >= 300
+  );
   assert.ok(win && win.pid === pid, 'No visible window for browser process');
   assert.ok(Number.isSafeInteger(win.id) && win.id > 0);
-  assert.ok(win.bounds.Width > 0 && win.bounds.Height > 0, 'Empty native window');
   assert.equal(view.visible, true);
   assert.equal(view.focused, true);
   assert.ok(Number.isFinite(view.document) && view.document > 0);

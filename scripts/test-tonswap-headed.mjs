@@ -66,3 +66,12 @@ test('bind all stages to the browser process and original dApp and approval docu
     assert.throws(() => validate(bad));
   }
 });
+
+test('ignore attached translation panels but preserve the front approval popup', () => {
+  const panel = { id: 1, pid: 18, bounds: { Width: 282, Height: 47 } };
+  const popup = { id: 2, pid: 18, bounds: { Width: 577, Height: 640 } };
+  const windowWith = (...windows) => assertHeadedWindow(session, { ...native, windows }, view);
+  assert.equal(windowWith(panel, ...native.windows), 12);
+  assert.equal(windowWith(panel, popup, ...native.windows), 2);
+  assert.throws(() => windowWith(panel));
+});

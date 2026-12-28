@@ -23,15 +23,26 @@ export function openTonSwap(): void {
   const url = new URL(TONSWAP_TESTNET_URL);
   url.hash = new URLSearchParams({ fearlessWeb: window.location.origin }).toString();
   const popup = window.open(url.href, '_blank');
-  if (!popup) return;
+  if (popup) pairTonSwap(popup, false);
+}
 
-  // Each launch gets one channel from the exact tab opened by this click. Navigation
+// The dApp can open a wallet only to resume its existing grant. It must not be
+// able to turn a missing, revoked or invalid grant into a connection prompt.
+export function resumeTonSwap(opener: Window): void {
+  if (IS_EXTENSION || opener.closed) return;
+  pairTonSwap(opener, true);
+  opener.postMessage({ type: 'fearless:tonswap:testnet:ready:v1' }, TONSWAP_TESTNET_ORIGIN);
+}
+
+function pairTonSwap(popup: Window, restoreOnly: boolean): void {
+  // Each launch gets one channel from the exact peer window. Navigation
   // cannot transfer that channel to a new document, even at the same origin.
   const handshake = 'fearless:tonswap:testnet:v1';
   const controller = new AbortController();
   let port: MessagePort | undefined;
   let lastId = 0;
   let busy = false;
+  let restored = false;
   const stop = () => {
     window.removeEventListener('message', onHello);
     window.removeEventListener('pagehide', stop);
@@ -48,21 +59,30 @@ export function openTonSwap(): void {
     const channel = event.ports[0];
     port = channel;
     channel.onmessage = async ({ data }) => {
+      if (controller.signal.aborted) return;
       if (popup.closed || data?.type === 'close') return stop();
       const { id, method, params } = data ?? {};
       if (!Number.isSafeInteger(id) || id <= lastId || busy || !Array.isArray(params) ||
           !['connect', 'restoreConnection', 'send', 'disconnect'].includes(method)) return;
 
       lastId = id;
+      if (restoreOnly && (restored ? method !== 'send' && method !== 'disconnect' : method !== 'restoreConnection')) {
+        channel.postMessage({ id });
+        return stop();
+      }
+
       busy = true;
       try {
         const { requestTonSwap } = await import('@/extension/messaging/ton-connect');
         const result = await requestTonSwap(method, params, controller.signal);
+        if (restoreOnly && method === 'restoreConnection')
+          restored = !!result && typeof result === 'object' && 'event' in result && result.event === 'connect';
         channel.postMessage({ id, result });
       } catch {
         channel.postMessage({ id });
       } finally {
         busy = false;
+        if (restoreOnly && (!restored || method === 'disconnect')) stop();
         if (!controller.signal.aborted && !popup.closed && (method === 'connect' || method === 'send')) popup.focus();
       }
     };

@@ -93,7 +93,10 @@ async function forget(address: string) {
   await BaseExtensionStore.flush().catch(() => undefined);
 }
 
-describe('Substrate path password in the background keyring', { timeout: 120_000 }, () => {
+declare const __FEARLESS_TEST_BUDGET__: number;
+const importTimeout = Math.max(120_000, __FEARLESS_TEST_BUDGET__);
+
+describe('Substrate path password in the background keyring', { timeout: importTimeout }, () => {
   it('imports open the account iOS and Android open, for every vector and key type', async () => {
     for (const item of vectors) {
       for (const crypto of CRYPTO) {

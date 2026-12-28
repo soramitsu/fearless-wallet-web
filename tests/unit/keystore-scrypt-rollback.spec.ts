@@ -38,6 +38,7 @@ import type { KeypairType, KeyringPair$Json } from '@subwallet/keyring/types';
 // vitest loads them with the same rewrite (vitest.config.ts).
 
 declare const __FEARLESS_TEST_BUDGET__: number;
+const keyExportTimeout = Math.max(60_000, __FEARLESS_TEST_BUDGET__);
 const rollbackTimeout = Math.max(120_000, __FEARLESS_TEST_BUDGET__);
 
 const NEW_MASTER = 'Master password changed in 4.2.0';
@@ -275,7 +276,7 @@ describe('a key 4.2.0 re-encrypts opens in the 3.0.5 keyring (from the Yarn cach
 
     expect(scryptParamsOf(exported as unknown as KeyringPair$Json)).toEqual({ N: 32768, p: 1, r: 8 });
     expect(u8aToString(legacy.utilCrypto.jsonDecrypt(exported, NEW_MASTER))).toBe(accounts);
-  }, 60_000);
+  }, keyExportTimeout);
 
   it('without the rewrite, 3.0.x refuses the key 4.2.0 writes and 4.2.0 still opens it', () => {
     const [{ json, password }] = shippedKeys(profile306, () => profile306.provenance.masterPassword).filter(({ type }) => type === 'sr25519');
@@ -291,5 +292,5 @@ describe('a key 4.2.0 re-encrypts opens in the 3.0.5 keyring (from the Yarn cach
     expect(() => pair.decodePkcs8(NEW_MASTER)).toThrow('Invalid injected scrypt params found');
     // Keys an earlier 4.2.0 candidate wrote this way stay readable by this build.
     expect(u8aToHex(openAs420(unrewritten, NEW_MASTER).secretKey)).toBe(u8aToHex(key.secretKey));
-  }, 60_000);
+  }, keyExportTimeout);
 });

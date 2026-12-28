@@ -127,6 +127,8 @@ const memoryPendingStore = () => {
   };
 };
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+
 describe('background Bitcoin transfer adapter', () => {
   beforeEach(() => {
     process.env.VUE_APP_ENABLE_BITCOIN_TRANSFERS = 'true';
@@ -324,7 +326,7 @@ describe('background Bitcoin transfer adapter', () => {
     expect(client.getAddress).toHaveBeenCalledTimes(discoveredRequests * 2);
     await estimateBitcoinTransferFee(params, client, options);
     expect(client.getAddress).toHaveBeenCalledTimes(discoveredRequests * 3);
-  }, 60_000);
+  }, Math.max(60_000, __FEARLESS_TEST_BUDGET__));
 
   it('retries discovery after a failed quote instead of caching its rejection', async () => {
     const client = {

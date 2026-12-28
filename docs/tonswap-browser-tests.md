@@ -32,6 +32,6 @@ const { page: target, inspect } = review;
 const receipt = await captureFirefoxApproval({ request, target, inspect, expectedText, file });
 ```
 
-Obtain `expectedText` from the independently checked, collapsed signing review on that frame. Save each capture to a new file before expanding the raw request. Keep the complete approval text alongside the image because the popup can scroll. The capture checks document identity and review contents, decodes the PNG, checks its pixels and returns the dimensions, SHA-256 and capture time.
+Obtain `expectedText` from the independently checked, collapsed signing review on that frame. Save each capture to a new file before expanding the raw request. Keep the complete approval text alongside the image because the popup can scroll. Use one destination per approval. Before dispatch, the helper exclusively creates an adjacent `.attempt` record with the browsing context, document and timestamp. It keeps that record if Firefox fails to respond or returns an invalid image. Preserve the record and stop the run on failure. The capture checks document identity and review contents, decodes the PNG, checks its pixels and returns the dimensions, SHA-256 and capture time.
 
 A missing or changed review, a blank image or an existing file fails the capture. Never report an approval screenshot without a file. Capture does not press Approve. Keep the checks for site identity, testnet, amounts, fees, request ID and expiry in the signing flow.

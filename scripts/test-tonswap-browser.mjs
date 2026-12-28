@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -191,5 +191,48 @@ test('binds both screenshot checks to the selected frame and fails when the popu
   assert.equal((await inspect()).document, 99);
   document.visibilityState = 'hidden';
   await assert.rejects(captureFirefoxApproval({ ...options, inspect }), /visible/);
+  await assert.rejects(readFile(options.file), { code: 'ENOENT' });
+});
+
+test('records the attempt before dispatch and never recaptures after a lost response', async (t) => {
+  const { options, review } = await fixture(t);
+  let captures = 0;
+  const request = async (packet) => {
+    if (packet.type !== 'capture') return options.request(packet);
+    captures++;
+    const attempt = JSON.parse(await readFile(options.file + '.attempt', 'utf8'));
+    assert.equal(attempt.document, review.document);
+    assert.equal(attempt.browsingContextID, packet.args.browsingContextID);
+    assert.ok(Number.isFinite(Date.parse(attempt.requestedAt)));
+    throw new Error('Lost response');
+  };
+  await assert.rejects(captureFirefoxApproval({ ...options, request }), /Lost response/);
+  await assert.rejects(captureFirefoxApproval({ ...options, request }), { code: 'EEXIST' });
+  assert.equal(captures, 1);
+  await assert.rejects(readFile(options.file), { code: 'ENOENT' });
+});
+
+test('only one concurrent caller can ask Firefox for a screenshot', async (t) => {
+  const { options, calls } = await fixture(t);
+  const results = await Promise.allSettled([captureFirefoxApproval(options), captureFirefoxApproval(options)]);
+  assert.equal(results.filter((result) => result.status === 'fulfilled').length, 1);
+  assert.equal(results.find((result) => result.status === 'rejected').reason.code, 'EEXIST');
+  assert.equal(calls.filter((packet) => packet.type === 'capture').length, 1);
+});
+
+test('a PNG from an earlier runner prevents dispatch even without an attempt file', async (t) => {
+  const { options, bytes, calls } = await fixture(t);
+  await writeFile(options.file, bytes);
+  await assert.rejects(captureFirefoxApproval(options), { code: 'EEXIST' });
+  assert.ok(!calls.some((packet) => packet.type === 'capture'));
+});
+
+test('a review that changes during capture cannot be saved or recaptured', async (t) => {
+  const { options, review, calls } = await fixture(t);
+  const inspect = async () =>
+    calls.some((packet) => packet.type === 'capture') ? { ...review, visible: false } : review;
+  await assert.rejects(captureFirefoxApproval({ ...options, inspect }), /changed during capture/);
+  await assert.rejects(captureFirefoxApproval(options), { code: 'EEXIST' });
+  assert.equal(calls.filter((packet) => packet.type === 'capture').length, 1);
   await assert.rejects(readFile(options.file), { code: 'ENOENT' });
 });

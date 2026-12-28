@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { writeFile } from 'node:fs/promises';
+import { lstat, writeFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
 
 // Setup only. An already-connected swap must never enter the picker.
@@ -53,6 +53,17 @@ export async function captureFirefoxApproval({ request, target, inspect, expecte
     args: { fullpage: true },
   });
   assert.ok(!layout.error && layout.rect?.width > 0 && layout.rect.height > 0, 'No capture rectangle');
+  // Rendering the layout may have closed the popup or changed the review.
+  // Reserve the destination before talking to the screenshot actor. Keep the
+  // attempt record even on failure so a lost response cannot cause a recapture.
+  assert.deepEqual(await inspect(), before, 'Approval changed before capture');
+  const existing = await lstat(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (existing) throw Object.assign(new Error('Approval image already exists'), { code: 'EEXIST' });
+  const attempt = { browsingContextID, document: before.document, requestedAt: new Date().toISOString() };
+  await writeFile(file + '.attempt', JSON.stringify(attempt) + '\n', { flag: 'wx', mode: 0o600 });
   const { value: image } = await request({
     to: screenshotActor,
     type: 'capture',

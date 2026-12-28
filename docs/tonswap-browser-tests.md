@@ -74,3 +74,14 @@ node /path/to/fearless-wallet-web/scripts/audit-tonswap-testnet.mjs /path/to/run
 ```
 
 The audit reads the saved testnet release under `live/after`, the three verified wallet results and transaction snapshots under `chain`, and the matching approval and request records under `web`. It checks the 1 T3 swap terms, claim and swap identifiers, and displayed fees against the signed messages and emits JSON with `decoded` and `fees` arrays. Keep the original chain traces and navigation logs for separate settlement and connection checks.
+
+## Confirm a headed TONSwap visit
+
+Use visible windows for one client at a time. In Chrome for Testing launch Playwright with `headless: false`, then call `chromiumSession(context.browser(), standalone)` from `scripts/tonswap-headed.mjs`. Standalone must disable extensions. For Firefox unset `MOZ_HEADLESS`, omit the headless launch argument and call `firefoxSession(capabilities)` with the WebDriver session attached to the running browser. Persist the returned app and PID only. Keep command lines and profile paths private.
+
+Record the TONSwap window before opening Fearless, each visible signing review before capture, and TONSwap again at settlement. At each stage call `assertHeadedWindow(session, native, view)` and store `{ stage, session, native, view }`. Use stages `dapp`, `claim`, `swap` and `settled`.
+
+- Collect `native` independently from the operating system. Record the browser PID, whether it is frontmost as `active`, and the on-screen normal windows for that PID in front-to-back order. Include each window's PID, ID and bounds as `{ pid, id, bounds: { Width, Height } }`. On macOS use the layer-zero windows from Core Graphics and the active application from NSWorkspace.
+- In the selected document record `{ visible: document.visibilityState === 'visible', focused: document.hasFocus(), document: performance.timeOrigin }`. Use the actual approval popup when the extension has a second copy of the request.
+- Use the returned native window ID for a window-only screenshot of TONSwap. Keep the original one-shot approval captures. Never capture the entire desktop or the profile setup.
+- Run `assertHeadedVisit(records, proof, { claim, swap })` with the visit proof and two capture records alongside the navigation, grant and chain checks. Run `node --test scripts/test-tonswap-headed.mjs` for the browser and window checks.

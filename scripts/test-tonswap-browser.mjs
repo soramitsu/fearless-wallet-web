@@ -6,6 +6,7 @@ import test from 'node:test';
 import { runInNewContext } from 'node:vm';
 import { PNG } from 'pngjs';
 import {
+  captureBrowserApproval,
   captureFirefoxApproval,
   checkApprovalPng,
   chooseTonSwapWallet,
@@ -235,4 +236,88 @@ test('a review that changes during capture cannot be saved or recaptured', async
   await assert.rejects(captureFirefoxApproval(options), { code: 'EEXIST' });
   assert.equal(calls.filter((packet) => packet.type === 'capture').length, 1);
   await assert.rejects(readFile(options.file), { code: 'ENOENT' });
+});
+
+async function browserFixture(t) {
+  const {
+    options: { expectedText, file },
+    bytes,
+  } = await fixture(t);
+  const calls = [];
+  const parent = { opacity: '1', visibility: 'visible', getAnimations: () => [] };
+  const view = {
+    performance: { timeOrigin: 1234 },
+    getComputedStyle: (element) => element,
+    setTimeout: () => 1,
+    clearTimeout: () => {},
+    requestAnimationFrame: (fn) =>
+      Promise.resolve().then(() => {
+        calls.push('frame');
+        view.tick(calls.length);
+        fn();
+      }),
+    tick: () => {},
+  };
+  const doc = { fonts: { status: 'loaded' }, defaultView: view, visibilityState: 'visible' };
+  const review = {
+    ...parent,
+    isConnected: true,
+    ownerDocument: doc,
+    parentElement: parent,
+    innerText: expectedText,
+    querySelector: () => true,
+    getClientRects: () => [rect],
+    evaluate: (fn, args) => fn(review, args),
+    dispose: () => calls.push('dispose'),
+  };
+  const page = {
+    locator: () => ({ elementHandle: async () => review }),
+    screenshot: async () => {
+      calls.push('capture');
+      return bytes;
+    },
+  };
+  return { options: { page, file, expectedText }, view, review, parent, doc, calls };
+}
+
+test('waits through a parent fade, pending animation and font load before one capture', async (t) => {
+  const { options, view, parent, doc, calls } = await browserFixture(t);
+  view.tick = (frame) => {
+    parent.opacity = frame === 1 ? '0.4' : '1';
+    parent.getAnimations = () => (frame === 2 ? [{ pending: true }] : []);
+    doc.fonts.status = frame === 4 ? 'loading' : 'loaded';
+  };
+  const result = await captureBrowserApproval(options);
+  assert.equal(result.frames, 6);
+  assert.equal(result.consecutive, 2);
+  assert.equal(result.document, 1234);
+  assert.deepEqual(calls.slice(6), ['capture', 'dispose']);
+  assert.equal(checkApprovalPng(await readFile(options.file)).sha256, result.sha256);
+  await assert.rejects(captureBrowserApproval(options), { code: 'EEXIST' });
+  assert.equal(calls.filter((x) => x === 'capture').length, 1);
+});
+
+test('rejects changed or detached reviews without requesting a screenshot', async (t) => {
+  for (const change of [{ isConnected: false }, { innerText: 'another payment' }, { querySelector: () => null }]) {
+    const { options, review, view, calls } = await browserFixture(t);
+    view.tick = (frame) => {
+      if (frame === 2) Object.assign(review, change);
+    };
+    await assert.rejects(captureBrowserApproval(options), /changed/);
+    assert.deepEqual(calls, ['frame', 'frame', 'dispose']);
+  }
+});
+
+test('a dimming review during capture cannot produce evidence or be recaptured', async (t) => {
+  const { options, parent, calls } = await browserFixture(t);
+  const take = options.page.screenshot;
+  options.page.screenshot = async () => {
+    parent.opacity = '0.3';
+    return take();
+  };
+  await assert.rejects(captureBrowserApproval(options), /dimmed/);
+  await assert.rejects(readFile(options.file), { code: 'ENOENT' });
+  parent.opacity = '1';
+  await assert.rejects(captureBrowserApproval(options), { code: 'EEXIST' });
+  assert.equal(calls.filter((x) => x === 'capture').length, 1);
 });

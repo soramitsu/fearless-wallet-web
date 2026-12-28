@@ -20,6 +20,22 @@ Navigate to [TONSwap Testnet](https://test.tonswap.org/swap) before opening the 
 
 Keep the same document through settlement. Compare its time origin and navigation count, the saved grant and the observed TON Connect calls. Expect one restore and one send per approval. A T3 claim and swap are separate requests.
 
+## Verify the Firefox visit order
+
+Run `node --test scripts/test-tonswap-firefox-order.mjs` for the clock and ordering tests. Record `runnerAt` with `new Date().toISOString()` when the runner receives each Firefox observation. Store the restoration observation's `runnerAt` as `restoredAt` in the visit proof. Keep Firefox's original `at` and `performance.timeOrigin` values intact.
+
+Run `node scripts/tonswap-firefox-order.mjs /path/to/run` against the saved Firefox journal, wallet navigation marker and upgrade records. The runner must observe restoration before requesting the wallet. The tab snapshot must still contain only TONSwap and a blank tab. Separately, the browser must place the TONSwap document before the upgraded wallet document. Each clock can have its own offset. The verifier never subtracts a Firefox document timestamp from the runner's wall clock.
+
+## Capture a Chrome or standalone approval
+
+The parent form can still be fading in when its text becomes visible. Use a pinned review and the independently verified collapsed text. Capture the approval before opening the raw data.
+
+```js
+const proof = await captureBrowserApproval({ page, expectedText: review.text, file });
+```
+
+The helper waits for fonts, a visible document, full opacity and no active animation on the review or its ancestors for two consecutive frames. It reserves the destination, checks the same review immediately before and after one screenshot, and validates the original PNG. Preserve the proof, the adjacent `.attempt` record and the original image. Stop if the view changes, the image is blank or the deadline expires. Expanding the request and signing remain separate steps.
+
 ## Capture the visible Firefox approval
 
 The open wallet tab can render the pending transaction while a separate popup displays it. A DOM match alone can select the hidden copy. Use the existing Firefox DevTools connection and the extension's exact `popup.html` URL. The following example assumes `request` sends a DevTools packet, `getTarget` returns a tab's frame and `evaluate` returns the result of a browser expression in that frame.

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { Buffer } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import { lstat, writeFile } from 'node:fs/promises';
 import { PNG } from 'pngjs';
@@ -36,6 +37,16 @@ export function checkApprovalPng(bytes) {
   return { width, height, sha256: createHash('sha256').update(bytes).digest('hex') };
 }
 
+async function reserveCapture(file, identity) {
+  const existing = await lstat(file).catch((error) => {
+    if (error.code !== 'ENOENT') throw error;
+    return null;
+  });
+  if (existing) throw Object.assign(new Error('Approval image already exists'), { code: 'EEXIST' });
+  const attempt = { ...identity, requestedAt: new Date().toISOString() };
+  await writeFile(file + '.attempt', JSON.stringify(attempt) + '\n', { flag: 'wx', mode: 0o600 });
+}
+
 // Firefox exposes extension popups to DevTools even when Marionette does not
 // enumerate them. Capture the same browsing context as the reviewed document.
 export async function captureFirefoxApproval({ request, target, inspect, expectedText, file }) {
@@ -57,13 +68,7 @@ export async function captureFirefoxApproval({ request, target, inspect, expecte
   // Reserve the destination before talking to the screenshot actor. Keep the
   // attempt record even on failure so a lost response cannot cause a recapture.
   assert.deepEqual(await inspect(), before, 'Approval changed before capture');
-  const existing = await lstat(file).catch((error) => {
-    if (error.code !== 'ENOENT') throw error;
-    return null;
-  });
-  if (existing) throw Object.assign(new Error('Approval image already exists'), { code: 'EEXIST' });
-  const attempt = { browsingContextID, document: before.document, requestedAt: new Date().toISOString() };
-  await writeFile(file + '.attempt', JSON.stringify(attempt) + '\n', { flag: 'wx', mode: 0o600 });
+  await reserveCapture(file, { browsingContextID, document: before.document });
   const { value: image } = await request({
     to: screenshotActor,
     type: 'capture',
@@ -119,4 +124,73 @@ export async function visibleFirefoxReview({ tabs, popupPrefix, getTarget, evalu
     }
   }
   return null;
+}
+
+// Runs in the page on a pinned element. AboveForm can still be fading in when
+// the review itself has opacity 1 and Playwright already considers it visible.
+function reviewPaint(review, { expectedText, timeout }) {
+  const doc = review.ownerDocument;
+  const view = doc.defaultView;
+  function ready() {
+    if (
+      !review.isConnected ||
+      !review.querySelector('details.signing-raw:not([open])') ||
+      review.innerText !== expectedText
+    ) {
+      throw new Error('Approval changed during paint');
+    }
+    if (doc.visibilityState !== 'visible' || doc.fonts.status !== 'loaded' || !review.getClientRects().length)
+      return false;
+    for (let element = review; element; element = element.parentElement) {
+      const style = view.getComputedStyle(element);
+      if (style.visibility !== 'visible' || Number(style.opacity) !== 1) return false;
+      if (element.getAnimations().some((animation) => animation.pending || animation.playState === 'running'))
+        return false;
+    }
+    return true;
+  }
+  if (timeout === 0) return ready();
+  return new Promise((resolve, reject) => {
+    let consecutive = 0;
+    let frames = 0;
+    let frame;
+    const timer = view.setTimeout(() => {
+      view.cancelAnimationFrame(frame);
+      reject(new Error('Approval did not reach full opacity'));
+    }, timeout);
+    function check() {
+      try {
+        frames++;
+        consecutive = ready() ? consecutive + 1 : 0;
+        if (consecutive < 2) {
+          frame = view.requestAnimationFrame(check);
+          return;
+        }
+        view.clearTimeout(timer);
+        resolve({ document: view.performance.timeOrigin, frames, consecutive });
+      } catch (error) {
+        view.clearTimeout(timer);
+        reject(error);
+      }
+    }
+    frame = view.requestAnimationFrame(check);
+  });
+}
+
+export async function captureBrowserApproval({ page, expectedText, file, timeout = 30_000 }) {
+  assert.ok(expectedText && Number.isFinite(timeout) && timeout > 0, 'Missing approval text or timeout');
+  const review = await page.locator('.signing-review').elementHandle({ timeout });
+  try {
+    const paint = await review.evaluate(reviewPaint, { expectedText, timeout });
+    await reserveCapture(file, { document: paint.document });
+    const isReady = () => review.evaluate(reviewPaint, { expectedText, timeout: 0 });
+    assert.ok(await isReady(), 'Approval dimmed before capture');
+    const bytes = await page.screenshot({ type: 'png', fullPage: true, timeout });
+    assert.ok(await isReady(), 'Approval dimmed during capture');
+    const proof = checkApprovalPng(bytes);
+    await writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
+    return { ...paint, ...proof, capturedAt: new Date().toISOString() };
+  } finally {
+    await review.dispose();
+  }
 }

@@ -43,10 +43,16 @@ async function loadedRuntime(cdp, worker, url, timeout) {
  * permission change is needed. Never inspect a user's normal browser profile.
  */
 export async function installTonConnectWallet(cdp, directory, previous, timeout = 120_000) {
+  const { id } = await cdp.send('Extensions.loadUnpacked', { path: resolve(directory) });
+  return verifyTonConnectWorker(cdp, directory, id, previous, timeout);
+}
+
+// Observe an ordinary cold start without asking Chrome to reinstall or reload.
+export async function verifyTonConnectWorker(cdp, directory, id, previous, timeout = 120_000) {
   const path = resolve(directory);
+  const manifest = JSON.parse(await readFile(join(path, 'manifest.json'), 'utf8'));
   const runtime = 'background-runtime.js';
   const expected = createHash('sha256').update(await readFile(join(path, runtime))).digest('hex');
-  const { id } = await cdp.send('Extensions.loadUnpacked', { path });
   if (previous && id !== previous.id) throw new Error('The wallet extension ID changed during the upgrade');
 
   const origin = `chrome-extension://${id}/`;
@@ -54,7 +60,7 @@ export async function installTonConnectWallet(cdp, directory, previous, timeout 
   do {
     const { targetInfos } = await cdp.send('Target.getTargets');
     const worker = targetInfos.find((target) =>
-      target.type === 'service_worker' && target.url === origin + 'background.js' && target.targetId !== previous?.targetId
+      target.type === 'service_worker' && target.url === origin + manifest.background.service_worker && target.targetId !== previous?.targetId
     );
     if (worker) {
       const hash = await loadedRuntime(cdp, worker, origin + runtime, timeout);

@@ -16,6 +16,7 @@ import { parseAst } from 'rollup/parseAst';
 import { auditIrohaSendReadiness } from './audit-iroha-send-readiness.mjs';
 import { assertNoKnownKeyExfiltration } from './audit-key-exfiltration.mjs';
 import { requireBitcoinReleaseSource } from './bitcoin-transfer-source.mjs';
+import { chromeWorkerScript } from './chrome-worker.mjs';
 import { readReleaseTransferFlags } from './release-transfer-flags.mjs';
 
 import { auditBundleHosts, DEFAULT_ALLOWLIST_PATH, readHostAllowlist } from './audit-bundle-hosts.mjs';
@@ -310,7 +311,7 @@ function reviewedRuntimeJavaScript(files, manifest, label) {
   return reachableJavaScript(
     files,
     [
-      manifest.background.service_worker,
+      normalizedManifestResource(manifest.background.service_worker, `${label} service worker`),
       ...manifest.content_scripts.flatMap((entry) => entry.js),
       ...manifest.web_accessible_resources.flatMap((entry) =>
         entry.resources.filter((resource) => resource.endsWith('.js'))
@@ -758,7 +759,7 @@ export const PRODUCTION_CONFIG_PATHS = Object.freeze({
 function validateProductionConfiguration(files, manifest, label) {
   for (const [surface, roots] of [
     ['popup', popupJavaScriptReferences(files.get('popup.html'), `${label} popup.html`)],
-    ['service worker', [manifest.background.service_worker]],
+    ['service worker', [normalizedManifestResource(manifest.background.service_worker, `${label} service worker`)]],
   ]) {
     const javascript = reachableJavaScript(files, roots, label);
 
@@ -850,10 +851,6 @@ function validateManifest(
   requireCondition(
     manifest.homepage_url === EXPECTED_EXTENSION_HOMEPAGE,
     `${label} homepage_url must be ${EXPECTED_EXTENSION_HOMEPAGE}`
-  );
-  requireCondition(
-    manifest.background.service_worker === 'background.js',
-    `${label} must use background.js as its MV3 service worker`
   );
   requireCondition(manifest.background.type === 'module', `${label} background service worker must use module type`);
   validateExactObjectKeys(manifest.action, ['default_popup', 'default_title'], `${label} action`);
@@ -952,6 +949,7 @@ function validateManifest(
     'manifest.json',
     'extension-build-metadata.json',
     'background.js',
+    'background-runtime.js',
     'content.js',
     'page.js',
     'popup.html',
@@ -959,6 +957,10 @@ function validateManifest(
   ]) {
     requireCondition(files.has(requiredFile), `${label} is missing required file ${requiredFile}`);
   }
+  requireCondition(
+    manifest.background.service_worker === chromeWorkerScript(files.get('background.js'), files.get('background-runtime.js')),
+    `${label} MV3 service worker URL must match the packaged background.js and background-runtime.js`
+  );
   // The side panel is the popup's page in Chrome's panel, byte for byte apart from the mark that tells the page where it
   // is, so it can load nothing the popup does not.
   const sidePanelPage = files.get('sidepanel.html').toString('utf8');

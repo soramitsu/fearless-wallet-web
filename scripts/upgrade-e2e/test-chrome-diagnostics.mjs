@@ -154,6 +154,9 @@ test('diagnostics identify the wallet background worker instead of the first com
   assert.equal(extensionWorkerId([
     { type: 'service_worker', url: `chrome-extension://${'d'.repeat(32)}/background.js` },
   ], id), undefined);
+  const worker = `chrome-extension://${id}/background.js?build=`;
+  assert.equal(extensionWorkerId([{ type: 'service_worker', url: worker + 'c'.repeat(64) }], id), id);
+  assert.equal(extensionWorkerId([{ type: 'service_worker', url: worker + 'invalid' }], id), undefined);
   assert.equal(extensionWorkerId([{ type: 'service_worker', url: 'https://example.invalid/background.js' }], id), undefined);
 });
 

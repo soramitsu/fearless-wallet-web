@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 
+import { chromeWorkerScript } from './chrome-worker.mjs';
 import { resolveBuildNodeEnv } from './build-node-env.mjs';
 import { createFirefoxBuildLogPolicy, polkadotIifePackageInfoPlugin } from './firefox-build-warning-policy.mjs';
 import { auditSoraDependencyRemoval } from './audit-sora-dependency-removal.mjs';
@@ -200,7 +201,15 @@ async function writeStaticAssets(sourceBefore) {
   await copyLicenseAssets({ sourceRoot: root, outDir });
   await copyRecursive(path.resolve(root, 'public/icons'), path.join(outDir, 'icons'));
   await fs.copyFile(path.resolve(root, 'public/favicon.ico'), path.join(outDir, 'favicon.ico'));
-  await fs.writeFile(path.join(outDir, 'manifest.json'), `${JSON.stringify(makeManifest(browser), null, 2)}\n`);
+  const manifest = makeManifest(browser);
+  // Watch mode starts independent writers and has no final pair of bundles to fingerprint.
+  if (browser === 'chrome' && !watch) {
+    manifest.background.service_worker = chromeWorkerScript(
+      await fs.readFile(path.join(outDir, 'background.js')),
+      await fs.readFile(path.join(outDir, 'background-runtime.js'))
+    );
+  }
+  await fs.writeFile(path.join(outDir, 'manifest.json'), `${JSON.stringify(manifest, null, 2)}\n`);
   const metadata = await createExtensionBuildMetadata({
     browser,
     mode,

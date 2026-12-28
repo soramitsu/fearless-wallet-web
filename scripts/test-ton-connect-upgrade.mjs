@@ -5,7 +5,8 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { installTonConnectWallet } from './ton-connect-upgrade.mjs';
+import { chromeWorkerScript } from './chrome-worker.mjs';
+import { installTonConnectWallet, verifyTonConnectWorker } from './ton-connect-upgrade.mjs';
 
 const origin = 'chrome-extension://test-wallet/';
 const digest = (code) => createHash('sha256').update(code).digest('hex');
@@ -14,6 +15,8 @@ async function browser(t) {
   const dir = await mkdtemp(join(tmpdir(), 'fw-ton-connect-'));
   t.after(() => rm(dir, { recursive: true, force: true }));
   const cdp = new EventEmitter();
+  cdp.script = 'background.js';
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ background: { service_worker: cdp.script } }));
   const installed = [];
   const detached = [];
   cdp.send = async (method, args) => {
@@ -23,7 +26,7 @@ async function browser(t) {
         installed.push('worker-' + installed.length);
         return { id: 'test-wallet' };
       case 'Target.getTargets':
-        return { targetInfos: installed.map((targetId) => ({ type: 'service_worker', url: origin + 'background.js', targetId })) };
+        return { targetInfos: installed.map((targetId) => ({ type: 'service_worker', url: origin + cdp.script, targetId })) };
       case 'Target.attachToTarget':
         return { sessionId: args.targetId };
       case 'Target.sendMessageToTarget': {
@@ -45,7 +48,7 @@ async function browser(t) {
     return installTonConnectWallet(cdp, dir, previous);
   };
 
-  return { cdp, install, installed, detached };
+  return { cdp, dir, install, installed, detached };
 }
 
 test('a same-version upgrade must start the new wallet worker under the existing ID', async (t) => {
@@ -66,4 +69,19 @@ test('rejects a cached worker even when the updated file is on disk, without att
   assert.equal(installed.length, 2);
   assert.deepEqual(detached, installed);
   assert.equal(cdp.listenerCount('Target.receivedMessageFromTarget'), 0);
+});
+
+test('cold-start verification observes the fingerprinted worker without installing an extension', async (t) => {
+  const { cdp, dir, installed, detached } = await browser(t);
+  cdp.running = 'runtime';
+  cdp.script = chromeWorkerScript('bootstrap', cdp.running);
+  assert.notEqual(cdp.script, chromeWorkerScript('previous', cdp.running));
+  assert.notEqual(cdp.script, chromeWorkerScript('bootstrap', 'previous'));
+  await writeFile(join(dir, 'manifest.json'), JSON.stringify({ background: { service_worker: cdp.script } }));
+  await writeFile(join(dir, 'background-runtime.js'), cdp.running);
+  installed.push('cold');
+  const result = await verifyTonConnectWorker(cdp, dir, 'test-wallet');
+  assert.equal(result.hash, digest(cdp.running));
+  assert.deepEqual(installed, ['cold']);
+  assert.deepEqual(detached, ['cold']);
 });

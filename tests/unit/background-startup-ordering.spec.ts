@@ -270,7 +270,7 @@ describe('background start-up ordering (W10)', () => {
     await vi.waitFor(() => expect(background.state.onInstall).toHaveBeenCalledOnce());
     expect(selectionSeen).toEqual([TON_ADDRESS]);
     expect(background.state.onboardingService.updateStorage).toHaveBeenCalledExactlyOnceWith('regular', true);
-    expect(reload).toHaveBeenCalledOnce();
+    expect(reload).not.toHaveBeenCalled();
   });
 
   it('records the wallets 3.0.5 left before migration runs and before any request is answered', async () => {

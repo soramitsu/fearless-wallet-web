@@ -49,7 +49,8 @@ async function eventually(producer, description) {
 }
 
 async function launch(profileDir) {
-  const expectedId = extensionIdFromManifestKey(JSON.parse(await fs.readFile(path.join(extensionDir, 'manifest.json'), 'utf8')).key);
+  const manifest = JSON.parse(await fs.readFile(path.join(extensionDir, 'manifest.json'), 'utf8'));
+  const expectedId = extensionIdFromManifestKey(manifest.key);
   const chrome = spawn(
     chromeBinary,
     [
@@ -117,7 +118,7 @@ async function launch(profileDir) {
   const worker = await eventually(
     async () =>
       (await send('Target.getTargets')).targetInfos.find(
-        ({ type, url }) => type === 'service_worker' && url === `chrome-extension://${expectedId}/background.js`
+        ({ type, url }) => type === 'service_worker' && url === `chrome-extension://${expectedId}/${manifest.background.service_worker}`
       ),
     'the extension service worker'
   );

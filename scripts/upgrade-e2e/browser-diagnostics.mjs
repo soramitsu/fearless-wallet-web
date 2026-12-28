@@ -20,8 +20,9 @@ export function extensionIdFromManifestKey(key) {
 
 export function extensionWorkerId(targets, expectedId) {
   if (!/^[a-p]{32}$/.test(expectedId ?? '')) return undefined;
+  const script = `chrome-extension://${expectedId}/background.js`;
   const target = targets.find((entry) => entry.type === 'service_worker' &&
-    entry.url === `chrome-extension://${expectedId}/background.js`);
+    (entry.url === script || (entry.url?.startsWith(script) && /^\?build=[a-f0-9]{64}$/u.test(entry.url.slice(script.length)))));
   return target ? expectedId : undefined;
 }
 

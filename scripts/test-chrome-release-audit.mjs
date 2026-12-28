@@ -17,6 +17,7 @@ import {
   EXPECTED_CHROME_EXTENSION_ID,
   REQUIRED_PUBLIC_CONFIG_KEYS,
 } from './audit-chrome-release.mjs';
+import { chromeWorkerScript } from './chrome-worker.mjs';
 import { TRANSFER_EVIDENCE_MANIFESTS } from './release-transfer-flags.mjs';
 
 const repositoryRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
@@ -91,7 +92,7 @@ function baseManifest() {
   return {
     action: { default_popup: 'popup.html#/', default_title: 'Fearless Wallet' },
     author: 'Soramitsu',
-    background: { service_worker: 'background.js', type: 'module' },
+    background: { type: 'module' },
     content_scripts: [{ js: ['content.js'], matches: ['https://*/*', 'http://*/*'], run_at: 'document_start' }],
     content_security_policy: {
       extension_pages:
@@ -135,7 +136,6 @@ const configModule = (tree) =>
 function baseFiles(manifest, metadataOverrides = {}) {
   const compiledReleaseEnvironment = Object.values(TEST_RELEASE_ENVIRONMENT).join('|');
   const files = new Map([
-    ['manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`)],
     [
       'extension-build-metadata.json',
       Buffer.from(
@@ -162,8 +162,9 @@ function baseFiles(manifest, metadataOverrides = {}) {
         )}\n`
       ),
     ],
+    ['background.js', Buffer.from('import*as runtime from "./background-runtime.js"; globalThis.runtime = runtime;')],
     [
-      'background.js',
+      'background-runtime.js',
       Buffer.from(
         `export const background = true; export const oauthClient = ${JSON.stringify(
           manifest.oauth2?.client_id ?? ''
@@ -260,9 +261,12 @@ async function createFixture(tempRoot, label, options = {}) {
   const sourceMetadata = (await options.beforeArtifact?.(rootDir)) ?? {};
 
   const files = baseFiles(manifest, { ...sourceMetadata, ...options.metadata });
-  for (const name of options.removeFiles ?? []) files.delete(name);
   for (const [name, content] of options.extraFiles ?? []) files.set(name, Buffer.from(content));
   options.mutateFiles?.(files);
+  manifest.background.service_worker = chromeWorkerScript(files.get('background.js'), files.get('background-runtime.js'));
+  options.mutatePackagedWorker?.(manifest.background, files);
+  files.set('manifest.json', Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`));
+  for (const name of options.removeFiles ?? []) files.delete(name);
   await writeArtifactFiles(distDir, files);
 
   let zipEntries = [...files].map(([name, data]) => ({ data, name }));
@@ -466,8 +470,8 @@ async function run() {
       {
         mutateFiles: (files) =>
           files.set(
-            'background.js',
-            Buffer.from(files.get('background.js').toString('utf8').replace('/production/appConfigs/web_config.json', '/x'))
+            'background-runtime.js',
+            Buffer.from(files.get('background-runtime.js').toString('utf8').replace('/production/appConfigs/web_config.json', '/x'))
           ),
       },
       /Chrome release service worker does not read the production feature config \(\/production\/appConfigs\/web_config\.json\)/u
@@ -597,15 +601,10 @@ async function run() {
         releaseEnvironment: { ...TEST_RELEASE_ENVIRONMENT, FL_WEB_TON_API_KEY: 'not-in-runtime' },
       }
     );
-    await expectPass(tempRoot, 'release-config-in-static-worker-runtime', {
-      mutateFiles(files) {
-        files.set('background-runtime.js', files.get('background.js'));
-        files.set('background.js', Buffer.from('import*as runtime from "./background-runtime.js"; globalThis.runtime = runtime;'));
-      },
-    }, { release: true });
+    await expectPass(tempRoot, 'release-config-in-static-worker-runtime', {}, { release: true });
     await expectPass(tempRoot, 'release-config-in-nested-reexport-cycle', {
       mutateFiles(files) {
-        const runtime = files.get('background.js');
+        const runtime = files.get('background-runtime.js');
         files.set('background.js', Buffer.from('export { background } from "./chunks/bridge.js";'));
         files.set('chunks/bridge.js', Buffer.from('export * from "../background-runtime.js";'));
         files.set('background-runtime.js', Buffer.concat([runtime, Buffer.from('import "./background.js";')]));
@@ -614,7 +613,7 @@ async function run() {
     for (const source of ['import("./chunks/runtime.js");', 'import(`./chunks/runtime.js`);']) {
       await expectPass(tempRoot, 'release-config-in-literal-lazy-popup-runtime', {
         mutateFiles(files) {
-          files.set('chunks/runtime.js', files.get('background.js'));
+          files.set('chunks/runtime.js', files.get('background-runtime.js'));
           // The worker keeps only its configuration; the release values are in the popup's lazy chunk alone.
           files.set('background.js', Buffer.from(`export const background = true;\n${configModule('production')}`));
           files.set('popup.js', Buffer.from(source));
@@ -630,7 +629,7 @@ async function run() {
     ]) {
       await expectFailure(tempRoot, 'release-config-in-fake-import-decoy', {
         mutateFiles(files) {
-          files.set('decoy.js', files.get('background.js'));
+          files.set('decoy.js', files.get('background-runtime.js'));
           files.set('background.js', Buffer.from(source));
         },
       }, /OAuth client_id is not compiled into a reviewed entrypoint or popup preload/u, { release: true });
@@ -804,6 +803,23 @@ async function run() {
       { mutateManifest: (manifest) => (manifest.manifest_version = 2) },
       /manifest_version 3/u
     );
+    for (const name of ['background.js', 'background-runtime.js']) {
+      await expectFailure(tempRoot, `missing-${name}`, { removeFiles: [name] }, /missing required file background/u);
+      await expectFailure(
+        tempRoot,
+        `stale-worker-url-after-${name}-change`,
+        { mutatePackagedWorker: (_, files) => files.set(name, Buffer.concat([files.get(name), Buffer.from('\n')])) },
+        /MV3 service worker URL must match/u
+      );
+    }
+    for (const url of ['background.js', 'background.js?build=abc', 'background.js?build=' + '0'.repeat(64)]) {
+      await expectFailure(
+        tempRoot,
+        'invalid-worker-url',
+        { mutatePackagedWorker: (background) => (background.service_worker = url) },
+        /MV3 service worker URL must match/u
+      );
+    }
     await expectFailure(
       tempRoot,
       'classic-background-worker',
@@ -1077,7 +1093,7 @@ async function run() {
       {
         mutateZipEntries: (entries) =>
           entries.map((entry) =>
-            entry.name === 'background.js' ? { ...entry, data: Buffer.from('different') } : entry
+            entry.name === 'content.js' ? { ...entry, data: Buffer.from('different') } : entry
           ),
       },
       /not byte-for-byte identical/u

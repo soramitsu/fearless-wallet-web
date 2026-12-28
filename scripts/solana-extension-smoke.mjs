@@ -350,7 +350,7 @@ async function main() {
         (target) =>
           ['background_page', 'service_worker'].includes(target.type) &&
           target.url.startsWith('chrome-extension://') &&
-          ['/background.js', '/service_worker.js'].some((suffix) => target.url.endsWith(suffix)),
+          ['/background.js', '/service_worker.js'].includes(new URL(target.url).pathname),
         'extension service worker',
         chrome
       );

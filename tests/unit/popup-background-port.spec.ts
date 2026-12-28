@@ -22,10 +22,11 @@ const mocks = vi.hoisted(() => {
   return { connect, ports, connectionsAtStart: [] as number[] };
 });
 
-vi.mock('@extension-base/utils/crossenv', () => ({ chrome: { runtime: { connect: mocks.connect } } }));
+vi.mock('@extension-base/utils/crossenv', () => ({ chrome: { runtime: { connect: mocks.connect, getManifest: () => ({}) } } }));
 vi.mock('@/appearance/visualEffects', () => ({ installVisualEffects: vi.fn(), extensionPreferenceStore: vi.fn() }));
 vi.mock('@/bootstrap/startup', () => ({
-  startWallet: vi.fn(() => {
+  startWallet: vi.fn(async (_load, prepare) => {
+    await prepare();
     mocks.connectionsAtStart.push(mocks.connect.mock.calls.length);
     return Promise.resolve();
   }),
@@ -38,6 +39,7 @@ beforeEach(async () => {
   mocks.connectionsAtStart.length = 0;
   // Transforming the entry module is setup, not the connection-order assertion.
   await import('@/extension/entry/popup');
+  await vi.waitFor(() => expect(mocks.connectionsAtStart).toHaveLength(1));
 }, 30_000);
 
 it('connects to the background before loading the wallet, and the wallet sends on that connection', async () => {

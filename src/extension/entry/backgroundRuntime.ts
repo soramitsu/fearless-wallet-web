@@ -1,4 +1,3 @@
-import { chrome } from '@extension-base/utils/crossenv';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { handlers, isWalletPagePort, state } from '@extension-base/background/handlers';
 import { PORT_EXTENSION } from '@extension-base/defaults';
@@ -9,8 +8,8 @@ import MigrationService from '@extension-base/services/migration-service';
 import axios from 'axios';
 import { keyring } from '@subwallet/ui-keyring';
 import { WALLET_STORAGE_UNAVAILABLE } from './backgroundBootstrap';
+import type { chrome } from '@extension-base/utils/crossenv';
 import type { MessageTypes, Port, TransportRequestMessage } from '@extension-base/background/types/types';
-import { APP_VERSION } from '@/consts/global';
 import { boundedAttempts, withDeadline } from '@/bootstrap/boundedAttempts';
 import { retryableInitialization } from '@/bootstrap/retryableInitialization';
 
@@ -129,18 +128,11 @@ async function onInstalled(details: chrome.runtime.InstalledDetails) {
   // one. Nobody waits on this event, so it waits for the read itself rather than a deadline.
   // Chrome sends this event once, so when storage cannot be read now the install work is not
   // dropped: it runs after the read a later request retries.
-  const readOnRetry = await loadWalletStorage().then(
-    () => false,
-    () => walletStorageRead.then(() => true)
-  );
+  await loadWalletStorage().catch(() => walletStorageRead);
 
-  if (details.reason === 'update') {
-    await state.onboardingService.updateStorage('regular', true);
-
-    // This build is already running; reloading now would close the wallet window whose
-    // retry has just read storage.
-    if (!readOnRetry && details.previousVersion !== APP_VERSION) chrome.runtime.reload();
-  }
+  // Chrome has already installed this build. Reloading here would tear down
+  // the first wallet window and its ports in the middle of startup.
+  if (details.reason === 'update') await state.onboardingService.updateStorage('regular', true);
 
   state.onboardingService.init();
 

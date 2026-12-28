@@ -35,3 +35,26 @@ const receipt = await captureFirefoxApproval({ request, target, inspect, expecte
 Obtain `expectedText` from the independently checked, collapsed signing review on that frame. Save each capture to a new file before expanding the raw request. Keep the complete approval text alongside the image because the popup can scroll. Use one destination per approval. Before dispatch, the helper exclusively creates an adjacent `.attempt` record with the browsing context, document and timestamp. It keeps that record if Firefox fails to respond or returns an invalid image. Preserve the record and stop the run on failure. The capture checks document identity and review contents, decodes the PNG, checks its pixels and returns the dimensions, SHA-256 and capture time.
 
 A missing or changed review, a blank image or an existing file fails the capture. Never report an approval screenshot without a file. Capture does not press Approve. Keep the checks for site identity, testnet, amounts, fees, request ID and expiry in the signing flow.
+
+## Pace funding and settlement reads
+
+On macOS or Linux, run `python3 scripts/test_tonswap_testnet.py` to check the rate limiter offline. Import `read_toncenter` from `scripts/tonswap_testnet.py` in each Python process that checks balances or credit history. Use the same private, local run directory for the funding and browser workers.
+
+```python
+from tonswap_testnet import read_toncenter
+
+wallet = read_toncenter(run_dir, "v2/getWalletInformation", address=recipient)["result"]
+history = read_toncenter(run_dir, "v3/transactions", account=recipient, limit=5, sort="desc")
+```
+
+A file lock serializes testnet reads and keeps four seconds between the end of a request and the start of the next. This leaves room for the wallet's own traffic. Each call issues a single GET. The helper records endpoint, monotonic times and status in `toncenter.jsonl`. Keep the lock file with the run. Stop on HTTP, transport or decoding errors. Check the original transfer receipt before taking further action. A missing response is never proof of an empty wallet.
+
+## Audit saved swaps offline
+
+Use the checkout's pinned Node version and installed dependencies. Run `node --test scripts/test-audit-tonswap-testnet.mjs` for synthetic receipt tests. Pass the receipt directory explicitly to the audit. The command works from any working directory and resolves `@ton/core` from the script's installation.
+
+```sh
+node /path/to/fearless-wallet-web/scripts/audit-tonswap-testnet.mjs /path/to/run
+```
+
+The audit reads the saved testnet release under `live/after`, the three verified wallet results and transaction snapshots under `chain`, and the matching approval and request records under `web`. It checks the 1 T3 swap terms, claim and swap identifiers, and displayed fees against the signed messages and emits JSON with `decoded` and `fees` arrays. Keep the original chain traces and navigation logs for separate settlement and connection checks.

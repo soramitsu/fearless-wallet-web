@@ -70,3 +70,42 @@ export async function captureFirefoxApproval({ request, target, inspect, expecte
   await writeFile(file, bytes, { flag: 'wx', mode: 0o600 });
   return { ...proof, browsingContextID, document: before.document, capturedAt: new Date().toISOString() };
 }
+
+// Firefox can render the same review in a hidden wallet tab and in the popup.
+// Pick only the visible document. Never focus or navigate a background copy.
+export async function visibleFirefoxReview({ tabs, popupPrefix, getTarget, evaluate }) {
+  for (const tab of tabs) {
+    if (tab.url !== popupPrefix + '#/transaction') continue;
+    const page = await getTarget(tab);
+    if (
+      await evaluate(
+        page,
+        "document.visibilityState === 'visible' && !!document.querySelector('.signing-review details.signing-raw:not([open])')"
+      )
+    ) {
+      // Read from this frame again on both sides of the screenshot, even if
+      // Firefox reorders the tabs or the user switches windows.
+      const inspect = async () => {
+        const review = await evaluate(
+          page,
+          `(() => {
+          const view = document.querySelector('.signing-review');
+          if (!view) return null;
+          return {
+            url: location.href,
+            document: performance.timeOrigin,
+            text: view.innerText,
+            visible: document.visibilityState === 'visible' && view.getClientRects().length > 0 &&
+              getComputedStyle(view).visibility === 'visible',
+            expanded: !!view.querySelector('details.signing-raw[open]'),
+          };
+        })()`
+        );
+        assert.equal(review?.url, tab.url, 'Review closed or navigated');
+        return review;
+      };
+      return { tab, page, inspect };
+    }
+  }
+  return null;
+}

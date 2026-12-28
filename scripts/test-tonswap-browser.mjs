@@ -3,8 +3,14 @@ import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { runInNewContext } from 'node:vm';
 import { PNG } from 'pngjs';
-import { captureFirefoxApproval, checkApprovalPng, chooseTonSwapWallet } from './tonswap-browser.mjs';
+import {
+  captureFirefoxApproval,
+  checkApprovalPng,
+  chooseTonSwapWallet,
+  visibleFirefoxReview,
+} from './tonswap-browser.mjs';
 
 function delayedPicker(names) {
   let ready = false;
@@ -132,4 +138,58 @@ test('refuses an existing receipt and blank or corrupt PNGs', async (t) => {
   assert.deepEqual(await readFile(options.file), bytes);
   assert.throws(() => checkApprovalPng(png(true)), /Blank/);
   assert.throws(() => checkApprovalPng(bytes.subarray(0, 25)));
+});
+
+const popupPrefix = 'moz-extension://disposable/popup.html';
+function reviewTabs(...documents) {
+  const tabs = documents.map((document) => ({ url: popupPrefix + '#/transaction', document }));
+  return {
+    popupPrefix,
+    tabs,
+    getTarget: async (tab) => tab.document,
+    evaluate: async (page, expression) => runInNewContext(expression, { document: page }),
+  };
+}
+
+test('selects the visible transaction popup when the original wallet tab also renders the review', async () => {
+  const hidden = { visibilityState: 'hidden', querySelector: () => ({}) };
+  const popup = {
+    visibilityState: 'visible',
+    querySelector: (selector) => selector === '.signing-review details.signing-raw:not([open])',
+  };
+  const options = reviewTabs(hidden, popup);
+  options.tabs.unshift({ url: 'moz-extension://other/popup.html#/transaction' });
+  const { page, tab } = await visibleFirefoxReview(options);
+  assert.equal(page, popup);
+  assert.equal(tab, options.tabs[2]);
+});
+
+test('waits if only hidden, loading or expanded transaction views exist', async () => {
+  const options = reviewTabs(
+    { visibilityState: 'hidden', querySelector: () => ({}) },
+    { visibilityState: 'visible', querySelector: () => null }
+  );
+  assert.equal(await visibleFirefoxReview(options), null);
+});
+
+test('binds both screenshot checks to the selected frame and fails when the popup is hidden', async (t) => {
+  const { options } = await fixture(t);
+  const review = { innerText: options.expectedText, getClientRects: () => [{}], querySelector: () => null };
+  const document = { visibilityState: 'visible', querySelector: () => review };
+  const selection = reviewTabs(document);
+  selection.getTarget = async () => options.target;
+  selection.evaluate = async (page, expression) => {
+    assert.equal(page, options.target);
+    return runInNewContext(expression, {
+      document,
+      location: { href: popupPrefix + '#/transaction' },
+      performance: { timeOrigin: 99 },
+      getComputedStyle: () => ({ visibility: 'visible' }),
+    });
+  };
+  const { inspect } = await visibleFirefoxReview(selection);
+  assert.equal((await inspect()).document, 99);
+  document.visibilityState = 'hidden';
+  await assert.rejects(captureFirefoxApproval({ ...options, inspect }), /visible/);
+  await assert.rejects(readFile(options.file), { code: 'ENOENT' });
 });

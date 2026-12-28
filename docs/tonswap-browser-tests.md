@@ -85,3 +85,9 @@ Record the TONSwap window before opening Fearless, each visible signing review b
 - In the selected document record `{ visible: document.visibilityState === 'visible', focused: document.hasFocus(), document: performance.timeOrigin }`. Use the actual approval popup when the extension has a second copy of the request.
 - Attached panels such as Chrome’s translation bubble can precede the browser in the window list. The helper selects the first window at least 240 × 300 points, preserving the foreground approval popup. Use the returned native window ID for a window-only screenshot of TONSwap. Keep the original one-shot approval captures. Never capture the entire desktop or the profile setup.
 - Run `assertHeadedVisit(records, proof, { claim, swap })` with the visit proof and two capture records alongside the navigation, grant and chain checks. Run `node --test scripts/test-tonswap-headed.mjs` for the browser and window checks.
+
+### Enter a Firefox quote once
+
+Use `enter_one_t3(driver)` from `scripts/tonswap_firefox.py` in the headed WebDriver session after verifying the connected testnet market, the available T3 balance and the original document. The field must be empty. Send the digit without a select-all chord. The helper checks focus, the value immediately after input, the field identity and the value after Tab. A completed WebDriver command alone does not establish that the browser accepted the input.
+
+Stop on an error. Never repeat the input, submit an unverified quote or change the session to recover. Wait for the expected USDT output, then check the review, origin, testnet and fee as usual. Preserve the original failure if the visit ends early and report only the requests that reached the wallet. Run `python3 scripts/test_tonswap_firefox.py` for the input tests.

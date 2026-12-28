@@ -6526,6 +6526,7 @@ __metadata:
     lint-staged: "npm:^17.0.8"
     network-information-types: "npm:^0.1.1"
     pinia: "npm:^3.0.4"
+    pngjs: "npm:^5.0.0"
     postcss: "npm:^8.5.26"
     prettier: "npm:^3.8.4"
     qrcode: "npm:^1.5.4"

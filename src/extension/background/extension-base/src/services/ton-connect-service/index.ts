@@ -126,6 +126,9 @@ function needsTonSwapVerification(session: TonConnectSession): boolean {
 }
 
 const MAX_PENDING_CONNECTS = 8;
+// A cold Firefox HTTPS connection can outlast the normal manifest deadline.
+// Only an interactive connect can wait this long. Restore has a separate, shorter deadline in TONSwap.
+const TONSWAP_CONNECT_MANIFEST_TIMEOUT_MS = 90_000;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -146,7 +149,8 @@ export class TonConnectService {
 
   constructor(
     private readonly state: State,
-    private readonly fetchManifest: (url: string) => Promise<TonConnectManifest> = (url) => fetchTonConnectManifest(url),
+    private readonly fetchManifest: (url: string, timeoutMs?: number) => Promise<TonConnectManifest> =
+      (url, timeoutMs) => fetchTonConnectManifest(url, undefined, timeoutMs),
     private readonly now: () => number = nowSeconds,
     private readonly store: Pick<TonConnectStore, 'readSessions' | 'mutateSessions'> = new TonConnectStore()
   ) {}
@@ -246,7 +250,8 @@ export class TonConnectService {
           parsed.addressItem.network !== TON_CONNECT_TESTNET)
         return this.connectError(CONNECT_ERROR.BAD_REQUEST, 'TONSWAP Testnet requires TON Testnet');
       if (parsed.proof) proofDomain = tonConnectSigningDomain(origin);
-      manifest = await this.fetchManifest(parsed.manifestUrl);
+      const pinned = origin === TONSWAP_TESTNET_ORIGIN && parsed.manifestUrl === TONSWAP_TESTNET_MANIFEST_URL;
+      manifest = await this.fetchManifest(parsed.manifestUrl, pinned ? TONSWAP_CONNECT_MANIFEST_TIMEOUT_MS : undefined);
     } catch (error) {
       if (error instanceof TonConnectError) return this.connectError(error.code, error.message);
 

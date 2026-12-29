@@ -128,6 +128,84 @@ const items = (event: TonConnectEvent): Item[] => (event.event === 'connect' ? (
 describe('TON Connect service: connect', () => {
   beforeEach(() => phishing.denied.mockResolvedValue(false));
 
+  describe('TONSwap manifest deadline', () => {
+    const origin = 'https://test.tonswap.org';
+    const url = origin + '/tonconnect-manifest.json';
+    const request = { manifestUrl: url, items: [{ name: 'ton_addr', network: '-3' }] };
+
+    function delayedManifest(delay: number) {
+      const { state, store } = setup();
+      const service = new TonConnectService(state as never, undefined, () => NOW, store);
+      const fetch = vi.fn((_input: unknown, init: RequestInit) =>
+        new Promise<Response>((resolve, reject) => {
+          const timer = setTimeout(() => {
+            const body = { name: 'TONSWAP Testnet', url: origin, iconUrl: origin + '/tonswap-icon-180.png' };
+            const response = new Response(JSON.stringify(body));
+            Object.defineProperty(response, 'url', { value: url });
+            resolve(response);
+          }, delay);
+          init.signal!.addEventListener('abort', () => {
+            clearTimeout(timer);
+            reject(new Error('abort'));
+          });
+        })
+      );
+
+      vi.stubGlobal('fetch', fetch);
+      return { service, fetch, popup: state.requestService.popupOpen };
+    }
+
+    beforeEach(() => {
+      vi.useFakeTimers();
+      return () => {
+        vi.unstubAllGlobals();
+        vi.useRealTimers();
+      };
+    });
+
+    it('opens one verified prompt after a slow direct response without resending the request', async () => {
+      const { service, fetch, popup } = delayedManifest(57_000);
+      const pending = service.connect(origin, 2, request);
+      await vi.advanceTimersByTimeAsync(56_999);
+      expect(popup).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(popup).toHaveBeenCalledOnce();
+      const [approval] = service.connectRequestsSubject.value;
+      expect(approval.manifest.verifiedSource).toBe(url);
+      expect(service.rejectConnect(approval.id)).toBe(true);
+      await expect(pending).resolves.toHaveProperty('event', 'connect_error');
+    });
+
+    it.each([
+      [origin, url, 90_000],
+      [ORIGIN, url, 10_000],
+      [origin, url + '?alternate', 10_000],
+    ] as const)('bounds a stalled request from %s for %s at %i ms', async (page, manifestUrl, limit) => {
+      const { service, fetch, popup } = delayedManifest(100_000);
+      const pending = service.connect(page, 2, { ...request, manifestUrl });
+      await vi.advanceTimersByTimeAsync(limit - 1);
+      const signal = fetch.mock.calls[0][1].signal!;
+      expect(signal.aborted).toBe(false);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(signal.aborted).toBe(true);
+      await expect(pending).resolves.toMatchObject({ event: 'connect_error', payload: { code: 2 } });
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(popup).not.toHaveBeenCalled();
+    });
+
+    it('does not show a late prompt if the page closed during the read', async () => {
+      const { service, popup, fetch } = delayedManifest(15_000);
+      const page = new AbortController();
+      const pending = service.connect(origin, 2, request, page.signal);
+      page.abort();
+      await vi.advanceTimersByTimeAsync(15_000);
+      await expect(pending).resolves.toHaveProperty('event', 'connect_error');
+      expect(fetch).toHaveBeenCalledOnce();
+      expect(popup).not.toHaveBeenCalled();
+    });
+  });
+
   it('asks the person, then replies with the wallet address and a proof bound to the page domain', async () => {
     const { service } = setup();
     const { event, request } = await connectWithProof(service);

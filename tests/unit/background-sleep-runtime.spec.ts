@@ -41,7 +41,7 @@ function event() {
 
 // The extension worker: the real wake listeners and runtime, with the background state's network work replaced by a
 // record of what was opened and closed.
-async function startWorker() {
+async function startWorker(storage = Promise.resolve()) {
   vi.resetModules();
   const order: string[] = [];
   const host = {
@@ -64,7 +64,7 @@ async function startWorker() {
   mocks.state = {
     isReady: initialized,
     keyringService: {
-      loadAll: () => Promise.resolve(),
+      loadAll: () => storage,
       tonKeyring: { loadAll: () => Promise.resolve() },
       currentAccountReady: Promise.resolve(),
       restoreCurrentAccount: () => Promise.resolve(),
@@ -171,6 +171,31 @@ describe('the extension worker sleeping between uses', () => {
     await worker.flush();
     expect(worker.order).toEqual(['restore', 'handle eth_call']);
     expect(worker.handled).toEqual(['eth_call']);
+  });
+
+  it('restores TON Connect from loaded wallet records while network startup is pending', async () => {
+    const storage = deferred();
+    const connections = deferred();
+    const worker = await startWorker(storage.promise);
+    worker.host.restore.mockImplementationOnce(() => connections.promise);
+    const tab = worker.site();
+
+    tab.send('ton(restoreConnection)');
+    tab.send('ton(send)');
+    await worker.flush();
+    expect(worker.handled).toEqual([]);
+    expect(worker.host.restore).not.toHaveBeenCalled();
+
+    storage.resolve();
+    await worker.flush();
+    expect(worker.host.restore).toHaveBeenCalledOnce();
+    expect(worker.handled).toEqual(['ton(restoreConnection)']);
+
+    await vi.advanceTimersByTimeAsync(12_000);
+    expect(worker.handled).toEqual(['ton(restoreConnection)']);
+    connections.resolve();
+    await worker.flush();
+    expect(worker.handled).toEqual(['ton(restoreConnection)', 'ton(send)']);
   });
 
   it("answers the popup's requests without waiting for the connections, as at start-up", async () => {

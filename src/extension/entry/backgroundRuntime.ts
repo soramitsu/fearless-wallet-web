@@ -1,6 +1,6 @@
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import { handlers, isWalletPagePort, state } from '@extension-base/background/handlers';
-import { PORT_EXTENSION } from '@extension-base/defaults';
+import { PORT_CONTENT, PORT_EXTENSION } from '@extension-base/defaults';
 import { initStorage } from '@extension-base/stores/Storage';
 import KeyringStore from '@extension-base/stores/KeyringStore';
 import { tonStore } from '@extension-base/stores/TonStore';
@@ -152,7 +152,11 @@ async function handleMessage(data: TransportRequestMessage<MessageTypes>, port: 
     const walletRequest = port.name === PORT_EXTENSION;
     const checkingStartup = walletRequest && data.message === 'pri(app.isReady)' && isWalletPagePort(port) && !state.isReady();
 
-    if (walletRequest && !checkingStartup) {
+    // TON Connect restores a saved grant from local accounts. Waiting for unrelated
+    // nodes here can exceed the injected SDK's 12 s deadline on a cold start.
+    const restoringTon = port.name === PORT_CONTENT && data.message === 'ton(restoreConnection)';
+
+    if (restoringTon || (walletRequest && !checkingStartup)) {
       void restored.catch(() => undefined);
     } else {
       await withDeadline(restored, RESTORE_WAIT_MS, 'Wallet connections are still opening').catch(() => {

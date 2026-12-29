@@ -850,6 +850,81 @@ describe('TON Connect service: requests', () => {
       return { ...context, start, fetchManifest };
     }
 
+    describe('slow verification during restore', () => {
+      beforeEach(() => {
+        vi.useFakeTimers();
+        return () => { vi.useRealTimers(); };
+      });
+
+      async function slowGrant() {
+        const context = await legacy();
+        const { start, fetchManifest } = context;
+        let finish!: () => void;
+        const gate = new Promise<void>((resolve) => { finish = resolve; });
+        const fetch = fetchManifest.getMockImplementation()!;
+        fetchManifest.mockImplementation(async (url) => { await gate; return fetch(url); });
+        const service = start();
+        const restore = service.restoreConnection(origin);
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetchManifest).toHaveBeenCalledWith(manifestUrl, 90_000);
+        return { ...context, service, restore, finish };
+      }
+
+      it('restores before the SDK deadline while the first send waits for the same verified grant', async () => {
+        const { service, restore, finish, handler, fetchManifest, store, provider } = await slowGrant();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await Promise.race([restore, Promise.resolve(null)])).toMatchObject({
+          event: 'connect', payload: { items: [{ address: wallet.address.toRawString(), network: '-3' }] },
+        });
+        expect((await store.readSessions()).sessions[origin]).toEqual(grant);
+
+        const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+        const request = { id: '41', method: 'sendTransaction', params: [JSON.stringify({ network: '-3', messages })] };
+        const controller = new AbortController();
+        const pending = service.send(origin, request, controller.signal);
+        await vi.advanceTimersByTimeAsync(15_000);
+        expect(handler.signTonSubject.value).toEqual({});
+        expect((await store.readSessions()).sessions[origin]).toEqual(grant);
+        expect(service.numConnectRequests).toBe(0);
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(Object.values(handler.signTonSubject.value)).toMatchObject([{ origin, network: '-3', tonSwapOriginVerified: true }]);
+        expect(fetchManifest).toHaveBeenCalledOnce();
+        expect((await store.readSessions()).sessions[origin]).toMatchObject({
+          connectedAt: grant.connectedAt, lastRequestId: '41', manifest: { verifiedSource: manifestUrl },
+        });
+        controller.abort();
+        await expect(pending).resolves.toHaveProperty('error');
+        expect(provider.sendMessage).not.toHaveBeenCalled();
+      });
+
+      it.each(['disconnect', 'replace'])('rechecks a %s before answering and cannot revive a grant later', async (action) => {
+        const { restore, finish, store, fetchManifest } = await slowGrant();
+        await store.mutateSessions(({ sessions }) => {
+          if (action === 'disconnect') delete sessions[origin];
+          else sessions[origin].connectedAt++;
+        });
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await Promise.race([restore, Promise.resolve(null)])).toHaveProperty('event', 'connect_error');
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect(fetchManifest).toHaveBeenCalledOnce();
+        const saved = (await store.readSessions()).sessions[origin];
+        if (action === 'disconnect') expect(saved).toBeUndefined();
+        else expect(saved).toEqual({ ...grant, connectedAt: grant.connectedAt + 1 });
+      });
+
+      it('leaves a replacement grant alone if the user reconnects after restore returns', async () => {
+        const { restore, finish, store } = await slowGrant();
+        await vi.advanceTimersByTimeAsync(1_000);
+        expect(await Promise.race([restore, Promise.resolve(null)])).toHaveProperty('event', 'connect');
+        await store.mutateSessions(({ sessions }) => { sessions[origin].connectedAt++; });
+        finish();
+        await vi.advanceTimersByTimeAsync(0);
+        expect((await store.readSessions()).sessions[origin]).toEqual({ ...grant, connectedAt: grant.connectedAt + 1 });
+      });
+    });
+
     it.each(['extension', 'standalone'])('restores an unused pre-verification grant and signs IDs 0 and 1 on %s', async (client) => {
       const web = client === 'standalone';
       const context = await legacy({ unused: true });
@@ -936,7 +1011,7 @@ describe('TON Connect service: requests', () => {
         expect(saved.sessions[origin]).toEqual({ ...grant, lastRequestId: '41', manifest: { ...metadata, verifiedSource: manifestUrl } });
         await store.mutateSessions((current) => Object.assign(current, saved));
         expect(await start().restoreConnection(origin)).toMatchObject({ event: 'connect' });
-        expect(fetchManifest).toHaveBeenCalledWith(manifestUrl);
+        expect(fetchManifest).toHaveBeenCalledWith(manifestUrl, 90_000);
         expect(fetchManifest).toHaveBeenCalledOnce();
         expect(provider.sendMessage).not.toHaveBeenCalled();
       } finally {

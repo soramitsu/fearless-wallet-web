@@ -127,8 +127,10 @@ function needsTonSwapVerification(session: TonConnectSession): boolean {
 
 const MAX_PENDING_CONNECTS = 8;
 // A cold Firefox HTTPS connection can outlast the normal manifest deadline.
-// Only an interactive connect can wait this long. Restore has a separate, shorter deadline in TONSwap.
-const TONSWAP_CONNECT_MANIFEST_TIMEOUT_MS = 90_000;
+const TONSWAP_MANIFEST_TIMEOUT_MS = 90_000;
+// The injected SDK stops listening after 12 seconds, including wallet startup.
+// A saved grant can restore before its display metadata has been verified.
+const TONSWAP_RESTORE_WAIT_MS = 750;
 
 const nowSeconds = () => Math.floor(Date.now() / 1000);
 
@@ -145,7 +147,7 @@ export class TonConnectService {
   private readonly pending = new Map<string, PendingConnect>();
   private readonly listeners = new Map<string, Set<(event: TonConnectEvent) => void>>();
   private lastEventId = 0;
-  private tonSwapVerification?: Promise<boolean>;
+  private tonSwapVerification?: { grant: TonConnectSession; result: Promise<TonConnectSession | undefined> };
 
   constructor(
     private readonly state: State,
@@ -211,13 +213,25 @@ export class TonConnectService {
   private async verifySavedOrigin(session: TonConnectSession): Promise<TonConnectSession | undefined> {
     if (!needsTonSwapVerification(session)) return session;
 
-    this.tonSwapVerification ??= this.fetchManifest(TONSWAP_TESTNET_MANIFEST_URL)
+    const pending = this.tonSwapVerification;
+    if (pending && sameGrant(pending.grant, session)) return pending.result;
+
+    // Include the conditional store update so a first send during restore joins the same check.
+    const result = this.verifyTonSwapGrant(session).finally(() => {
+      if (this.tonSwapVerification?.result === result) this.tonSwapVerification = undefined;
+    });
+    this.tonSwapVerification = { grant: session, result };
+
+    return result;
+  }
+
+  private async verifyTonSwapGrant(session: TonConnectSession): Promise<TonConnectSession | undefined> {
+    const verified = await this.fetchManifest(TONSWAP_TESTNET_MANIFEST_URL, TONSWAP_MANIFEST_TIMEOUT_MS)
       .then((manifest) => manifest.verifiedSource === TONSWAP_TESTNET_MANIFEST_URL)
-      .catch(() => false)
-      .finally(() => { this.tonSwapVerification = undefined; });
+      .catch(() => false);
 
     // Fetch outside the store lock. A disconnect, replacement or newer request may have won the race.
-    const record = await this.tonSwapVerification
+    const record = verified
       ? await this.store.mutateSessions(({ sessions }) => {
           const current = sessions[session.origin];
 
@@ -251,7 +265,7 @@ export class TonConnectService {
         return this.connectError(CONNECT_ERROR.BAD_REQUEST, 'TONSWAP Testnet requires TON Testnet');
       if (parsed.proof) proofDomain = tonConnectSigningDomain(origin);
       const pinned = origin === TONSWAP_TESTNET_ORIGIN && parsed.manifestUrl === TONSWAP_TESTNET_MANIFEST_URL;
-      manifest = await this.fetchManifest(parsed.manifestUrl, pinned ? TONSWAP_CONNECT_MANIFEST_TIMEOUT_MS : undefined);
+      manifest = await this.fetchManifest(parsed.manifestUrl, pinned ? TONSWAP_MANIFEST_TIMEOUT_MS : undefined);
     } catch (error) {
       if (error instanceof TonConnectError) return this.connectError(error.code, error.message);
 
@@ -322,9 +336,28 @@ export class TonConnectService {
     });
   }
 
+  private async restoreGrant(grant: TonConnectSession): Promise<TonConnectSession | undefined> {
+    if (!needsTonSwapVerification(grant)) return grant;
+
+    // Only bound the wait for the restore reply. Signing still awaits full verification.
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      const result = await Promise.race([
+        this.verifySavedOrigin(grant),
+        new Promise<null>((resolve) => { timer = setTimeout(() => resolve(null), TONSWAP_RESTORE_WAIT_MS); }),
+      ]);
+      if (result !== null) return result; // undefined means the grant is no longer valid.
+    } finally {
+      clearTimeout(timer);
+    }
+
+    const current = await this.session(grant.origin);
+    return current && sameGrant(current, grant) ? current : undefined;
+  }
+
   async restoreConnection(origin: string): Promise<TonConnectEvent> {
     const existing = isTonConnectPageOrigin(origin) ? await this.session(origin) : undefined;
-    const session = existing && await this.verifySavedOrigin(existing);
+    const session = existing && await this.restoreGrant(existing);
 
     if (!session) return this.connectError(CONNECT_ERROR.UNKNOWN_APP, 'The app is not connected');
 

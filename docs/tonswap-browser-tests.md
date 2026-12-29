@@ -63,7 +63,7 @@ wallet = read_toncenter(run_dir, "v2/getWalletInformation", address=recipient)["
 history = read_toncenter(run_dir, "v3/transactions", account=recipient, limit=5, sort="desc")
 ```
 
-A file lock serializes testnet reads and keeps four seconds between the end of a request and the start of the next. This leaves room for the wallet's own traffic. Each call issues a single GET. The helper records endpoint, monotonic times and status in `toncenter.jsonl`. Keep the lock file with the run. Stop on HTTP, transport or decoding errors. Check the original transfer receipt before taking further action. A missing response is never proof of an empty wallet.
+A file lock serializes testnet reads and keeps four seconds between the end of a request and the start of the next. This leaves room for the wallet's own traffic. Each call issues a single GET with a 90-second timeout. The helper records endpoint, monotonic times and status in `toncenter.jsonl`. Keep the lock file with the run. Stop on HTTP, transport or decoding errors. Check the original transfer receipt before taking further action. A missing response is never proof of an empty wallet.
 
 ## Audit saved swaps offline
 
@@ -88,6 +88,23 @@ Record the TONSwap window before opening Fearless, each visible signing review b
 
 ### Enter a Firefox quote once
 
-Use `enter_one_t3(driver)` from `scripts/tonswap_firefox.py` in the headed WebDriver session after verifying the connected testnet market, the available T3 balance and the original document. The field must be empty. Send the digit without a select-all chord. The helper checks focus, the value immediately after input, the field identity and the value after Tab. A completed WebDriver command alone does not establish that the browser accepted the input.
+Take the pre-swap balance snapshot before navigating from the wallet to the T3/USDT market. After that single route change, check readiness in the original WebDriver document. Use the document time origin and account label recorded at restoration.
+
+```python
+field = wait.until(lambda d: ready_t3_field(d, document, account))
+enter_one_t3(driver, field=field)
+```
+
+`ready_t3_field` reads the account, connected state, 20 T3 balance and editable amount field together. It only observes the page. An optional `observe` callback receives the state without the element handle. Save state changes locally to diagnose a missing market or field.
+
+Use `enter_one_t3` from `scripts/tonswap_firefox.py` in the headed WebDriver session after verifying the connected testnet market, the available T3 balance and the original document. The field must be empty. Send the digit without a select-all chord. The helper checks focus, the value immediately after input, the field identity and the value after Tab. A completed WebDriver command alone does not establish that the browser accepted the input.
 
 Stop on an error. Never repeat the input, submit an unverified quote or change the session to recover. Wait for the expected USDT output, then check the review, origin, testnet and fee as usual. Preserve the original failure if the visit ends early and report only the requests that reached the wallet. Run `python3 scripts/test_tonswap_firefox.py` for the input tests.
+
+## Verify a single live run
+
+Keep a new receipt directory for each sequence of Chrome, Firefox and standalone visits. Record the tested wallet commit in `web/source-commit.txt`. Save the runner's UTC time in `run.start` before the first visit and in `run.end` after the last one. Save the exit status in `run.rc`. Also keep each client’s exit status in `<client>.rc` and the measured visit status in `web/<client>-live.rc`. The client names are `chrome`, `firefox` and `site`. Use ISO timestamps or the output of `date -u`. Keep the original markers with the receipts.
+
+After the transaction and fee checks, run `node scripts/audit-tonswap-run.mjs <run-directory>`. This offline check decodes the three swaps and matches them to the recorded run interval, account, wallet build, original connection, page journal and visible windows. A connection can predate the run. Each measured visit must open TONSwap before the wallet and retain its document through settlement. Preserve a failed run separately, including its original timestamps.
+
+Run `node --test scripts/test-audit-tonswap-testnet.mjs` to exercise the receipt checks.

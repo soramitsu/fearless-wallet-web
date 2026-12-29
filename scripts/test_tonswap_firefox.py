@@ -1,7 +1,7 @@
 import unittest
 from unittest.mock import Mock, call
 
-from tonswap_firefox import enter_one_t3
+from tonswap_firefox import enter_one_t3, ready_t3_field
 
 
 class TestFirefoxAmount(unittest.TestCase):
@@ -52,6 +52,42 @@ class TestFirefoxAmount(unittest.TestCase):
         self.driver.find_element.side_effect = [self.field, Mock()]
         with self.assertRaisesRegex(RuntimeError, "field changed"):
             enter_one_t3(self.driver)
+
+
+class TestFirefoxReadiness(unittest.TestCase):
+    def setUp(self):
+        self.driver = Mock()
+        self.field = Mock()
+        self.state = dict(
+            document=1, origin="https://test.tonswap.org", route="#/swap/t3/usdt",
+            account="wallet", connected=True, balance="残高: 20", focused=True, field=self.field,
+        )
+
+    def read(self, **overrides):
+        self.driver.execute_script.return_value = {**self.state, **overrides}
+        return ready_t3_field(self.driver, 1, "wallet")
+
+    def test_balance_alone_is_not_readiness(self):
+        for pending in (dict(field=None), dict(balance="Balance: 120"), dict(balance=None),
+                        dict(route="#/wallet"), dict(connected=False), dict(focused=False)):
+            with self.subTest(pending=pending):
+                self.assertIs(self.read(**pending), False)
+        self.assertIs(self.read(), self.field)
+        self.assertIs(self.read(balance="Balance: 20"), self.field)
+        self.field.click.assert_not_called()
+        self.field.send_keys.assert_not_called()
+
+    def test_wrong_account_document_and_origin_stop_the_visit(self):
+        for changed in (dict(account="other"), dict(document=2), dict(origin="https://example.com")):
+            with self.subTest(changed=changed), self.assertRaises(RuntimeError):
+                self.read(**changed)
+
+    def test_detached_field_does_not_get_input(self):
+        self.driver.execute_script.return_value = False
+        with self.assertRaisesRegex(RuntimeError, "before entry"):
+            enter_one_t3(self.driver, field=self.field)
+        self.field.click.assert_not_called()
+        self.field.send_keys.assert_not_called()
 
 
 if __name__ == "__main__":

@@ -60,13 +60,14 @@ class TestReads(unittest.TestCase):
                 self.read()
         self.assertFalse(any(row["ok"] for row in self.log()))
 
-    @patch.object(qa.subprocess, "run", side_effect=subprocess.TimeoutExpired("curl", 35))
+    @patch.object(qa.subprocess, "run", side_effect=subprocess.TimeoutExpired("curl", qa._READ_TIMEOUT_SECONDS))
     def test_transport_failure_is_not_replayed(self, run):
         with self.assertRaises(subprocess.TimeoutExpired):
             self.read()
         run.assert_called_once()
         command = run.call_args.args[0]
         self.assertEqual(command[:2], ["curl", "--disable"])
+        self.assertEqual(command[command.index("--max-time") + 1], "90")
         self.assertNotIn("--retry", command)
         self.assertIsNone(self.log()[0]["status"])
 

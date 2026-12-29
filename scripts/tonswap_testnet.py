@@ -16,12 +16,15 @@ _READS = {
 }
 # Leave room for the test wallet and the grant sender, which use the same public IP.
 _GAP_SECONDS = 4.0
+# Connection setup alone can exceed 35 seconds on a loaded runner. Bound
+# each individual read without allowing curl to replay the request.
+_READ_TIMEOUT_SECONDS = 90
 
 
 def _get(url):
     # Ignore user curl configuration, including any automatic retries or redirects.
     response = subprocess.run(
-        ["curl", "--disable", "--silent", "--show-error", "--max-time", "35",
+        ["curl", "--disable", "--silent", "--show-error", "--max-time", str(_READ_TIMEOUT_SECONDS),
          "--write-out", "\n%{http_code}", url],
         check=True, stdout=subprocess.PIPE,
     )

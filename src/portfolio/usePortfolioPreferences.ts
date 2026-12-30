@@ -130,7 +130,7 @@ export function usePortfolioPreferences() {
   watch(
     unmappedHiddenCount,
     (count) => {
-      if (count > 0) console.info(`[portfolio] ${count} hidden assets from 3.0.5 are not in the current registry`);
+      if (count > 0) console.info('[portfolio] Some hidden assets from 3.0.5 are not in the current registry');
     },
     { immediate: true }
   );

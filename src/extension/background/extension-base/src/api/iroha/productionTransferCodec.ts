@@ -1,13 +1,10 @@
-import { NetworkId } from '@iroha/iroha-js/browser';
-import {
-  browserTransactionPayloadHashHex,
-  buildBrowserTransferPayload,
-  finalizeBrowserSignedTransaction,
-} from '@iroha/iroha-js/transaction-codec';
-import { ed25519 } from '@noble/curves/ed25519';
+import { sign } from '@iroha/iroha-js/crypto';
+import { secp256k1 } from '@noble/curves/secp256k1';
 
 import type { IrohaSignedTransaction, IrohaTransferCodec, IrohaTransferCodecInput } from './transfer';
+import { irohaDataModel, irohaKeyAlgorithm } from '@/util/iroha';
 import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
+import { irohaSdk } from '@/util/irohaSdk';
 
 // Norito V1 frame header that Torii counts toward the per-byte fee (`tx_bytes_len`).
 const NORITO_FRAME_HEADER_BYTES = 40;
@@ -15,8 +12,10 @@ const NORITO_FRAME_HEADER_BYTES = 40;
 type IrohaTransferPayloadInput = Omit<IrohaTransferCodecInput, 'derivationPath' | 'mnemonicOrSeed' | 'passphrase'>;
 
 function buildTransferPayload(input: IrohaTransferPayloadInput): Uint8Array {
-  return buildBrowserTransferPayload({
-    networkId: NetworkId.parse(input.networkId),
+  const sdk = irohaSdk(input.networkPrefix);
+
+  return sdk.buildBrowserTransferPayload({
+    networkId: sdk.NetworkId.parse(input.networkId),
     networkPrefix: input.networkPrefix,
     authority: input.authority,
     sourceAssetHoldingId: input.sourceAssetId,
@@ -34,12 +33,24 @@ function buildTransferPayload(input: IrohaTransferPayloadInput): Uint8Array {
 
 // Size Torii charges per-byte fees on; independent of the signature and creation time.
 function getIrohaTransferFrameBytes(input: IrohaTransferPayloadInput): number {
-  return buildTransferPayload(input).byteLength + NORITO_FRAME_HEADER_BYTES;
+  return buildTransferPayload(input).byteLength + NORITO_FRAME_HEADER_BYTES + authorityWitnessBytes(input);
+}
+
+// Data model 5 bills the key that travels beside the signature: a u32 variant, the algorithm tag in its field (1 + 4),
+// then a field with a u64 count and the key. The prefix of that field is a compact length.
+function authorityWitnessBytes({ networkPrefix, signingPublicKeyHex }: IrohaTransferPayloadInput): number {
+  if (irohaDataModel(networkPrefix) !== 5) return 0;
+
+  const keyField = 8 + hexToBytes(signingPublicKeyHex).byteLength;
+
+  return 4 + 5 + (keyField < 0x80 ? 1 : 2) + keyField;
 }
 
 const browserIrohaTransferCodec: IrohaTransferCodec = {
   async buildAndSignTransfer(input: IrohaTransferCodecInput): Promise<IrohaSignedTransaction> {
+    const algorithm = irohaKeyAlgorithm(input.signingPublicKeyHex);
     const signingKey = deriveIrohaSigningKey({
+      algorithm,
       mnemonic: input.mnemonicOrSeed,
       passphrase: input.passphrase,
       path: input.derivationPath,
@@ -50,13 +61,18 @@ const browserIrohaTransferCodec: IrohaTransferCodec = {
         throw new Error('iroha_signing_key_mismatch');
       }
 
-      const networkId = NetworkId.parse(input.networkId);
+      const sdk = irohaSdk(input.networkPrefix);
+      const networkId = sdk.NetworkId.parse(input.networkId);
       const payloadBytes = buildTransferPayload(input);
-      const payloadHashHex = browserTransactionPayloadHashHex(payloadBytes, input.networkPrefix);
+      const payloadHashHex = sdk.browserTransactionPayloadHashHex(payloadBytes, input.networkPrefix);
       const publicKey = hexToBytes(signingKey.publicKeyHex);
-      const signature = ed25519.sign(hexToBytes(payloadHashHex), signingKey.privateKeySeed);
-      // Finalization re-validates the payload, authority, key and signature before returning bytes.
-      const finalized = finalizeBrowserSignedTransaction(
+      const digest = hexToBytes(payloadHashHex);
+      const signature = algorithm === 'secp256k1'
+        ? secp256k1.sign(digest, signingKey.privateKeySeed, { prehash: true, lowS: true }).toCompactRawBytes()
+        : sign(digest, signingKey.privateKeySeed, { algorithm });
+      // Finalization re-validates the payload, authority, key and signature before returning bytes. In data model 5 it
+      // also adds the authority witness: the key that the authority's ID commits to.
+      const finalized = sdk.finalizeBrowserSignedTransaction(
         {
           networkId,
           networkPrefix: input.networkPrefix,
@@ -64,7 +80,7 @@ const browserIrohaTransferCodec: IrohaTransferCodec = {
           payloadHashHex,
           authority: input.authority,
           signingPublicKey: publicKey,
-          signatureAlgorithm: 'ed25519',
+          signatureAlgorithm: algorithm,
         },
         signature,
         publicKey

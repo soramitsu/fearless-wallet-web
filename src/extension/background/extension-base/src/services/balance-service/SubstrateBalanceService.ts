@@ -37,10 +37,6 @@ function networkAccount(network: string, address?: string, ethereumAddress?: str
   return address && isEthereumAddress(address) ? undefined : address;
 }
 
-function getErrorMessage(error: unknown): string {
-  return error instanceof Error ? error.message : String(error);
-}
-
 function toCodecValue(value: unknown): CodecValue {
   if (typeof value === 'string' || typeof value === 'number' || typeof value === 'bigint') return value;
 
@@ -68,9 +64,31 @@ const SUBSCRIBE_RETRY_MS = 250;
 
 export default class SubstrateBalanceService {
   private readonly equilibriumBalanceService: EquilibriumBalanceService;
+  // A one-shot read and the live subscription write the same balance row in the order they finish. Each value is
+  // as new as the tick at which it was known: a subscription value when it arrives, a read's value when the read
+  // started. A row keeps the newest value, so an older read cannot replace a newer subscription value or a read that
+  // started after it.
+  private tick = 0;
+  private readonly rowTicks = new Map<string, number>();
 
   constructor(private readonly state: State) {
     this.equilibriumBalanceService = new EquilibriumBalanceService(state);
+  }
+
+  private nextTick(): number {
+    this.tick += 1;
+
+    return this.tick;
+  }
+
+  /** Records a value known at `tick` for the row, or returns false when the row holds a value known later. */
+  private claimRow(address: string, network: string, assetId: string, tick: number): boolean {
+    const key = JSON.stringify([address, network.toLowerCase(), assetId]);
+
+    if ((this.rowTicks.get(key) ?? 0) > tick) return false;
+    this.rowTicks.set(key, tick);
+
+    return true;
   }
 
   async fetchBalance({
@@ -114,6 +132,7 @@ export default class SubstrateBalanceService {
         // Keys asked for in one tick are read together, so one this chain cannot encode would fail the others.
         entry.key(...args);
 
+        const startedAt = this.nextTick();
         const balances = await entry(...args);
         const balanceResponse = balances as AssetBalanceResponse;
 
@@ -129,21 +148,23 @@ export default class SubstrateBalanceService {
 
         const relayChain = CHAIN_IDS[parentId!] ?? (networkName as RelayChainName);
 
-        this.state.balanceService.setBalanceItem(
-          networkName,
-          {
-            state: APIItemState.READY,
-            relayChain,
-            symbol,
-            id,
-            reserved,
-            frozen,
-            total,
-            locked,
-            transferable: transferable.toString(),
-          },
-          address!
-        );
+        if (this.claimRow(this.state.keyringService.getSubstrateAddress(address!), networkName, id, startedAt)) {
+          this.state.balanceService.setBalanceItem(
+            networkName,
+            {
+              state: APIItemState.READY,
+              relayChain,
+              symbol,
+              id,
+              reserved,
+              frozen,
+              total,
+              locked,
+              transferable: transferable.toString(),
+            },
+            address!
+          );
+        }
 
         return {
           balance: transferable,
@@ -173,7 +194,7 @@ export default class SubstrateBalanceService {
 
     const unsubList = assets.map(({ precision, symbol, id, type }) => {
       // An error keeps a cached amount but no longer shows it as current (setBalanceItem).
-      const setFailed = (err: unknown) => {
+      const setFailed = () => {
         state.balanceService.setBalanceItem(
           networkKey,
           {
@@ -185,7 +206,7 @@ export default class SubstrateBalanceService {
           state.keyringService.getSubstrateAddress(address)
         );
 
-        console.warn(getErrorMessage(err), networkKey);
+        console.warn('A Substrate balance could not be read');
       };
 
       try {
@@ -217,6 +238,7 @@ export default class SubstrateBalanceService {
           const { frozen, locked, reserved, total, transferable } = formatBalance(balance, precision);
           const substrateAddress = state.keyringService.getSubstrateAddress(address);
 
+          this.claimRow(substrateAddress, networkName, id, this.nextTick());
           state.balanceService.setBalanceItem(
             networkKey,
             {
@@ -238,8 +260,8 @@ export default class SubstrateBalanceService {
         const sub = entry(...args).subscribe({ next: onBalanceFetch, error: setFailed });
 
         return () => sub.unsubscribe();
-      } catch (err: unknown) {
-        setFailed(err);
+      } catch {
+        setFailed();
 
         return mockUnsubFn;
       }

@@ -4,6 +4,7 @@ import { reactive } from 'vue';
 import type { EvmRequestPayload } from '@extension-base/services/request-service/types';
 import FButton from '@/components/FButton.vue';
 import Checkbox from '@/components/Checkbox.vue';
+import { MobileTransactionUnconfirmedError } from '@/util/evmTransaction';
 
 const mocks = vi.hoisted(() => ({
   approveSign: vi.fn(),
@@ -12,6 +13,7 @@ const mocks = vi.hoisted(() => ({
   notify: vi.fn(),
   store: {} as Record<string, unknown>,
 }));
+vi.mock('@/extension/messaging/outcomeShown', () => ({ outcomeShown: vi.fn(async () => undefined), pageVisible: async () => undefined }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => mocks.store }));
 vi.mock('@/stores/networks', () => ({ useNetworksStore: () => ({ allNetworks: [] }) }));
 vi.mock('@/stores/dappSigningKillSwitch', () => ({ useDappSigningKillSwitchStore: () => ({ vetoes: {} }) }));
@@ -53,6 +55,22 @@ beforeEach(() => {
 });
 
 describe('queued transaction approvals', () => {
+  it('explains that a mobile transfer may already be sent and shows its reported hash', async () => {
+    const hash = `0x${'ab'.repeat(32)}`;
+    const tx = { ...request('first', true), method: 'eth_sendTransaction', data: [{ from: address, to: address, value: '0x1' }] };
+    setRequests(tx);
+    mocks.approveSign.mockRejectedValueOnce(new Error(new MobileTransactionUnconfirmedError(hash).message));
+    const wrapper = open();
+    await flushPromises();
+    await consent(wrapper);
+    await approve(wrapper).trigger('click');
+    await flushPromises();
+    expect(mocks.notify).toHaveBeenCalledExactlyOnceWith({
+      title: 'assets.transactionStatusUnknown', message: `assets.transactionStatusUnknownDetails ${hash}`, type: 'info',
+    });
+    expect(mocks.approveSign).toHaveBeenCalledOnce();
+    wrapper.unmount();
+  });
   it('releases the pending control for the next signing request after the first response', async () => {
     let finishFirst: (value: boolean) => void = () => undefined;
     mocks.approveSign.mockImplementationOnce(() => new Promise<boolean>((resolve) => { finishFirst = resolve; }));

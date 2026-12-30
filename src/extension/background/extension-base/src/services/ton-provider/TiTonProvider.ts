@@ -130,7 +130,7 @@ class TiTonProvider implements TonDataProvider {
     const holdings = jettons.flatMap<TonJettonHolding>(({ master, wallet, balance, decimals, symbol }) => {
       // An amount without its decimals cannot be shown truthfully.
       if (!Number.isInteger(decimals) || decimals! < 0 || decimals! > 255) {
-        console.warn('[TON][TI] Skipping a jetton without decimals', master);
+        console.warn('[TON][TI] Skipping a jetton without decimals');
 
         return [];
       }
@@ -314,12 +314,15 @@ function serviceInfoProblem(info: unknown, network: TonNetworkKind, baseUrl: str
 }
 
 function toHistoryEvent({ txId, lt, hash, utime, status, actions }: TiTx): TonHistoryEvent {
+  if (!Array.isArray(actions) || !actions.every((item) => typeof item?.kind === 'string')) {
+    throw new TonProviderError('ton_provider_invalid_response', 'txs.actions');
+  }
   const success = status === 'success';
 
   return {
     eventId: txId || `${lt}:${hash}`,
     timestamp: utime,
-    actions: (Array.isArray(actions) ? actions : []).flatMap((action): TonHistoryAction[] => {
+    actions: actions.flatMap((action): TonHistoryAction[] => {
       if (action.kind === 'transfer' && 'asset' in action) {
         const { asset, amount, from, to } = action;
         const parties = { sender: optionalAddress(from), recipient: optionalAddress(to) };
@@ -338,8 +341,10 @@ function toHistoryEvent({ txId, lt, hash, utime, status, actions }: TiTx): TonHi
           {
             type: 'jetton-swap',
             success,
-            amountIn: String(amountIn ?? '0'),
-            amountOut: String(amountOut ?? '0'),
+            amountIn: amountIn == null ? undefined : String(amountIn),
+            amountOut: amountOut == null ? undefined : String(amountOut),
+            nativeIn: tokenIn?.kind === 'ton',
+            nativeOut: tokenOut?.kind === 'ton',
             userWallet: optionalAddress(sender),
             jettonIn: jettonOf(tokenIn),
             jettonOut: jettonOf(tokenOut),

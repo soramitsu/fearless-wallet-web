@@ -6,10 +6,16 @@ import * as ru from './ru/translation.json';
 import { syncDocumentLanguage, type Lang } from './languages';
 import { sidePanelMessages } from './sidePanelMessages';
 import { walletHomeMessages } from './walletHomeMessages';
+import { nexusKeyMessages } from './nexusKeyMessages';
+import { bitcoinRecoveryMessages } from './bitcoinRecoveryMessages';
+import { solanaTransferMessages } from './solanaTransferMessages';
+import { stakingRewardMessages } from './stakingRewardMessages';
 import { balanceStatusMessages } from './balanceStatusMessages';
 import { walletUpgradeMessages } from './walletUpgradeMessages';
 import { feelMessages } from './feelMessages';
 import { dappSigningMessages } from './dappSigningMessages';
+import { irohaConnectMessages } from './irohaConnectMessages';
+import { hashiBridgeMessages } from './hashiBridgeMessages';
 import { accountController } from '@/controllers';
 
 const messages = {
@@ -152,7 +158,13 @@ export const i18n = createI18n({
   walletHomeMessages,
   feelMessages,
   balanceStatusMessages,
+  stakingRewardMessages,
+  bitcoinRecoveryMessages,
+  nexusKeyMessages,
+  solanaTransferMessages,
   dappSigningMessages,
+  irohaConnectMessages,
+  hashiBridgeMessages,
 ].forEach((bundle) => {
   Object.entries(bundle).forEach(([locale, supplementalMessages]) => {
     i18n.global.mergeLocaleMessage(locale, supplementalMessages);

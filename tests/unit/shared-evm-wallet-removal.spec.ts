@@ -85,7 +85,7 @@ function handler() {
     requestService: { mutateAuthorizations: async (mutate: (auth: typeof urls) => void) => { mutate(urls); return urls; } },
     walletConnectService: { removeSessions: vi.fn().mockResolvedValue(undefined) },
     walletConnectDappService: { disconnect: vi.fn().mockResolvedValue(undefined) },
-    networkService: { selectedNetworks: {} }, cleanupDeletedAccount: vi.fn(),
+    networkService: { selectedNetworks: {} }, nftService: { deleteSavedNfts: vi.fn() }, balanceService: { deleteBalance: vi.fn() },
   });
   const extension = Object.create(Extension.prototype) as Extension;
   Object.assign(extension, { state });
@@ -139,10 +139,12 @@ describe('deleting one of two wallets that link the same EVM account', { timeout
     expect(await extension.accountsForget({ address: b.address, type: 'native' })).toBe(true);
     expect(urls['public.example'].evmAuthorizedAccount).toBe(a.ethereumAddress);
     expect(state.walletConnectService.removeSessions).toHaveBeenCalledWith(b.address, undefined);
+    expect(state.nftService.deleteSavedNfts).not.toHaveBeenCalled();
 
     expect(await extension.accountsForget({ address: a.address, type: 'native' })).toBe(true);
     expect(urls['public.example'].evmAuthorizedAccount).toBe('');
     expect(state.walletConnectService.removeSessions).toHaveBeenLastCalledWith(a.address, a.ethereumAddress);
+    expect(state.nftService.deleteSavedNfts).toHaveBeenCalledExactlyOnceWith(a.ethereumAddress);
     expect(service.getPair(a.ethereumAddress)).toBeNull();
   });
 });

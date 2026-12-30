@@ -5,6 +5,7 @@ import type { BitcoinAddressBalance } from '@extension-base/services/bitcoin-ind
 import type State from '@extension-base/background/handlers/State';
 import type { TokenGroup } from '@extension-base/background/types/types';
 import type { NetworkJson } from '@extension-base/types';
+import * as recovery from '@/util/bitcoinRecovery';
 import { deriveBitcoinReceiveAddress, getBitcoinReceivePath } from '@/util/bitcoinKeyring';
 
 const MAINNET_ADDRESS = 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu';
@@ -105,6 +106,62 @@ const createState = (networks: NetworkJson[], balanceMap: Record<string, TokenGr
 };
 
 describe('BitcoinBalanceService', () => {
+  it('omits an obsolete network balance when the recovery choice changes during the lookup', async () => {
+    const { state, publishBalance, updateBalanceStore } = createState([bitcoinNetwork('Bitcoin', 'bitcoin:mainnet')]);
+    const enabled = vi.spyOn(recovery, 'includesWrappedBitcoin').mockResolvedValueOnce(true).mockResolvedValue(false);
+    try {
+      const client = { getBalance: vi.fn(async () => balance(100)) };
+      const service = new BitcoinBalanceService(state, () => client);
+      const response = await service.fetchBalance({ address: SUBSTRATE_ADDRESS, bitcoinAddress: MAINNET_ADDRESS });
+      expect(client.getBalance).toHaveBeenCalledOnce();
+      expect(response).toEqual([]);
+      expect(publishBalance).not.toHaveBeenCalled();
+      expect(updateBalanceStore).not.toHaveBeenCalled();
+    } finally {
+      enabled.mockRestore();
+    }
+  });
+
+  it('recovers BIP49 change independently and stops querying cached P2SH addresses when disabled', async () => {
+    const { state } = createState([bitcoinNetwork('Bitcoin', 'bitcoin:mainnet')]);
+    const enabled = vi.spyOn(recovery, 'includesWrappedBitcoin').mockResolvedValue(false);
+    const wrapped = deriveBitcoinReceiveAddress({ mnemonicOrSeed: MNEMONIC, path: getBitcoinReceivePath('mainnet', 1, 1, 49) });
+    const client = {
+      getAddress: vi.fn(async (address: string) => addressStats(address, address === wrapped ? 1 : 0, address === wrapped ? 250 : 0)),
+      getBalance: vi.fn(async (address: string) => balance(address === wrapped ? 250 : 0)),
+    };
+    const exportMnemonic = vi.fn(() => ({ seed: MNEMONIC }));
+    state.keyringService = {
+      exportMnemonic, getAllAccounts: () => [{
+        address: SUBSTRATE_ADDRESS, meta: { bitcoinAddress: MAINNET_ADDRESS, walletEcosystem: 'substrate' },
+      }],
+    } as unknown as State['keyringService'];
+    const service = new BitcoinBalanceService(state, () => client, { gapLimit: 2 });
+    const load = () => service.fetchBalance({ address: SUBSTRATE_ADDRESS, bitcoinAddress: MAINNET_ADDRESS, networks: ['Bitcoin'] });
+    try {
+      await load();
+      expect(client.getAddress).toHaveBeenCalledTimes(4);
+      expect(client.getAddress.mock.calls.every(([address]) => address.startsWith('bc1'))).toBe(true);
+      enabled.mockResolvedValue(true);
+      client.getAddress.mockClear();
+      await expect(load()).resolves.toMatchObject([{ balance: '0.0000025' }]);
+      expect(client.getAddress).toHaveBeenCalledTimes(10);
+      expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS][0].balances[0]).toMatchObject({
+        bitcoinNextChangePath: "m/84'/0'/0'/1/0", bitcoinNextReceivePath: "m/84'/0'/0'/0/0",
+      });
+      exportMnemonic.mockImplementation(() => { throw new Error('previous_password_required'); });
+      await expect(load()).resolves.toMatchObject([{ balance: '0.0000025' }]);
+      expect(client.getBalance).toHaveBeenCalledWith(wrapped);
+      enabled.mockResolvedValue(false);
+      client.getBalance.mockClear();
+      await expect(load()).resolves.toMatchObject([{ balance: '0' }]);
+      expect(client.getBalance).toHaveBeenCalledTimes(4);
+      expect(client.getBalance.mock.calls.every(([address]) => address.startsWith('bc1'))).toBe(true);
+    } finally {
+      enabled.mockRestore();
+    }
+  });
+
   it('fetches BTC from Esplora and updates the local balance map', async () => {
     const mainnet = bitcoinNetwork('Bitcoin', 'bitcoin:mainnet');
     const { publishBalance, state, updateBalanceStore } = createState([mainnet]);

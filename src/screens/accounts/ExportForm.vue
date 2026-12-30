@@ -124,6 +124,8 @@ export default defineComponent({ name: 'ExportForm', components: { MnemonicBacku
       json: {} as KeyringPair$Json,
       isLoading: false,
       seed: '',
+      /** The wallet the phrase, key or JSON on this form was exported for. */
+      exportedWallet: '',
       /** The phrase alone opens another account; its derivation path or password is needed too. */
       restoresOtherAccount: false,
       /** The wallet password also protects this wallet's Bitcoin, Solana, TON and Taira accounts. */
@@ -216,17 +218,24 @@ export default defineComponent({ name: 'ExportForm', components: { MnemonicBacku
 
         if (stillSelected()) {
           this.seed = seed;
+          this.exportedWallet = wallet;
           this.restoresOtherAccount = !!restoresOtherAccount;
           this.hasUniversalWalletPassword = hasUniversalWalletPassword;
         }
       } else if (this.isRowSeed) {
         const { seed } = await exportRowSeed(this.addressByNetwork, this.password, this.isEthereumNetwork);
 
-        if (stillSelected()) this.seed = seed;
+        if (stillSelected()) {
+          this.seed = seed;
+          this.exportedWallet = wallet;
+        }
       } else {
         const { json } = await exportJSON(this.addressByNetwork, this.password, this.network);
 
-        if (stillSelected()) this.json = json;
+        if (stillSelected()) {
+          this.json = json;
+          this.exportedWallet = wallet;
+        }
       }
     } catch (error) {
       // A key that waits for a password used before can be unlocked in Account access; nothing was exported.
@@ -244,6 +253,9 @@ export default defineComponent({ name: 'ExportForm', components: { MnemonicBacku
       this.$router.push({ name: Components.AccountAccessRecovery, query: { address: this.exportedAccount.address } });
     },
     proceed() {
+      // The parent clears this form when another wallet is selected, but a click can come first. Only the
+      // wallet the secret was exported for may receive it.
+      if (!this.exportedWallet || this.accountsStore.selectedWallet.address !== this.exportedWallet) return;
       // Cleared again after a minute, when this screen closes, or when the wallet next opens.
       if (this.isMnemonic || this.isRowSeed) void copySecretToClipboard(this.seed);
           else this.downloadJsonFile();

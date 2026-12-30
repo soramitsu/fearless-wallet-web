@@ -11,7 +11,7 @@ export type AccountLiquidity = {
 };
 export type DemeterPool = {
   baseAsset: string; poolAsset: string; rewardAsset: string; multiplier: number; isCore: boolean; isFarm: boolean;
-  isRemoved: boolean; depositFee: number; totalTokensInPool: FPNumber; rewards: FPNumber; rewardsToBeDistributed: FPNumber;
+  isRemoved: boolean; depositFee: string; totalTokensInPool: FPNumber; rewards: FPNumber; rewardsToBeDistributed: FPNumber;
 };
 export type DemeterAccountPool = { isFarm: boolean; baseAsset: string; poolAsset: string; pooledTokens: FPNumber; rewardAsset: string; rewards: FPNumber };
 export type AccountLockedPool = { poolTokens: FPNumber; unlockingTimestamp: number; assetA: string; assetB: string };
@@ -28,8 +28,8 @@ export enum Operation {
 export type NetworkFeesObject = Record<string, string>;
 export type Unlocking = { value: string; remainingEras: string; remainingHours: string; remainingDays: string };
 export type MyStakingInfo = { myValidators: string[]; payee: string; controller: string; redeemAmount: string; activeStake: string; totalStake: string; unbond: { unlocking: Unlocking[]; sum: string } };
-export type Payouts = { era: string; validators: string[] }[];
-export type NominatorReward = { era: string; sumRewards: string; validators: { address: string; value: string }[] }[];
+export type Payouts = { era: string; validators: string[]; page?: number }[];
+export type NominatorReward = { era: string; page?: number; directOnly?: boolean; sumRewards: string; validators: { address: string; value: string }[] }[];
 export type ValidatorExposure = { total: string; own: string; others: { who: string; value: string }[] };
 export type ValidatorInfoFull = {
   address: string; commission: string; blocked?: boolean; rewardPoints: number;

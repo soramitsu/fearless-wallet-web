@@ -7,6 +7,7 @@ import EvmRequestHandler from '@extension-base/services/request-service/handlers
 import { Eip155RequestHandler } from '@extension-base/services/wallet-connect-service/requestHandlers/Eip155Handler';
 import Extension from '@extension-base/background/handlers/Extension';
 import { sessionStorage } from '../helpers/session-storage';
+import { storedItems } from './helpers/memoryStorage';
 import type { WcSession, WcSessionRequestEvent } from '@extension-base/services/wallet-connect-service/protocol/types';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
@@ -15,6 +16,7 @@ import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', async () => ({
   chrome: (await import('../helpers/session-storage')).sessionStorage.chrome,
@@ -44,6 +46,7 @@ const event = (method = 'personal_sign', params: unknown[] = ['0x1234', address]
     verifyContext: { verified: { origin: 'https://public.example', validation: 'VALID', verifyUrl: '' } },
   }) as WcSessionRequestEvent;
 beforeEach(async () => {
+  storedItems.clear();
   await new WalletConnectRetiredSessions().readTopics();
   sessionStorage.data = {};
   vi.mocked(checkIfDenied).mockResolvedValue(false);
@@ -346,6 +349,45 @@ describe('WalletConnect captures and revalidates asynchronous boundaries', () =>
     const response = vi.mocked(state.walletConnectService.responseRequest).mock.calls[0][0];
     expect((response.response as { error?: unknown }).error).toBeDefined();
   });
+  it.each([
+    ['a session revision', () => (revision += 1)],
+    [
+      'an account rename',
+      () =>
+        vi.mocked(state.keyringService.getAllAccounts).mockReturnValue([
+          {
+            address: 'root',
+            meta: {
+              name: 'Renamed',
+              ethereumAddress: address,
+              walletSecurityGeneration: CURRENT_WALLET_SECURITY_GENERATION,
+            },
+          },
+        ] as never),
+    ],
+    ['a provider change', () => (network.currentProvider = 'https://other.public.invalid')],
+    ['request expiry', () => vi.spyOn(state.walletConnectService, 'isRequestExpired').mockReturnValue(true)],
+  ] as const)(
+    "replies with a broadcast transaction's hash after %s in the queue completion microtask",
+    async (_name, change) => {
+      const approvalId = await admit(event('eth_sendTransaction', [{ from: address, to: address, value: '0x1' }]));
+      const provider = providerFixture();
+      vi.mocked(state.getEvmApi).mockReturnValue({ api: provider } as never);
+      const queued = queue.getSignWCRequest(approvalId)!;
+      const resolve = queued.resolve;
+      queued.resolve = (value) => {
+        resolve(value);
+        change();
+      };
+      await expect(extension.wcRequestApprove({ address, approvalId })).resolves.toBe(true);
+      expect(provider.send).toHaveBeenCalledOnce();
+      const hash = Transaction.from(provider.send.mock.calls[0][1][0]).hash;
+      await vi.waitFor(() => expect(state.walletConnectService.responseRequest).toHaveBeenCalledOnce());
+      const response = vi.mocked(state.walletConnectService.responseRequest).mock.calls[0][0];
+      expect(response.topic).toBe('public-topic');
+      expect(response.response).toEqual({ id: 7, jsonrpc: '2.0', result: hash });
+    }
+  );
   it('accepts a chain-keyed approved namespace and preserves exact message bytes', async () => {
     session.namespaces = { 'eip155:1': { ...session.namespaces.eip155, chains: undefined } };
     const approvalId = await admit();

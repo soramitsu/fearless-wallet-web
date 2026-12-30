@@ -11,7 +11,8 @@ vi.mock('@/stores/networks', () => ({
     getNetwork: (name: string) => ({
       name,
       addressPrefix: name === 'Kusama' ? 2 : 0,
-      ecosystem: name === 'Solana' ? 'solana' : 'substrate',
+      ecosystem: ({ Solana: 'solana', Ethereum: 'ethereum', 'TON Mainnet': 'ton' } as Record<string, string>)[name] ?? 'substrate',
+      chainId: name === 'TON Mainnet' ? '-239' : name === 'Ethereum' ? '1' : name,
     }),
   }),
 }));

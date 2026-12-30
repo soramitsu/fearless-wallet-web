@@ -1,3 +1,4 @@
+import { PORT_EXTENSION } from '@extension-base/defaults';
 import type { MessageTypes, Port, TransportRequestMessage } from '@extension-base/background/types/types';
 import { registerToolbarSurface } from '@/extension/toolbarSurface';
 
@@ -14,7 +15,7 @@ export interface BackgroundRuntime {
 }
 
 export function registerBackgroundListeners(api: typeof chrome, ready: Promise<BackgroundRuntime>): void {
-  const reportError = (error: unknown) => console.error('Background event failed', error);
+  const reportError = () => console.error('Background event failed');
   void ready.catch(reportError);
   const dispatch = (action: (runtime: BackgroundRuntime) => unknown) => {
     void ready.then(action).catch(reportError);
@@ -35,7 +36,9 @@ export function registerBackgroundListeners(api: typeof chrome, ready: Promise<B
       }).catch((error: unknown) => {
         if (disconnected) return;
         try {
-          port.postMessage({ id: data.id, error: error instanceof Error ? error.message : 'Wallet could not initialize.' });
+          // Only the wallet's own pages read why: the reason can name what the wallet stores or loads.
+          const known = port.name === PORT_EXTENSION && error instanceof Error;
+          port.postMessage({ id: data.id, error: known ? error.message : 'Wallet could not initialize.' });
         } catch {
           // The sender may have closed while the runtime was loading.
         }

@@ -2,6 +2,9 @@ import WalletRecoveryRecords from '@extension-base/stores/WalletRecoveryRecords'
 import { walletAddressIdentity } from '@extension-base/services/keyring-service/DeletedWallets';
 import { validatePolkadotSigningContext } from '@extension-base/services/wallet-connect-service/polkadotSigningContext';
 import { chrome } from '@extension-base/utils/crossenv';
+import { subscriptionIdentity } from '@extension-base/utils/subscriptionIdentity';
+import { type UntilShown } from '@extension-base/utils/onceShown';
+import { stoppedByPreviousSend, type ReportTransfer } from '@extension-base/api/previousSend';
 import { checkIfDenied } from '@polkadot/phishing';
 import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
@@ -9,8 +12,17 @@ import {
   assertSubstrateSigningPair,
   validateSubstrateSigningAccount,
 } from '@extension-base/services/request-service/handlers/substrateSigningAccount';
-import { ethers, formatUnits, VoidSigner, Wallet } from 'ethers';
-import { makeEVMTransfer, quoteEVMTransfer, sendDappEvmTransaction } from '@extension-base/api/evm/transfer';
+import { ethers, formatUnits, Wallet } from 'ethers';
+import {
+  cancelEvmInDoubtSend,
+  evmPreviousSendResponse,
+  makeEVMTransfer,
+  quoteEvmCancel,
+  quoteEVMTransfer,
+  signAndSendSiteEvmTransaction,
+} from '@extension-base/api/evm/transfer';
+import { EVM_NO_PREVIOUS_SEND, EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
+import { currentEvmAsset, reviewedEvmAsset } from '@extension-base/api/evm/assetReview';
 import {
   isBitcoinTransferNetwork,
   makeBitcoinTransfer,
@@ -31,7 +43,10 @@ import {
   quoteSolanaTransfer,
   SolanaTransactionStatusUnknownError,
 } from '@extension-base/api/solana/transfer';
+import { withSiteSolanaSend } from '@extension-base/api/solana/siteSend';
 import { estimateFee, makeTransfer } from '@extension-base/api/substrate/transfer';
+import { assertSubstrateSendAvailable } from '@extension-base/api/substrate/shared/sendsInDoubt';
+import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import { createSwap, prepareSwapExecution } from '@extension-base/api/substrate/sora';
 import FWExtensionBase from '@extension-base/background/handlers/ExtensionBase';
 import { getInternalError, type SdkErrorKey } from '@extension-base/services/wallet-connect-service/protocol/errors';
@@ -41,6 +56,7 @@ import {
   refreshCrossChainOriginBalance,
   assertCrossChainSignerCapability,
   assertCrossChainSendAvailable,
+  crossChainSendOrigin,
 } from '@extension-base/api/substrate/crossChain';
 import {
   isProposalExpired,
@@ -70,10 +86,16 @@ import {
   walletConnectNamespaceMethods,
 } from '@extension-base/services/wallet-connect-service/consts';
 import {
+  findSolanaSigningAccount,
   resolveSolanaSignAndSendTransaction,
   resolveSolanaSigning,
 } from '@extension-base/services/request-service/handlers/solanaSigning';
-import { siteApprovalsInProgress, siteTransactionsBeingSent } from '@extension-base/services/request-service/siteApprovals';
+import {
+  siteApprovalsInProgress,
+  sitePagesGone,
+  siteTransactionsBeingSent,
+  untilSiteAnswered,
+} from '@extension-base/services/request-service/siteApprovals';
 import { createClusterBoundSolanaRpcClient } from '@extension-base/services/solana-rpc-service';
 import { assertSendCapability } from '@extension-base/services/send-kill-switch-service';
 import { isDappSigningAllowed } from '@extension-base/services/dapp-signing-kill-switch-service';
@@ -81,8 +103,8 @@ import { IrohaTransactionStatusUnknownError } from '@extension-base/services/iro
 import { validateWalletConnectSigningContext } from '@extension-base/services/wallet-connect-service/signingContext';
 import { validateEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 import {
-  assertMobileTransactionResult,
-  captureMobileTransactionIntent,
+  prepareMobileTransaction,
+  verifyMobileTransaction,
 } from '@extension-base/services/wallet-connect-service/mobileTransaction';
 import {
   createSubstrateSigningRegistry,
@@ -106,9 +128,14 @@ import {
   exportUniversalWalletSecret,
   probeUniversalWalletLegacyAccounts,
 } from '@extension-base/services/keyring-service/UniversalWalletPassword';
+import { HashiBridgeService, HashiError, type HashiWallet } from '@extension-base/services/hashi-bridge-service';
+import { createHashiEnvironment, resolveHashiWallet } from '@extension-base/services/hashi-bridge-service/environment';
+import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceiptRequest, type SwapReceiptStatus } from '@extension-base/stores/SoraSwapJournal';
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
-import { makeTonTransfer, maxTonTransferFee } from '../../api/ton/transfer';
+import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
+import { TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
+import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type {
@@ -132,6 +159,8 @@ import type {
   PriceJson,
   NotificationResponse,
   ResponseCheckTransfer,
+  RequestEvmCancelPreviousSend,
+  ResponseCheckEvmCancel,
   SigningRequest,
   ActiveTabAuthorizeStatus,
   BalanceJson,
@@ -146,6 +175,7 @@ import type {
   ResponseCheckSwap,
   ResponseCheckCrossChain,
   ResponseMakeSwap,
+  SwapProgress,
   AccountJson,
   SignRequest,
   AuthorizeRequest,
@@ -204,7 +234,10 @@ import type {
   RequestGetHistory,
   RequestTotalBalances,
   RequestPortfolioHoldings,
+  EvmProvider,
+  ResponseSigning,
 } from '@extension-base/background/types/types';
+import type { SolanaSignAndSendTransactionResponse } from '@extension-base/page/types';
 import type {
   PoolsParamsRequest,
   MakePoolsRequest,
@@ -236,17 +269,34 @@ import type { HexString } from '@polkadot/util/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { PolkamarktMutationRequest, PolkamarktQuoteRequest } from '@/defi/polkamarkt/types';
 import type { DerivationPath, GoogleAuthTypes, ICreateFile, RequestGoogleToken } from '@/interfaces';
+import type {
+  RequestHashiAssets,
+  RequestHashiContinue,
+  RequestHashiContinueQuote,
+  RequestHashiQuote,
+  RequestHashiTransfer,
+  ResponseHashiAssets,
+  ResponseHashiContinueQuote,
+  ResponseHashiQuote,
+  ResponseHashiTransfer,
+  RequestHashiTransfers,
+  ResponseHashiTransfers,
+} from '@/hashi/types';
+import { lostTransferConfirmation, publicEvmTransferError } from '@/helpers/transferErrors';
 import { DappSigningPausedError, type DappSigningFamily } from '@/util/dappSigningKillSwitch';
-import { api as apiSora, FPNumber, Operation } from '@/sora';
-import { soraSubmissionUnknownResponse } from '@/sora/submission';
+import { api as apiSora, FPNumber } from '@/sora';
+import { UNIVERSAL_WALLET_PASSWORD_NETWORKS } from '@/util/universalWalletPassphrase';
+import { withTimeout } from '@/util/endpointFailover';
+import { SoraDispatchError, soraSubmissionUnknownResponse, soraTransactionHash } from '@/sora/submission';
 import { crossChainQuoteTokens } from '@/cross-chain/quoteTokens';
 import { CrossChainPreviousSendUnresolvedError } from '@/cross-chain/sendLedger';
 import { BitcoinTransactionStatusUnknownError } from '@/util/bitcoinSend';
 import { evmMessageBytes } from '@/util/evmMessageBytes';
-import { evmTransaction } from '@/util/evmTransaction';
+import { evmTransaction, MobileTransactionUnconfirmedError } from '@/util/evmTransaction';
 import { evmTypedData } from '@/util/evmTypedData';
+import { irohaAddressBelongsTo, irohaAddressPublicKey } from '@/util/iroha';
 import { isCapturedSoraPairStillSelected, isLocallySignableSelectedSoraPair } from '@/defi/soraAccountBinding';
-import { WalletEcosystem } from '@/interfaces';
+import { type SwapOptions, WalletEcosystem } from '@/interfaces';
 import { getTabAuthorizationTarget, withErrorLog } from '@/extension/background/extension-base/src/background/helpers';
 import {
   isNativeEVMNetwork,
@@ -295,6 +345,23 @@ function formatSoraAddress(address: string): string {
   return apiSora.formatAddress(address);
 }
 
+function swapRead<T>(read: Promise<T>) {
+  return withTimeout(read, 30_000, () => new Error('SORA swap preparation timed out'));
+}
+
+// Price this particular call, including its direction, DEX and liquidity sources.
+// The generic Swap fee uses a zero-amount XOR/VAL call and is only an initial estimate.
+async function priceSwapCall(options: SwapOptions) {
+  const { assetA, assetB, amountA, amountB, slippage, isExchangeB, marketType, swapDexId } = options;
+  const call = apiSora.swap.build(
+    assetA, assetB, amountA, amountB, slippage, isExchangeB, LIQUID_SOURCE_FOR_MARKET[marketType], swapDexId
+  );
+  // Match signAsync's pending-pool nonce policy when estimating the encoded call size.
+  const fee = FPNumber.fromCodecValue(await swapRead(apiSora.fee(call, { nonce: -1 })));
+  if (!fee.isFinity() || !fee.gt(0)) throw new Error('transfer_fee_unavailable');
+  return { call, networkFee: fee.toString() };
+}
+
 /** How long a wallet page's non-forced lock waits for an unlock or password change that is still starting the session. */
 export const SESSION_START_LOCK_WAIT_MS = 30_000;
 
@@ -330,6 +397,9 @@ export default class Extension extends FWExtensionBase {
   }
 
   private readonly pendingSiteApprovals = siteApprovalsInProgress;
+  private readonly activeSwapAccounts = new Set<string>();
+  /** The requests whose send or cancel has an outcome that no page has shown yet (`untilShown`). */
+  private readonly unshownOutcomes = new Map<string, () => void>();
 
   // An unlock or password change that has accepted a password and not yet started its session (armed the deadline) or
   // failed. Meanwhile the keyring holds the password without a deadline.
@@ -397,6 +467,36 @@ export default class Extension extends FWExtensionBase {
     return this.state.subscriptionService.cancelSubscription(id, port);
   }
 
+  /**
+   * Settles when the page that made this request says that its outcome is on screen (`outcomeShown`). A send's record
+   * stays until then. It never settles for a page, a dialog or a tab that closed first, or a wallet that locked: the
+   * account's next send then says what became of this one.
+   */
+  private untilShown(id: string, port?: Port): UntilShown {
+    const key = subscriptionIdentity(id, port);
+    const onScreen = new Promise<void>((resolve) => {
+      const drop = () => { this.unshownOutcomes.delete(key); };
+
+      port?.onDisconnect.addListener(drop);
+      this.unshownOutcomes.set(key, () => {
+        drop();
+        port?.onDisconnect.removeListener?.(drop);
+        resolve();
+      });
+    });
+
+    return { onScreen };
+  }
+
+  /** The page shows the outcome of one of its own requests. False when no outcome waits for that. */
+  private outcomeShown(id: string, port?: Port): boolean {
+    const shown = this.unshownOutcomes.get(subscriptionIdentity(id, port));
+
+    shown?.();
+
+    return shown !== undefined;
+  }
+
   async accountsForget({ address, type }: RequestAccountForget): Promise<boolean> {
     const pair = this.state.keyringService.getPair(address);
     const mobileAccount = type === 'mobile' ? this.state.keyringService.getAddress(address) : undefined;
@@ -404,6 +504,8 @@ export default class Extension extends FWExtensionBase {
     const ethereumAddress = meta?.ethereumAddress as string | undefined;
     const solanaAddress = meta?.solanaAddress as string | undefined;
     const irohaAddress = meta?.irohaAddress as string | undefined;
+    // A site can hold this account's address on either network, and one from before the network changed its format.
+    const irohaKey = (meta?.irohaPublicKeyHex as string | undefined) || irohaAddressPublicKey(irohaAddress) || irohaAddressPublicKey(address);
     const topic = mobileAccount?.meta.wcTopic;
     // An EVM account that another wallet also links keeps its key, site grants and sessions.
     const linkedElsewhere = () => !!ethereumAddress &&
@@ -427,7 +529,8 @@ export default class Extension extends FWExtensionBase {
           (removedEthereumAddress && isSameString(auth.evmAuthorizedAccount, removedEthereumAddress)))) auth.evmAuthorizedAccount = '';
         if (auth.solanaAuthorizedAccount === address || (solanaAddress && auth.solanaAuthorizedAccount === solanaAddress))
           auth.solanaAuthorizedAccount = '';
-        if (auth.irohaAuthorizedAccount === address || (irohaAddress && auth.irohaAuthorizedAccount === irohaAddress))
+        if (auth.irohaAuthorizedAccount === address || (irohaAddress && auth.irohaAuthorizedAccount === irohaAddress) ||
+          (irohaKey && auth.irohaAuthorizedAccount && irohaAddressBelongsTo(auth.irohaAuthorizedAccount, irohaKey)))
           auth.irohaAuthorizedAccount = '';
       }
     });
@@ -448,13 +551,13 @@ export default class Extension extends FWExtensionBase {
       await this.state.walletConnectService.removeSessions(address, removedEthereumAddress);
 
       try { await this.state.keyringService.forgetAccount(address, beforeRemoval, assertCurrent); }
-      catch (error) { console.error(error); return false; }
+      catch { console.error('Could not forget the account'); return false; }
       // Pages connected to a removed TON wallet hear a disconnect.
-      await this.state.tonConnectService?.forgetAddress(address).catch(console.error);
+      await this.state.tonConnectService?.forgetAddress(address).catch(() => console.error('Could not disconnect the removed TON wallet'));
     } else {
       if (typeof topic === 'string') await this.state.walletConnectDappService.disconnect(topic);
       try { await this.state.keyringService.forgetAddress(address, beforeRemoval, assertCurrent); }
-      catch (error) { console.error(error); return false; }
+      catch { console.error('Could not forget the address'); return false; }
     }
 
     const isWasCurrentAccount = clearedSelection && !this.state.currentAccount &&
@@ -471,7 +574,7 @@ export default class Extension extends FWExtensionBase {
         });
     }
 
-    this.state.cleanupDeletedAccount(address);
+    this.state.cleanupDeletedAccount(address, removedEthereumAddress);
 
     return true;
   }
@@ -540,17 +643,18 @@ export default class Extension extends FWExtensionBase {
   // A password import keeps each no-password address that holds funds, or that could not be checked, as the
   // TON chooser does; the rest open only with the password. Nothing is looked up for wallets without one.
   async universalWalletPasswordDiscovery({
-    mnemonic,
+    mnemonic, skipLegacyIroha,
   }: RequestUniversalWalletPasswordDiscovery): Promise<UniversalWalletPasswordDiscoveryItem[]> {
-    return probeUniversalWalletLegacyAccounts(balanceServiceFundsProbe(this.state.balanceService), mnemonic);
+    return probeUniversalWalletLegacyAccounts(balanceServiceFundsProbe(this.state.balanceService), mnemonic,
+      skipLegacyIroha ? UNIVERSAL_WALLET_PASSWORD_NETWORKS.filter((network) => network !== 'iroha') : undefined);
   }
 
   universalWalletPasswordStatus({ address }: RequestUniversalWalletPasswordAccount): UniversalWalletPasswordStatus {
     try {
       return this.state.keyringService.universalWalletPasswordStatus(address);
-    } catch (error) {
+    } catch {
       // An account waiting for its password, or one the phrase cannot open, has nothing to offer here yet.
-      console.warn('Universal Wallet password status unavailable', error);
+      console.warn('Universal Wallet password status unavailable');
 
       return { state: 'none' };
     }
@@ -732,7 +836,8 @@ export default class Extension extends FWExtensionBase {
 
     const { request, resolve } = queued;
 
-    this.state.saveMetadata(request);
+    // Answered only once stored; a failed save leaves the request open for the person to try again or reject.
+    await this.state.saveMetadata(request);
 
     resolve(true);
 
@@ -795,15 +900,66 @@ export default class Extension extends FWExtensionBase {
     this.state.updateServiceInfo();
   }
 
-  async signEvmApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * Signs and sends the transaction of an approval, injected or WalletConnect, in one journal with the wallet's own
+   * sends. When an earlier send of the account may still go through, or did and nobody was told, nothing is signed and
+   * this answers with that: the approval window says it, and the request waits there for the user to approve it again
+   * or to reject it. False when the node refused the transaction.
+   */
+  private async sendSiteEvmTransaction({ provider, network, owner, txData, assertCurrent, markSubmitting, answerId, request, untilShown }: {
+    provider: EvmProvider;
+    network: { name: string; chainId: string };
+    owner: string;
+    txData: ethers.TransactionRequest;
+    assertCurrent: () => void;
+    markSubmitting: () => void;
+    answerId: string;
+    request: { resolve(result: ResponseSigning): void; reject(error: Error): void };
+    untilShown?: () => UntilShown;
+  }): Promise<boolean | BasicTxResponse> {
+    const answer: ResponseSigning = { id: answerId, payload: '0x' };
+    let submitted = false;
+
+    try {
+      answer.payload = (await signAndSendSiteEvmTransaction({
+        api: provider,
+        networkKey: network.name,
+        owner,
+        tx: { ...txData, chainId: BigInt(network.chainId) },
+        acquireKey: () => this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey,
+        assertCurrent,
+        beforeSend: () => {
+          assertCurrent();
+          markSubmitting();
+          submitted = true;
+        },
+        report: (previous) => (previous ? untilShown?.() : untilSiteAnswered(answer)),
+      })) as HexString;
+    } catch (error) {
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop) return stop;
+      if (!submitted) throw error;
+      // The site gets the hash of a transaction the network may have: told it failed, it could ask for the amount again.
+      // Only the node's refusal ends here.
+      request.reject(error instanceof Error ? error : new Error('EVM submission was refused'));
+
+      return false;
+    }
+    request.resolve(answer);
+
+    return true;
+  }
+
+  async signEvmApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const queued = this.state.requestService.getSignRequest(id, 'evm');
     assert(queued, 'Unable to find request');
     this.assertNormalWalletUse(queued.account.address);
     const handler = this.state.requestService.evmRequestHandler;
     const request = handler.claimEvmSignRequest(id);
-    const assertCurrent = () => {
+    const assertCurrent = (reportedHash?: string) => {
       if (handler.getEvmSignRequest(id) !== request) throw new Error('EVM signing request was cancelled');
-      validateEvmSigningContext(this.state, request);
+      validateEvmSigningContext(this.state, request, reportedHash);
     };
     try {
       await this.assertSigningSiteAllowed(request);
@@ -814,15 +970,18 @@ export default class Extension extends FWExtensionBase {
       if (request.account.isMobile) {
         if (!request.mobileSession) throw new Error('Mobile signing context is unavailable');
         try {
-          const transaction =
+          const prepared =
             request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION
-              ? captureMobileTransactionIntent(request.data, address, request.network.chainId)
+              ? prepareMobileTransaction(request.data, address, request.network.chainId)
               : undefined;
+          const transaction = prepared?.intent;
           const provider = transaction ? this.state.getEvmApi(request.network.name)?.api : undefined;
-          const assertProviderCurrent = () => {
-            assertCurrent();
-            if (transaction && this.state.getEvmApi(request.network.name)?.api !== provider)
+          const assertProviderCurrent = (reportedHash?: string) => {
+            assertCurrent(reportedHash);
+            if (transaction && this.state.getEvmApi(request.network.name)?.api !== provider) {
+              if (reportedHash) throw new MobileTransactionUnconfirmedError(reportedHash);
               throw new Error('EVM provider changed before mobile completion');
+            }
           };
           if (transaction) {
             if (!provider || (await provider.getNetwork()).chainId !== transaction.chainId)
@@ -832,22 +991,22 @@ export default class Extension extends FWExtensionBase {
           const result = await this.state.walletConnectDappService.onEvmRequest(
             id,
             request.method,
-            structuredClone(request.data),
+            structuredClone(prepared?.params ?? request.data),
             request.mobileSession,
             assertProviderCurrent
           );
           if (result) {
-            assertProviderCurrent();
+            const assertEvidenceCurrent = () => assertProviderCurrent(transaction ? result.payload : undefined);
+            assertEvidenceCurrent();
             if (transaction) {
-              // Never resubmit if lookup fails: the mobile wallet may have broadcast.
-              const submitted = await provider!.getTransaction(result.payload);
-              assertProviderCurrent();
-              assertMobileTransactionResult(transaction, result.payload, submitted);
+              await verifyMobileTransaction(transaction, result.payload, (hash) => provider!.getTransaction(hash), assertEvidenceCurrent);
+              assertEvidenceCurrent();
             } else assertEvmExternalSignature(request, result.payload);
             request.resolve(result);
           }
         } catch (error) {
           request.reject(error instanceof Error ? error : new Error('Unable to sign on the mobile wallet'));
+          if (error instanceof MobileTransactionUnconfirmedError) throw error;
           return false;
         }
         return true;
@@ -863,52 +1022,44 @@ export default class Extension extends FWExtensionBase {
       const typed = request.method.startsWith('eth_signTypedData') ? evmTypedData(request.method, params) : undefined;
       const txData =
         request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION ? evmTransaction(params[0]) : undefined;
-      let populated: ethers.TransactionRequest | undefined;
-      if (request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
+      if (txData) {
         if (!provider || (await provider.getNetwork()).chainId !== BigInt(request.network.chainId)) {
           throw new Error('EVM provider does not match the reviewed network');
         }
         assertProviderCurrent();
-        // Complete every nonce/gas/fee await without a private key. A revoked
-        // grant or replaced provider cannot be carried through population.
-        populated = await new VoidSigner(address, provider).populateTransaction({
-          ...txData,
-          chainId: BigInt(request.network.chainId),
+
+        return await this.sendSiteEvmTransaction({
+          provider,
+          network: request.network,
+          owner: address,
+          txData,
+          assertCurrent: assertProviderCurrent,
+          markSubmitting: () => handler.markEvmSubmitting(request),
+          answerId: request.id,
+          request,
+          untilShown,
         });
-        assertProviderCurrent();
       }
       const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address });
       const signer = new Wallet(privateKey);
       if (signer.address.toLowerCase() !== address.toLowerCase())
         throw new Error('Exported key does not match the reviewed account');
-      if (request.method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
-        const signed = await signer.signTransaction(populated!);
-        assertProviderCurrent();
-        handler.markEvmSubmitting(request);
-        try {
-          // Only the node's refusal fails the request. The site gets the hash of a transaction the network may
-          // have: told it failed, it could send the amount again with a fresh nonce.
-          const hash = await sendDappEvmTransaction(provider!, signed);
-          request.resolve({ id: request.id, payload: hash as HexString });
-        } catch (error) {
-          // The node refused the transaction, so nothing was sent. Settle this intent.
-          request.reject(error instanceof Error ? error : new Error('EVM submission was refused'));
-          return false;
-        }
-      } else {
-        const signature = await (typed
-          ? signer.signTypedData(typed.domain, typed.types, typed.message)
-          : signer.signMessage(evmMessageBytes(request.method, params)));
-        assertCurrent();
-        request.resolve({ id: request.id, payload: signature as HexString });
-      }
+      const signature = await (typed
+        ? signer.signTypedData(typed.domain, typed.types, typed.message)
+        : signer.signMessage(evmMessageBytes(request.method, params)));
+      assertCurrent();
+      request.resolve({ id: request.id, payload: signature as HexString });
       return true;
     } finally {
       handler.releaseEvmSignRequest(request);
     }
   }
 
-  async signSolanaApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * A Solana request the popup showed. A sign-and-send shares one journal with the wallet's own sends: see
+   * `sendSiteEvmTransaction` for what it answers when an earlier send stops it.
+   */
+  async signSolanaApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const request = this.state.requestService.getSignRequest(id, 'solana') as SolanaRequestsSubjectPayload | undefined;
 
     assert(request, 'Unable to find request');
@@ -936,33 +1087,54 @@ export default class Extension extends FWExtensionBase {
       this.assertNonEvmSigningAuthorization(request);
       const accounts = this.state.keyringService.getAllAccounts();
 
-      const response =
-        request.method === 'signAndSendTransaction'
-          ? await resolveSolanaSignAndSendTransaction({
-              accounts,
-              broadcastTransaction: (transactionBase64, options) => {
-                this.assertNonEvmSigningAuthorization(request);
-                // Locking or resetting the wallet cancels a request before it is sent, and only then.
-                if (this.state.requestService.getSignRequest(id, 'solana') !== request) {
-                  throw new Error('Solana signing request was cancelled');
-                }
+      if (request.method === 'signAndSendTransaction') {
+        const client = createClusterBoundSolanaRpcClient({ network: 'mainnet' });
+        const answer = {} as SolanaSignAndSendTransactionResponse;
+        const assertCurrent = () => {
+          this.assertNonEvmSigningAuthorization(request);
+          // Locking or resetting the wallet cancels a request before it is sent, and only then.
+          if (this.state.requestService.getSignRequest(id, 'solana') !== request)
+            throw new Error('Solana signing request was cancelled');
+        };
+
+        Object.assign(answer, await withSiteSolanaSend(
+          {
+            client,
+            network: 'mainnet',
+            accountAddress: findSolanaSigningAccount(accounts, request.account.address)?.address ?? request.account.address,
+            senderAddress: request.account.address,
+            assertCurrent,
+            report: (previous) => (previous ? untilShown?.() : untilSiteAnswered(answer)),
+          },
+          (sendRecorded) => resolveSolanaSignAndSendTransaction({
+            accounts,
+            broadcastTransaction: (transactionBase64, options) => sendRecorded(
+              transactionBase64,
+              () => {
+                assertCurrent();
                 siteTransactionsBeingSent.add(request);
-                return createClusterBoundSolanaRpcClient({ network: 'mainnet' }).sendRawTransaction(transactionBase64, options);
               },
-              exportMnemonic,
-              request,
-            })
-          : resolveSolanaSigning({
-              accounts,
-              exportMnemonic,
-              request,
-            });
+              () => client.sendRawTransaction(transactionBase64, options)
+            ),
+            exportMnemonic,
+            request,
+          })
+        ));
+        // Sent: the site gets the signature whatever changed since. Told it failed, it could ask for the amount again.
+        request.resolve(answer);
+
+        return true;
+      }
+      const response = resolveSolanaSigning({ accounts, exportMnemonic, request });
 
       this.assertNonEvmSigningAuthorization(request);
       request.resolve(response);
 
       return true;
     } catch (error) {
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop && this.state.requestService.getSignRequest(id, 'solana') === request && !sitePagesGone.has(request)) return stop;
       if (this.state.requestService.getSignRequest(id, 'solana') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign Solana request'));
       // The popup says signing is paused; the request already ended as a Reject.
@@ -974,8 +1146,12 @@ export default class Extension extends FWExtensionBase {
     }
   }
 
-  /** A TON Connect transaction or signData request the popup showed. The page must still be connected to its wallet. */
-  async signTonApprove({ id }: RequestSigningApprove): Promise<boolean> {
+  /**
+   * A TON Connect transaction or signData request the popup showed. The page must still be connected to its wallet.
+   * When an earlier TON transfer went through, or may have, and nobody was told, or may still go through, this answers
+   * with that: the popup says it, and the request waits there for the user to approve it again or to reject it.
+   */
+  async signTonApprove({ id }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const request = this.state.requestService.getSignRequest(id, 'ton') as TonRequestsSubjectPayload | undefined;
 
     assert(request, 'Unable to find request');
@@ -988,12 +1164,16 @@ export default class Extension extends FWExtensionBase {
       await this.assertDappSigningAllowed('ton', request);
       this.assertSigningRequestCurrent(request);
 
-      const response = await this.state.tonConnectService.approveSigning(request, () => this.assertSigningRequestCurrent(request));
+      const response = await this.state.tonConnectService.approveSigning(
+        request, () => this.assertSigningRequestCurrent(request), () => untilShown?.());
 
       request.resolve(response);
 
       return true;
     } catch (error) {
+      const stop = stoppedByPreviousSend(error);
+
+      if (stop && this.state.requestService.getSignRequest(id, 'ton') === request && !sitePagesGone.has(request)) return stop;
       if (this.state.requestService.getSignRequest(id, 'ton') === request)
         request.reject(error instanceof Error ? error : new Error('Unable to sign TON request'));
       if (error instanceof DappSigningPausedError) throw error;
@@ -1036,14 +1216,14 @@ export default class Extension extends FWExtensionBase {
   }
 
   // The popup names the queue of the request it shows (`kind`): an approval only reaches that request.
-  async signingApprove({ id, kind }: RequestSigningApprove): Promise<boolean> {
+  async signingApprove({ id, kind }: RequestSigningApprove, untilShown?: () => UntilShown): Promise<boolean | BasicTxResponse> {
     const queued = this.state.requestService.getSignRequest(id, kind);
 
     assert(queued, 'Unable to find request');
 
-    if (isSolanaSignRequest(queued)) return this.signSolanaApprove({ id });
-    if (isTonSignRequest(queued)) return this.signTonApprove({ id });
-    if (isEvmSignRequest(queued)) return this.signEvmApprove({ id }); // sign evm requests
+    if (isSolanaSignRequest(queued)) return this.signSolanaApprove({ id }, untilShown);
+    if (isTonSignRequest(queued)) return this.signTonApprove({ id }, untilShown);
+    if (isEvmSignRequest(queued)) return this.signEvmApprove({ id }, untilShown); // sign evm requests
 
     this.assertNormalWalletUse(queued.account.address);
     if (this.pendingSiteApprovals.has(queued)) throw new Error('Signing approval already pending');
@@ -1313,26 +1493,174 @@ export default class Extension extends FWExtensionBase {
     port?.onDisconnect.addListener(() => this.cancelSubscription(id, port));
   }
 
-  private async checkSwap(options: RequestCheckSwap): Promise<ResponseCheckSwap> {
-    const { AToB, BToA, amountA, amountB, minMaxValue, swapOptions, route } = await createSwap(
-      options,
-      apiSora,
-      this.state
-    );
+  private hashiService?: HashiBridgeService;
 
-    return {
-      swapOptions,
-      AToB,
-      BToA,
-      amountA,
-      amountB,
-      minMaxValue,
-      route,
-    };
+  /** HASHI, SORA's bridge to Ethereum: one service per background, over the wallet's own connections. */
+  private get hashi(): HashiBridgeService {
+    this.hashiService ??= new HashiBridgeService(createHashiEnvironment(this.state));
+
+    return this.hashiService;
   }
 
-  private async makeSwap(options: RequestSwap): Promise<ResponseMakeSwap> {
+  /** The selected wallet's SORA and Ethereum accounts, or the error code saying which one it lacks. */
+  private hashiWallet(): HashiWallet | HashiError {
+    try {
+      return resolveHashiWallet(this.state);
+    } catch (error) {
+      return error instanceof HashiError ? error : new HashiError('hashi_no_sora_account');
+    }
+  }
+
+  private async hashiAssets({ direction }: RequestHashiAssets): Promise<ResponseHashiAssets> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { assets: [], soraAddress: '', ethereumAddress: '', errors: [wallet.code] };
+
+    return this.hashi.listAssets(wallet, direction);
+  }
+
+  private async hashiQuote(request: RequestHashiQuote): Promise<ResponseHashiQuote> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) {
+      return { ok: false, errors: [wallet.code], direction: request.direction, soraAddress: '', ethereumAddress: '' };
+    }
+
+    return this.hashi.quote(wallet, request);
+  }
+
+  private async hashiSend(request: RequestHashiTransfer): Promise<ResponseHashiTransfer> {
     this.assertNormalWalletUse(this.state.getAccountAddress());
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.send(wallet, request);
+  }
+
+  private async hashiContinueQuote({ id }: RequestHashiContinueQuote): Promise<ResponseHashiContinueQuote> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.continueQuote(wallet, id);
+  }
+
+  private async hashiContinue(request: RequestHashiContinue): Promise<ResponseHashiTransfer> {
+    this.assertNormalWalletUse(this.state.getAccountAddress());
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { ok: false, errors: [wallet.code] };
+
+    return this.hashi.continue(wallet, request);
+  }
+
+  private async hashiTransfers({ refresh }: RequestHashiTransfers): Promise<ResponseHashiTransfers> {
+    const wallet = this.hashiWallet();
+
+    if (wallet instanceof HashiError) return { records: [] };
+
+    return this.hashi.list(wallet, refresh);
+  }
+
+  private async swapReceiptStatus(request: SwapReceiptRequest): Promise<SwapReceiptStatus> {
+    try {
+      const address = this.state.getAccountAddress();
+      const genesis = swapReceiptGenesis(apiSora.chainId);
+      if (!address || address !== request.walletAddress || !genesis || genesis !== request.genesis ||
+          !request.hash || soraTransactionHash(request.hash) !== request.hash) return 'changed';
+      const canonical = formatSoraAddress(address);
+      if (this.activeSwapAccounts.has(canonical)) return 'pending';
+      const assertUnlocked = captureWalletResetGuard(this.state);
+      const revision = this.state.keyringService.currentAccountRevision;
+      const api = apiSora.api;
+      const assertCurrent = () => {
+        assertUnlocked();
+        if (this.state.keyringService.currentAccountRevision !== revision || this.state.getAccountAddress() !== address ||
+            apiSora.api !== api || swapReceiptGenesis(apiSora.chainId) !== genesis) throw new WalletResetContextChanged();
+      };
+      this.activeSwapAccounts.add(canonical);
+      try {
+        const journal = new SoraSwapJournal(canonical, genesis);
+        return await journal.status(api, request.hash, assertCurrent, request.acknowledge);
+      } finally {
+        this.activeSwapAccounts.delete(canonical);
+      }
+    } catch {
+      return 'unavailable';
+    }
+  }
+
+  private async checkSwap(options: RequestCheckSwap): Promise<ResponseCheckSwap> {
+    const quote = await swapRead(createSwap(options, apiSora, this.state));
+    const { networkFee } = await priceSwapCall(quote.swapOptions);
+    return { ...quote, networkFee };
+  }
+
+  private async makeSwap(id: string, options: RequestSwap, port?: Port): Promise<ResponseMakeSwap> {
+    const address = this.state.getAccountAddress();
+    this.assertNormalWalletUse(address);
+    if (!address || options.walletAddress !== address) return { status: false, errors: [{ message: 'wallet_changed' }] };
+    if (typeof options.approvedMaxFee !== 'string' || !/^\d+(?:\.\d{1,18})?$/u.test(options.approvedMaxFee) ||
+        !new FPNumber(options.approvedMaxFee).gt(0)) {
+      return { status: false, errors: [{ message: 'transfer_fee_approval_required' }] };
+    }
+    const canonical = formatSoraAddress(address);
+    // Reserve before the first asynchronous check. Two popups can confirm before either repaints.
+    if (this.activeSwapAccounts.has(canonical)) {
+      return { status: false, errors: [{ message: 'sora_swap_in_progress' }] };
+    }
+    this.activeSwapAccounts.add(canonical);
+    try {
+      const assertUnlocked = captureWalletResetGuard(this.state);
+      const revision = this.state.keyringService.currentAccountRevision;
+      const api = apiSora.api;
+      const pair = apiSora.account?.pair;
+      const progress = this.state.subscriptionService.createSubscription<'pri(accounts.makeSwap)'>(id, port);
+      const genesis = soraTransactionHash(apiSora.chainId);
+      if (!genesis) return { status: false, errors: [{ message: 'sora_swap_recovery_unavailable' }] };
+      const journal = new SoraSwapJournal(canonical, genesis);
+      try {
+        const previous = await swapRead(journal.previous());
+        if (previous) {
+          return {
+            status: false, outcome: 'unknown', transactionHash: previous.hash, previousSwap: previous.previousSwap,
+            errors: [{ message: 'sora_broadcast_ambiguous' }],
+          };
+        }
+      } catch {
+        return { status: false, errors: [{ message: 'sora_swap_recovery_unavailable' }] };
+      }
+      const assertCurrent = () => {
+        assertUnlocked();
+        if (this.state.keyringService.currentAccountRevision !== revision || this.state.getAccountAddress() !== address ||
+            apiSora.api !== api || apiSora.account?.pair !== pair || soraTransactionHash(apiSora.chainId) !== genesis) {
+          throw new WalletResetContextChanged();
+        }
+      };
+      assertCurrent();
+      const result = await this.executeSwap(options, progress, journal, assertCurrent);
+      if (result.outcome === 'unknown') return result;
+      if (result.status || result.errors?.some(({ message }) => message === 'sora_swap_dispatch_failed')) {
+        const persisted = await swapRead(journal.finalize(result.transactionHash, result.status ? 'succeeded' : 'failed'))
+          .catch(() => false);
+        if (persisted) return { ...result, swapReceiptGenesis: genesis };
+      } else {
+        await swapRead(journal.discardRejected()).catch(() => undefined);
+      }
+      return result;
+    } catch (error) {
+      if (error instanceof WalletResetContextChanged) return { status: false, errors: [{ message: 'wallet_changed' }] };
+      throw error;
+    } finally {
+      this.activeSwapAccounts.delete(canonical);
+      this.cancelSubscription(id, port);
+    }
+  }
+
+  private async executeSwap(
+    options: RequestSwap, progress: (stage: SwapProgress) => void, journal: SoraSwapJournal, assertCurrent: () => void
+  ): Promise<ResponseMakeSwap> {
     if (!this.state.actionCapabilityService.isActionEnabled('polkaswap')) {
       return {
         status: false,
@@ -1372,7 +1700,7 @@ export default class Extension extends FWExtensionBase {
     let runtimeReady: boolean;
     try {
       runtimeReady = Boolean(
-        soraNetwork?.active && !soraNetwork.disabled && (await apiProps?.api?.isReady) && apiSora.connected
+        soraNetwork?.active && !soraNetwork.disabled && (await swapRead(Promise.resolve(apiProps?.api?.isReady))) && apiSora.connected
       );
     } catch {
       runtimeReady = false;
@@ -1387,33 +1715,48 @@ export default class Extension extends FWExtensionBase {
     let swapOptions;
     let maximumSourceAmount;
     try {
-      ({ swapOptions, maximumSourceAmount } = await prepareSwapExecution(options, apiSora, this.state));
+      progress('quote');
+      ({ swapOptions, maximumSourceAmount } = await swapRead(prepareSwapExecution(options, apiSora, this.state)));
     } catch {
       return {
         status: false,
         errors: [{ code: TransferErrorCode.SWAP_ERROR, message: 'Refresh the SORA quote before confirming.' }],
       };
     }
-    const { isExchangeB, swapDexId, amountA, amountB, slippage, assetA, assetB, marketType } = swapOptions!;
+    assertCurrent();
+    const { assetA, assetB } = swapOptions;
+    let priced;
+    try {
+      progress('fee');
+      priced = await priceSwapCall(swapOptions);
+    } catch {
+      return { status: false, errors: [{ message: 'transfer_fee_unavailable' }] };
+    }
+    const { call, networkFee } = priced;
+    if (new FPNumber(networkFee).gt(options.approvedMaxFee)) {
+      return { status: false, errors: [{ message: 'transfer_fee_changed' }] };
+    }
+    assertCurrent();
     const address = this.state.getAccountAddress();
-    const liquiditySource = LIQUID_SOURCE_FOR_MARKET[marketType!];
     const balanceError = validatePolkaswapExecution({
       balances: this.state.balanceService.getAccountBalance(address) ?? [],
-      networkFee: this.state.soraFees.value[Operation.Swap] ?? '',
+      networkFee,
       request: { ...options, amountA: maximumSourceAmount },
     });
     if (balanceError) return { status: false, errors: [balanceError] };
 
     let authoritativeError: BasicTxError | null;
     try {
-      await apiSora.calcStaticNetworkFees();
-      const networkFee = FPNumber.fromCodecValue(apiSora.NetworkFee[Operation.Swap]).toString();
-      const [source, destination, xor] = await Promise.all([
+      progress('balances');
+      const [source, destination, xor] = await swapRead(Promise.all([
         apiSora.assets.getAccountAsset(assetA.address),
         apiSora.assets.getAccountAsset(assetB.address),
         apiSora.assets.getAccountAsset(XOR),
-      ]);
-      this.state.soraFees.next({ ...this.state.soraFees.value, [Operation.Swap]: networkFee });
+      ]));
+      // The call is encoded in the reviewed units. A different runtime scale changes the amount it would transfer.
+      if (source.decimals !== assetA.decimals || destination.decimals !== assetB.decimals || xor.decimals !== 18) {
+        return { status: false, errors: [{ message: 'The selected SORA asset identity changed.' }] };
+      }
       authoritativeError = validateAuthoritativePolkaswapExecution({
         source,
         destination,
@@ -1440,7 +1783,7 @@ export default class Extension extends FWExtensionBase {
       finalRuntimeReady = Boolean(
         finalSoraNetwork?.active &&
         !finalSoraNetwork.disabled &&
-        (await finalApiProps?.api?.isReady) &&
+        (await swapRead(Promise.resolve(finalApiProps?.api?.isReady))) &&
         apiSora.connected
       );
     } catch {
@@ -1471,6 +1814,7 @@ export default class Extension extends FWExtensionBase {
       };
     }
 
+    assertCurrent();
     if (
       !this.state.keyringService.unlockPair(currentSelectedAddress) ||
       !this.state.actionCapabilityService.isActionEnabled('polkaswap') ||
@@ -1491,18 +1835,40 @@ export default class Extension extends FWExtensionBase {
     apiSora.shouldPairBeLocked = false;
 
     try {
-      await apiSora.swap.execute(assetA, assetB, amountA, amountB, slippage, isExchangeB, liquiditySource, swapDexId);
+      progress('signing');
+      const guard = () => {
+        assertCurrent();
+        this.assertNormalWalletUse(currentSelectedAddress);
+        const network = this.state.networkService.networkValues.find(({ name }) => name.toLowerCase() === SORA_NETWORK_NAME);
+        if (!network?.active || network.disabled || this.state.getSubstrateApiMap[SORA_NETWORK_NAME]?.api !== finalApiProps?.api ||
+            !this.state.actionCapabilityService.isActionEnabled('polkaswap') || !this.state.soraDisclaimerService.isAccepted() ||
+            !isCapturedSoraPairStillSelected(pair, soraRoot.account?.pair, this.state.getAccountAddress(), formatSoraAddress)) {
+          throw new Error('SORA swap context changed');
+        }
+      };
+      guard();
+      const hash = await apiSora.swap.submit(call, progress, {
+        remember: (api, tx) => journal.remember(api, tx),
+        assertCurrent: guard,
+      });
+      const transactionHash = soraTransactionHash(hash);
+      return { status: true, errors: [], ...(transactionHash ? { transactionHash } : {}) };
     } catch (ex) {
+      if (ex instanceof SwapStorageError) return { status: false, errors: [{ message: ex.message }] };
+      if (ex instanceof SoraDispatchError) {
+        return {
+          status: false,
+          errors: [{ code: TransferErrorCode.SWAP_ERROR, message: 'sora_swap_dispatch_failed' }],
+          ...(ex.transactionHash ? { transactionHash: ex.transactionHash } : {}),
+        };
+      }
       const unknown = soraSubmissionUnknownResponse(ex);
       if (unknown) return unknown;
-      console.info(`Swap transaction failed ${ex}`);
       return {
         status: false,
         errors: [{ code: TransferErrorCode.SWAP_ERROR, message: 'The SORA swap was not submitted.' }],
       };
     }
-
-    return { status: true, errors: [] };
   }
 
   private createPolkamarktService(): PolkamarktService {
@@ -1618,10 +1984,10 @@ export default class Extension extends FWExtensionBase {
     return this.createPolkamarktService().quote(request);
   }
 
-  private mutatePolkamarkt(request: PolkamarktMutationRequest) {
+  private async mutatePolkamarkt(request: PolkamarktMutationRequest) {
     this.assertNormalWalletUse(this.state.getAccountAddress(), isRecoveryPolkamarktAction(request.action));
     if (!this.state.actionCapabilityService.isActionEnabled('polkamarkt')) {
-      return Promise.resolve({ status: false, error: 'Polkamarkt actions are temporarily paused.' });
+      return { status: false, error: 'Polkamarkt actions are temporarily paused.' };
     }
     return this.createPolkamarktService().mutate(request);
   }
@@ -1653,7 +2019,7 @@ export default class Extension extends FWExtensionBase {
 
         return { maxAmount: bitcoin.maxSendable, destEstimateFee: '0', estimateFee: bitcoin.fee, errors, bitcoin };
       } catch (e) {
-        console.info(e);
+        console.info('The Bitcoin transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -1681,7 +2047,7 @@ export default class Extension extends FWExtensionBase {
           getIrohaTransferFrameBytes
         );
       } catch (e) {
-        console.info(e);
+        console.info('The Iroha transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -1714,7 +2080,7 @@ export default class Extension extends FWExtensionBase {
 
         return { destEstimateFee: '0', estimateFee: quotedFee, maxAmount: solana.maxSendable, errors, solana };
       } catch (e) {
-        console.info(e);
+        console.info('The Solana transfer could not be checked');
         errors.push({
           message: (e as Error).message,
           code: TransferErrorCode.TRANSFER_ERROR,
@@ -1728,13 +2094,25 @@ export default class Extension extends FWExtensionBase {
       };
     }
 
+    if (isTonNetwork(networkKey)) {
+      try {
+        return quoteTonTransfer(request, this.state);
+      } catch {
+        return {
+          destEstimateFee: '0',
+          errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'ton_transfer_review_required' }],
+        };
+      }
+    }
+
     const substrateAddress = this.state.keyringService.getSubstrateAddress(from);
     const tokenBalance = this.state.balanceService.getTokenBalance(substrateAddress, assetId, relayChain, networkKey);
-    const balance = getBalanceItem(tokenBalance.balances, networkKey)!;
+    const balance = getBalanceItem(tokenBalance.balances, networkKey, assetId)!;
 
     // Estimate with EVM API
     if (isNativeEVMNetwork(networkKey)) {
       try {
+        if (!currentEvmAsset(network, assetId, balance)) throw new Error('transfer_failed');
         // The send caps its fee at this quote, so the quote prices the amount being sent; without one, the balance.
         const entered = typeof amount === 'string' && /^\d+(?:\.\d+)?$/u.test(amount) && +amount > 0;
         const { fee: feeValue } = await quoteEVMTransfer(
@@ -1749,19 +2127,32 @@ export default class Extension extends FWExtensionBase {
         );
 
         fee = formatUnits(feeValue, 18);
-      } catch (e) {
-        console.info(e);
+      } catch {
         errors.push({
           message: 'common.estimateFeeError',
           code: TransferErrorCode.TRANSFER_ERROR,
         });
       }
-    } else if (isTonNetwork(networkKey)) {
-      // A jetton send also gives its jetton wallet TON to pay for the transfer, so the TON balance must cover both.
-      fee = maxTonTransferFee(balance);
     } else {
-      // Estimate with DotSama API
-      fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state);
+      try {
+        // As for a cross-chain route, no send is offered while an earlier one from this account on this network may
+        // still be included.
+        await assertSubstrateSendAvailable(
+          from,
+          network?.chainId,
+          this.state.getSubstrateApiMap?.[networkKey.toLowerCase()]?.api,
+          networkKey
+        );
+        fee = await estimateFee(networkKey, to, amount, tokenBalance, this.state, substrateAddress, assetId);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : undefined;
+        errors.push({
+          message: message === 'substrate_previous_send_unresolved' || message === 'substrate_send_in_progress'
+            ? message
+            : 'common.estimateFeeError',
+          code: TransferErrorCode.TRANSFER_ERROR,
+        });
+      }
     }
 
     return {
@@ -1771,26 +2162,114 @@ export default class Extension extends FWExtensionBase {
     };
   }
 
-  private async makeTransfer(id: string, request: RequestTransfer, port?: Port): Promise<BasicTxResponse | undefined> {
+  private async makeTransfer(id: string, request: RequestTransfer, port?: Port): Promise<BasicTxResponse> {
+    const evm = isNativeEVMNetwork(request.networkKey);
+    let approvedBalance: BalanceItem | undefined;
+
+    // Resolve once and copy the approved units before opening either linked pair.
+    // Invalid requests keep the usual callback and final result, without an unlock.
+    if (evm && typeof request.approvedMaxFee === 'string') {
+      const { networkKey, assetId, relayChain, from } = request;
+
+      try {
+        const network = this.state.networkService.networkMap[networkKey];
+        const address = this.state.keyringService.getSubstrateAddress(from);
+        const group = this.state.balanceService.getTokenBalance(address, assetId, relayChain, networkKey);
+        const item = getBalanceItem(group.balances, networkKey, assetId);
+
+        if (item && reviewedEvmAsset(network, assetId, item, request.approvedEvmAsset) &&
+          /^(\d+|0x[\da-f]+)$/i.test(network.chainId.trim()) && BigInt(network.chainId) > 0n &&
+          ethers.parseEther(request.approvedMaxFee) >= 0n) {
+          approvedBalance = { ...item };
+        }
+      } catch {
+        // A failed lookup or invalid cap cannot authorize an EVM send.
+      }
+    }
+
+    try {
+      if (isTonNetwork(request.networkKey) || request.tonTransferPlan !== undefined) {
+        const plan = requireTonTransferPlan(request, this.state);
+        if (request.approvedMaxFee !== plan.fee) throw new Error('ton_transfer_review_required');
+      }
+    } catch (error) {
+      // eslint-disable-next-line preserve-caught-error -- A keyring cause may contain private data.
+      if (isNativeEVMNetwork(request.networkKey)) throw new Error(publicEvmTransferError(error));
+      throw error;
+    }
+
+    const notify = this.state.subscriptionService.createSubscription<'pri(accounts.makeTransfer)'>(id, port);
+    let subscribed = true;
+    const close = () => {
+      if (!subscribed) return;
+      subscribed = false;
+      port?.onDisconnect.removeListener?.(close);
+      this.cancelSubscription(id, port);
+    };
+    port?.onDisconnect.addListener(close);
+
+    const shown = this.untilShown(id, port);
+    let outcome: BasicTxResponse | undefined;
+    // An adapter keeps the send's record until the page has shown the outcome.
+    const callback = (response: BasicTxResponse): UntilShown => {
+      if (!outcome && subscribed) notify(response);
+      outcome ??= response;
+
+      return shown;
+    };
+
+    try {
+      await this.executeTransfer(request, callback, approvedBalance);
+      // Some adapters resolve after reporting a dispatch error. The final reply must agree with that callback.
+      if (!outcome) callback(lostTransferConfirmation());
+    } catch (ex) {
+      // Lookup, export and preparation can fail before the EVM adapter reports a result.
+      if (isNativeEVMNetwork(request.networkKey)) {
+        callback({
+          status: false,
+          errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: publicEvmTransferError(ex) }],
+        });
+      } else {
+        callback({
+          status: false,
+          // An earlier Substrate send from this account on this network that may still be included, or that was
+          // included since it was reported unknown: its own hash, so that it can be checked before sending again.
+          ...(ex instanceof IrohaTransactionStatusUnknownError ||
+          ex instanceof BitcoinTransactionStatusUnknownError ||
+          ex instanceof SolanaTransactionStatusUnknownError ||
+          ex instanceof TonTransactionStatusUnknownError ||
+          ex instanceof CrossChainPreviousSendUnresolvedError
+            ? { outcome: 'unknown' as const, transactionHash: ex.transactionHash }
+            : {}),
+          errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: ex instanceof Error ? ex.message : String(ex) }],
+        });
+      }
+    } finally {
+      setTimeout(close, 500);
+    }
+
+    return outcome;
+  }
+
+  private async executeTransfer(
+    request: RequestTransfer,
+    callback: ReportTransfer,
+    approvedBalance?: BalanceItem
+  ): Promise<void> {
     const { networkKey, from, to, assetId, isMobile, relayChain, amount = '0' } = request;
-
-    this.state.keyringService.unlockPair(from);
-
-    const callback = this.state.subscriptionService.createSubscription<'pri(accounts.makeTransfer)'>(id, port);
     const network = this.state.networkService.networkMap[networkKey];
 
-    let tokenSymbol = assetId;
-    let balance;
+    let balance = approvedBalance;
 
-    if (!isBitcoinTransferNetwork(network) && !isIrohaTransferNetwork(network) && !isSolanaTransferNetwork(network)) {
+    if (!isBitcoinTransferNetwork(network) && !isIrohaTransferNetwork(network) && !isSolanaTransferNetwork(network) &&
+      !isTonNetwork(networkKey) && !isNativeEVMNetwork(networkKey)) {
       const substrateAddress = this.state.keyringService.getSubstrateAddress(from);
       const tokenBalance = this.state.balanceService.getTokenBalance(substrateAddress, assetId, relayChain, networkKey);
 
-      tokenSymbol = tokenBalance.symbol;
-      balance = getBalanceItem(tokenBalance.balances, networkKey)!;
+      balance = getBalanceItem(tokenBalance.balances, networkKey, assetId)!;
     }
 
-    let transferProm: Promise<void> | undefined;
+    let transferProm: Promise<void>;
 
     const params = {
       networkKey,
@@ -1802,6 +2281,7 @@ export default class Extension extends FWExtensionBase {
       isMobile: !!isMobile,
       assetId,
       balance: balance!,
+      tonTransferPlan: request.tonTransferPlan,
     };
 
     if (isBitcoinTransferNetwork(network)) {
@@ -1811,6 +2291,7 @@ export default class Extension extends FWExtensionBase {
         bitcoinFeeRateSatPerVbyte: request.bitcoinFeeRateSatPerVbyte,
         bitcoinFeeTargetBlocks: request.bitcoinFeeTargetBlocks,
         bitcoinIncludeUnconfirmed: request.bitcoinIncludeUnconfirmed,
+        bitcoinIncludeWrapped: request.bitcoinIncludeWrapped,
         bitcoinMaxInputs: request.bitcoinMaxInputs,
         bitcoinSelectedOutpoints: request.bitcoinSelectedOutpoints,
         callback,
@@ -1845,6 +2326,7 @@ export default class Extension extends FWExtensionBase {
         from,
         networkKey,
         solanaComputeUnitPriceMicroLamports: request.solanaComputeUnitPriceMicroLamports,
+        solanaTokenPlan: request.solanaTokenPlan,
         state: this.state,
         to,
       });
@@ -1853,58 +2335,125 @@ export default class Extension extends FWExtensionBase {
       if (typeof request.approvedMaxFee !== 'string') {
         transferProm = Promise.reject(new Error('transfer_fee_approval_required'));
       } else {
-        const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: from });
+        const review = request.approvedEvmAsset && { ...request.approvedEvmAsset };
+        const assertUnlocked = captureWalletResetGuard(this.state);
+        const finalGuard = () => {
+          assertUnlocked();
+          const current = this.state.networkService.networkMap[networkKey];
+
+          if (!approvedBalance || !reviewedEvmAsset(current, assetId, approvedBalance, review)) {
+            throw new Error('transfer_failed');
+          }
+        };
+
+        finalGuard();
+        if (!review) throw new Error('transfer_failed');
+        const approvedChainId = BigInt(review.chainId);
+        const acquireKey = () => {
+          finalGuard();
+          if (!this.state.keyringService.unlockPair(from)) throw new Error('transfer_failed');
+          finalGuard();
+          return this.state.keyringService.accountExportPrivateKey({ address: from }).privateKey;
+        };
 
         transferProm = makeEVMTransfer(
           {
             ...params,
             approvedMaxFee: request.approvedMaxFee,
-            privateKey,
+            approvedChainId,
+            finalGuard,
+            acquireKey,
             networkKey,
           },
           this.state
         );
       }
     } else if (isTonNetwork(networkKey)) {
-      transferProm = makeTonTransfer(params, this.state);
-    } else transferProm = makeTransfer(params);
-
-    try {
-      await transferProm;
-
-      console.info(
-        `
-        Start transfer: ${amount} ${tokenSymbol}
-        from ${from}
-        to ${to}
-      `
-      );
-    } catch (ex) {
-      console.error(
-        `
-        Transfer error:
-        ${ex}
-      `
-      );
-
-      const response: BasicTxResponse = {
-        status: false,
-        ...(ex instanceof IrohaTransactionStatusUnknownError ||
-        ex instanceof BitcoinTransactionStatusUnknownError ||
-        ex instanceof SolanaTransactionStatusUnknownError
-          ? { outcome: 'unknown' as const, transactionHash: ex.transactionHash }
-          : {}),
-        errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: (ex as Error).message }],
+      transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender }, this.state);
+    } else {
+      // As for EVM, the local key opens only once the call's fee is within the reviewed one, and a key that does
+      // not open stops the send. Mobile signing does not use the local key.
+      const unlockKey = () => {
+        if (!isMobile && !this.state.keyringService.unlockPair(from)) throw new Error('transfer_failed');
       };
-      callback(response);
 
-      setTimeout(() => this.cancelSubscription(id, port), 500);
-      return response;
+      transferProm = makeTransfer({ ...params, approvedMaxFee: request.approvedMaxFee, unlockKey });
     }
 
-    port?.onDisconnect.addListener(() => this.cancelSubscription(id, port));
+    await transferProm;
+  }
 
-    return { status: true };
+  /**
+   * The account and network an EVM cancel is for: an account of the wallet, and a network with an EVM node and a
+   * chain ID. The cancel signs only for the record of that pair (`cancelEvmInDoubtSend`).
+   */
+  private evmCancelTarget({ address, networkKey }: RequestEvmCancelPreviousSend) {
+    if (typeof address !== 'string' || !isEthereumAddress(address) || typeof networkKey !== 'string' ||
+      !isNativeEVMNetwork(networkKey))
+      throw new Error(EVM_NO_PREVIOUS_SEND);
+    const owner = ethers.getAddress(address);
+    this.assertNormalWalletUse(owner);
+    const chainId = this.state.networkService.networkMap[networkKey]?.chainId;
+    const id = typeof chainId === 'string' ? chainId.trim() : '';
+    if (!/^(\d+|0x[\da-f]+)$/iu.test(id) || BigInt(id) <= 0n) throw new Error(EVM_NO_PREVIOUS_SEND);
+
+    return { owner, networkKey, chainId: BigInt(id), api: this.state.getEvmApi(networkKey)?.api };
+  }
+
+  /** What the page is told when a cancel, or its quote, stops before anything is sent. Only public codes. */
+  private evmCancelFailure(error: unknown): BasicTxResponse & { status: false; errors: BasicTxError[] } {
+    if (EvmPreviousSendError.is(error)) return evmPreviousSendResponse(error, TransferErrorCode.TRANSFER_ERROR);
+
+    return { status: false, errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: publicEvmTransferError(error) }] };
+  }
+
+  /** The most the cancel of the account's EVM send of unknown outcome on the network would pay now. Signs nothing. */
+  private async checkEvmCancel(request: RequestEvmCancelPreviousSend, shown: UntilShown): Promise<ResponseCheckEvmCancel> {
+    try {
+      return { fee: formatUnits(await quoteEvmCancel({ ...this.evmCancelTarget(request), report: () => shown }), 18), errors: [] };
+    } catch (error) {
+      const { errors, outcome, transactionHash } = this.evmCancelFailure(error);
+
+      return outcome === 'unknown' ? { errors, outcome, transactionHash } : { errors };
+    }
+  }
+
+  /**
+   * Cancels the account's EVM send of unknown outcome on the network within the approved fee. The key opens only for
+   * that account, once the cancel is priced within the approval, as for a send.
+   */
+  private async makeEvmCancel(request: RequestEvmCancelPreviousSend, shown: UntilShown): Promise<BasicTxResponse> {
+    try {
+      const target = this.evmCancelTarget(request);
+      const { owner, networkKey, chainId, api } = target;
+      const assertUnlocked = captureWalletResetGuard(this.state);
+      const finalGuard = () => {
+        assertUnlocked();
+        if (this.state.getEvmApi(networkKey)?.api !== api || this.evmCancelTarget(request).chainId !== chainId)
+          throw new Error('transfer_failed');
+      };
+      const acquireKey = () => {
+        finalGuard();
+        if (!this.state.keyringService.unlockPair(owner)) throw new Error('transfer_failed');
+        finalGuard();
+        return this.state.keyringService.accountExportPrivateKey({ address: owner }).privateKey;
+      };
+      const { accepted, transactionHash } = await cancelEvmInDoubtSend({
+        ...target, approvedMaxFee: request.approvedMaxFee as string, acquireKey, finalGuard, report: () => shown,
+      });
+
+      // Either way the earlier send stays recorded until the network includes the cancel or the call.
+      return accepted
+        ? { status: true, transactionHash }
+        : {
+            status: false,
+            outcome: 'unknown',
+            transactionHash,
+            errors: [{ code: TransferErrorCode.TRANSFER_ERROR, message: 'evm_broadcast_ambiguous' }],
+          };
+    } catch (error) {
+      return this.evmCancelFailure(error);
+    }
   }
 
   private async checkCrossChain(request: RequestCheckCrossChain): Promise<ResponseCheckCrossChain> {
@@ -1931,7 +2480,7 @@ export default class Extension extends FWExtensionBase {
         throw new Error('cross_chain_provider_temporarily_disabled');
       }
       await assertCrossChainSendAvailable(
-        { address: substrateAddress, routeId: validation.routeId },
+        crossChainSendOrigin(substrateAddress, { execution: validation.execution, originNet }),
         this.state.getSubstrateApiMap[originNet.toLowerCase()]?.api
       );
       if (!amount?.trim()) return { estimateFee: '0', destEstimateFee: '0' };
@@ -2066,11 +2615,21 @@ export default class Extension extends FWExtensionBase {
       };
     }
 
-    const callback = this.state.subscriptionService.createSubscription<'pri(accounts.makeCrossChain)'>(id, port);
+    const notify = this.state.subscriptionService.createSubscription<'pri(accounts.makeCrossChain)'>(id, port);
+    const shown = this.untilShown(id, port);
     let subscribed = true;
+    let told = false;
+    // The record stays until the page has shown the outcome, as for makeTransfer.
+    const callback = (response: BasicTxResponse): UntilShown => {
+      if (subscribed && !told) notify(response);
+      told = true;
+
+      return shown;
+    };
     const closeSubscription = () => {
       if (!subscribed) return;
       subscribed = false;
+      port?.onDisconnect.removeListener?.(closeSubscription);
       this.cancelSubscription(id, port);
     };
     // Closing the popup stops the updates, not the send: the outcome is still tracked and recorded.
@@ -2103,24 +2662,10 @@ export default class Extension extends FWExtensionBase {
 
     try {
       response = await makeCrossChain(params, this.state);
-
-      console.info(
-        `
-        CrossChain ${response.status ? 'included' : response.outcome ?? 'failed'}: ${amount} ${tokenBalance.symbol}
-        [${originNet}] => [${destinationNet}]
-        from ${from}
-        to ${to}
-      `
-      );
     } catch (ex) {
       const message = ex instanceof Error ? ex.message : String(ex);
 
-      console.error(
-        `
-        CrossChain error:
-        ${message}
-      `
-      );
+      console.error('Cross-chain send failed');
 
       response = {
         status: false,
@@ -2280,6 +2825,7 @@ export default class Extension extends FWExtensionBase {
 
   private async fetchBalance({
     address,
+    bitcoinRecoveryScan,
     networks,
     bitcoinAddress,
     bitcoinTestnetAddress,
@@ -2293,6 +2839,20 @@ export default class Extension extends FWExtensionBase {
       .find(({ address: accountAddress }) => isSameString(accountAddress, address));
     const publicAccounts = account?.meta.universalWallet?.publicAccounts ?? [];
     const isUniversal = new Set(publicAccounts.map(({ ecosystem }) => ecosystem)).size > 1;
+
+    if (bitcoinRecoveryScan) {
+      // This request must not join a poll that started under the old preference.
+      const selected = filterNetworksByEcosystem(this.state.networkService.networkMap, networks, ['bitcoin']);
+      if (!account || selected.length !== 1) return [];
+      const result = await this.state.balanceService.bitcoinBalanceService.fetchBalance({
+        address: account.address,
+        bitcoinAddress: account.meta.bitcoinAddress as string | undefined,
+        bitcoinTestnetAddress: account.meta.bitcoinTestnetAddress as string | undefined,
+        networks: selected,
+      });
+      await this.state.balanceService.publishBalance();
+      return result;
+    }
 
     if (isUniversal) {
       return this.state.balanceService.fetchBalance({
@@ -2511,10 +3071,12 @@ export default class Extension extends FWExtensionBase {
       relayProtocol: params.relays[0].protocol,
     };
 
-    const res = await this.state.walletConnectService.approveSession(result).catch((e) => {
-      return { message: e.message, title: '', status: false };
-    });
-    if (res) return res;
+    try {
+      await this.state.walletConnectService.approveSession(result);
+    } catch {
+      // The page shows this. The error's own text can come from the relay or the dApp.
+      return { message: '', title: 'walletConnect.walletConnectErrorAlertTitle', status: false };
+    }
 
     request.resolve();
 
@@ -2532,7 +3094,7 @@ export default class Extension extends FWExtensionBase {
     reason: SdkErrorKey
   ): Promise<NotificationResponse> {
     if (!isProposalExpired(request.request.params))
-      await this.state.walletConnectService.rejectSession(request.request.id, reason).catch(console.error);
+      await this.state.walletConnectService.rejectSession(request.request.id, reason).catch(() => console.error('Could not refuse the WalletConnect proposal'));
     request.reject(new Error('Unsupported chain'));
 
     return {
@@ -2596,7 +3158,10 @@ export default class Extension extends FWExtensionBase {
     return this.state.requestService.signWcSubject.value;
   }
 
-  async wcRequestApprove({ address, approvalId }: RequestApproveWalletConnect) {
+  async wcRequestApprove(
+    { address, approvalId }: RequestApproveWalletConnect,
+    untilShown?: () => UntilShown
+  ): Promise<boolean | BasicTxResponse> {
     this.assertNormalWalletUse(address);
     const resolvedSigner = this.state.keyringService.getEthereumAddress(this.state.keyringService.getSubstrateAddress(address));
     this.assertNormalWalletUse(resolvedSigner);
@@ -2636,40 +3201,29 @@ export default class Extension extends FWExtensionBase {
         if (this.state.getEvmApi(context.network.name)?.api !== provider)
           throw new Error('WalletConnect provider changed before approval');
       };
-      let populated: ethers.TransactionRequest | undefined;
       if (txData) {
         if (!provider || (await provider.getNetwork()).chainId !== BigInt(context.network.chainId))
           throw new Error('WalletConnect provider does not match the reviewed network');
         assertProviderCurrent();
-        // Population awaits nonce, gas and fee RPCs. Keep those awaits before
-        // private-key access, then revalidate the grant and provider again.
-        populated = await new VoidSigner(ethereumAddress, provider).populateTransaction({
-          ...txData,
-          chainId: BigInt(context.network.chainId),
+        const sent = await this.sendSiteEvmTransaction({
+          provider,
+          network: context.network,
+          owner: ethereumAddress,
+          txData,
+          assertCurrent: assertProviderCurrent,
+          markSubmitting: () => handler.markWCSubmitting(request),
+          answerId: request.request.topic,
+          request,
+          untilShown,
         });
-        assertProviderCurrent();
-      }
-      const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: ethereumAddress });
 
-      const signer = new Wallet(privateKey);
-      if (signer.address.toLowerCase() !== ethereumAddress.toLowerCase())
-        throw new Error('Exported key does not match the WalletConnect account');
-
-      if (method === EIP155_SIGNING_METHODS.ETH_SEND_TRANSACTION) {
-        const signed = await signer.signTransaction(populated!);
-        assertProviderCurrent();
-        handler.markWCSubmitting(request);
-        try {
-          // Only the node's refusal fails the request. The dApp gets the hash of a transaction the network may
-          // have: told it failed, it could send the amount again with a fresh nonce.
-          const hash = await sendDappEvmTransaction(provider!, signed);
-          request.resolve({ id: request.request.topic, payload: hash as HexString });
-        } catch (error) {
-          // The node refused the transaction, so nothing was sent. Consume this intent.
-          request.reject(error instanceof Error ? error : new Error('WalletConnect submission was refused'));
-          return false;
-        }
+        if (sent !== true) return sent;
       } else {
+        const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: ethereumAddress });
+
+        const signer = new Wallet(privateKey);
+        if (signer.address.toLowerCase() !== ethereumAddress.toLowerCase())
+          throw new Error('Exported key does not match the WalletConnect account');
         const signature = await (typed
           ? signer.signTypedData(typed.domain, typed.types, typed.message)
           : signer.signMessage(messageBytes!));
@@ -2866,6 +3420,7 @@ export default class Extension extends FWExtensionBase {
       // There is no message that returns the master password: it stays in the background.
       case 'pri(keyring.reset)':
         return this.state.keyringService.resetWallet(async () => {
+          await this.hashi.prepareForWalletReset();
           await this.state.requestService.resetWallet();
           await this.state.tonConnectService?.resetWallet();
           await this.state.walletConnectDappService.resetWallet();
@@ -3034,17 +3589,29 @@ export default class Extension extends FWExtensionBase {
       case 'pri(accounts.makeTransfer)':
         return this.makeTransfer(id, request as RequestTransfer, port);
 
+      case 'pri(accounts.checkEvmCancel)':
+        return this.checkEvmCancel(request as RequestEvmCancelPreviousSend, this.untilShown(id, port));
+
+      case 'pri(accounts.makeEvmCancel)':
+        return this.makeEvmCancel(request as RequestEvmCancelPreviousSend, this.untilShown(id, port));
+
+      case 'pri(accounts.outcomeShown)':
+        return this.outcomeShown(request as string, port);
+
       case 'pri(accounts.checkCrossChain)':
         return this.checkCrossChain(request as RequestCheckCrossChain);
 
       case 'pri(accounts.makeCrossChain)':
         return this.makeCrossChain(id, request as RequestCrossChain, port);
 
+      case 'pri(accounts.swapReceiptStatus)':
+        return this.swapReceiptStatus(request as SwapReceiptRequest);
+
       case 'pri(accounts.checkSwap)':
         return this.checkSwap(request as RequestCheckSwap);
 
       case 'pri(accounts.makeSwap)':
-        return this.makeSwap(request as RequestSwap);
+        return apiSora.answering(this.untilShown(id, port), () => this.makeSwap(id, request as RequestSwap, port));
 
       case 'pri(policy.soraDisclaimer.status)':
         return this.state.soraDisclaimerService.status;
@@ -3064,6 +3631,24 @@ export default class Extension extends FWExtensionBase {
       case 'pri(accounts.soraFees.subscribe)':
         return this.soraFeesSubscribe(id, port);
 
+      case 'pri(hashi.assets)':
+        return this.hashiAssets(request as RequestHashiAssets);
+
+      case 'pri(hashi.quote)':
+        return this.hashiQuote(request as RequestHashiQuote);
+
+      case 'pri(hashi.send)':
+        return this.hashiSend(request as RequestHashiTransfer);
+
+      case 'pri(hashi.continueQuote)':
+        return this.hashiContinueQuote(request as RequestHashiContinueQuote);
+
+      case 'pri(hashi.continue)':
+        return this.hashiContinue(request as RequestHashiContinue);
+
+      case 'pri(hashi.transfers)':
+        return this.hashiTransfers(request as RequestHashiTransfers);
+
       case 'pri(defi.polkamarkt.snapshot)':
         return this.getPolkamarktSnapshot(request as { marketId?: string });
 
@@ -3071,7 +3656,7 @@ export default class Extension extends FWExtensionBase {
         return this.getPolkamarktQuote(request as PolkamarktQuoteRequest);
 
       case 'pri(defi.polkamarkt.mutate)':
-        return this.mutatePolkamarkt(request as PolkamarktMutationRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.mutatePolkamarkt(request as PolkamarktMutationRequest));
 
       case 'pri(accounts.checkScamAddress)':
         return this.checkScamAddress(request as RequestCheckScam);
@@ -3090,7 +3675,7 @@ export default class Extension extends FWExtensionBase {
         return this.getMyStakingInfo(request as StakingNetworkRequest);
 
       case 'pri(staking.makeStaking)':
-        return this.makeStaking(request as MakeStakingRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.makeStaking(request as MakeStakingRequest));
 
       case 'pri(staking.getPayoutsFee)':
         return this.state.stakingService.getPayoutsFee(request as GetPayoutsFeeRequest);
@@ -3106,7 +3691,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.poolsService.getPoolsParams(request as PoolsParamsRequest);
 
       case 'pri(pools.makePool)':
-        return this.makePool(request as MakePoolsRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.makePool(request as MakePoolsRequest));
 
       case 'pri(pools.shareOfPool)':
         return this.getShareOfPool(request as GetShareOfPoolRequest);
@@ -3124,7 +3709,7 @@ export default class Extension extends FWExtensionBase {
         return this.state.poolsService.getDemeterPools();
 
       case 'pri(pools.demeter.mutate)':
-        return this.mutateDemeter(request as DemeterMutationRequest);
+        return apiSora.answering(this.untilShown(id, port), () => this.mutateDemeter(request as DemeterMutationRequest));
 
       // price
       case 'pri(price.update.currency)':
@@ -3155,7 +3740,7 @@ export default class Extension extends FWExtensionBase {
 
       // signing
       case 'pri(signing.approve)':
-        return this.signingApprove(request as RequestSigningApprove);
+        return this.signingApprove(request as RequestSigningApprove, () => this.untilShown(id, port));
 
       case 'pri(signing.approve.signature)':
         return this.signingApproveSignature(request as RequestSigningApproveSignature);
@@ -3180,9 +3765,9 @@ export default class Extension extends FWExtensionBase {
         return this.tonConnectRequestsSubscribe(id, port);
 
       case 'pri(tonConnect.approve)': {
-        const { id: requestId, address } = request as RequestTonConnectApprove;
+        const { id: requestId, address, network } = request as RequestTonConnectApprove;
 
-        return this.state.tonConnectService.approveConnect(requestId, address);
+        return this.state.tonConnectService.approveConnect(requestId, address, network);
       }
 
       case 'pri(tonConnect.reject)':
@@ -3252,7 +3837,7 @@ export default class Extension extends FWExtensionBase {
         return this.disconnectWalletConnectSession(request as RequestDisconnectWalletConnectSession);
 
       case 'pri(walletConnect.request.approve)':
-        return this.wcRequestApprove(request as RequestApproveWalletConnect);
+        return this.wcRequestApprove(request as RequestApproveWalletConnect, () => this.untilShown(id, port));
 
       case 'pri(walletConnect.request.reject)':
         return this.wcRequestReject(request as RequestRejectWalletConnect);
@@ -3320,13 +3905,16 @@ export default class Extension extends FWExtensionBase {
         return this.state.nftService.fetchNfts(request as string);
 
       case 'pri(nft.send)':
-        return this.state.nftService.sendNft(request as RequestNftTransfer);
+        return this.state.nftService.sendNft(request as RequestNftTransfer, this.untilShown(id, port));
 
       case 'pri(nft.checkSend)':
         return this.state.nftService.checkSend(request as NftTx);
 
       case 'pri(nft.fetchNftsForContract)':
         return this.state.nftService.availableNftsForContract(request as AvailableNftPayload);
+
+      case 'pri(nft.settings.get)':
+        return this.state.nftService.getSettings(request as string);
 
       case 'pri(nft.settings)':
         return this.state.nftService.changeSettings(request as RequestSettingsChangePayload);

@@ -70,7 +70,7 @@ const cleanup = (): Promise<void> => {
 };
 onBeforeUnmount(() => {
   mounted = false;
-  void cleanup().catch(console.error);
+  void cleanup().catch(() => console.error('Could not cancel the mobile wallet pairing'));
 });
 const leave = (): Promise<void> => {
   if (leaving) return leaving;

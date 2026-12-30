@@ -21,6 +21,7 @@ vi.mock('@/router/routes', () => ({ Components: { Nodes: 'Nodes' } }));
 
 import Nodes from '@/screens/accounts/Nodes.vue';
 import AccountsLayout from '@/screens/accounts/AccountsLayout.vue';
+import NetworkItem from '@/screens/wallet&asset/NetworkItem.vue';
 import NetworkManagement from '@/screens/wallet&asset/NetworkManagement.vue';
 import Switcher from '@/components/Switcher.vue';
 
@@ -135,6 +136,72 @@ describe('acknowledged network controls', () => {
     held.resolve(); await flushPromises();
     expect(wrapper.find('[data-testid="delete-dialog"]').exists()).toBe(true);
     expect((wrapper.vm as unknown as Controls).selectedNodeUrl).toBe('wss://later.invalid');
+  });
+
+  it('opens a stored group without losing rank zero or including unranked networks', async () => {
+    io.accounts.selectedNetwork = 'POPULAR';
+    Object.assign(io.networks.Polkadot, { rank: 0 });
+    Object.assign(io.networks.Kusama, { rank: null });
+    const view = open(NetworkManagement);
+    await flushPromises();
+    const items = view.findAllComponents(NetworkItem);
+    expect(items.filter(item => !item.props('isNetworkGroup')).map(item => item.props('network').name)).toEqual(['Polkadot']);
+    expect(items.find(item => item.props('isNetworkGroup'))?.props('isSelected')).toBe(true);
+  });
+
+  it('matches saved single networks regardless of case', () => {
+    io.accounts.selectedNetwork = 'pOLkAdot';
+    const view = open(NetworkManagement);
+    const row = view.findAllComponents(NetworkItem).find(item => item.props('network').name === 'Polkadot');
+    expect(row?.props('isSelected')).toBe(true);
+  });
+
+  it('uses the next wallet’s saved tab and paired networks even while the active flag is stale', async () => {
+    Object.assign(io.networks.Polkadot, { rank: 0, chainId: '1' });
+    Object.assign(io.networks.Kusama, { favorite: ['owner-b'], chainId: '2' });
+    io.accounts.selectedNetwork = 'popular';
+    io.accounts.accounts = [
+      { address: 'owner-a', active: true, chains: ['1'] },
+      { address: 'owner-b', active: false, chains: ['2'] },
+    ];
+    const view = open(NetworkManagement);
+    await flushPromises();
+    Object.assign(io.accounts.selectedWallet, { address: 'owner-b', isMobile: true });
+    io.accounts.selectedNetwork = 'favorites';
+    await flushPromises();
+    const networks = view.findAllComponents(NetworkItem).filter(item => !item.props('isNetworkGroup'));
+    expect(networks.map(item => item.props('network').name)).toEqual(['Kusama']);
+    expect(networks[0].props('isAvailable')).toBe(true);
+  });
+
+  it('keeps pending favorites separate for each wallet', async () => {
+    const first = deferred();
+    io.favorite.mockReturnValueOnce(first.promise).mockResolvedValueOnce(false);
+    const view = open(NetworkManagement);
+    const controls = view.vm as unknown as Controls;
+    const pending = controls.toggleFavorite('Polkadot');
+    io.accounts.selectedWallet.address = 'owner-b';
+    await controls.toggleFavorite('Polkadot');
+    first.resolve();
+    await pending;
+    expect(io.favorite).toHaveBeenCalledTimes(2);
+    expect(io.favorite).toHaveBeenLastCalledWith({ networkName: 'Polkadot', address: 'owner-b' });
+    expect(io.notify).toHaveBeenCalledOnce();
+  });
+
+  it('limits mobile network choices to the paired EVM chain and Substrate genesis prefix', () => {
+    const polkadot = '91b171bb158e2d3848fa23a9f1c25182fb8e20313b2c1eb49219da7a70ce90c3';
+    Object.assign(io.accounts.selectedWallet, { isMobile: true });
+    io.accounts.accounts = [{ active: true, address: 'owner-a', chains: [polkadot.slice(0, 32), '1'] }];
+    Object.assign(io.networks.Polkadot, { chainId: polkadot, ecosystem: 'substrate' });
+    Object.assign(io.networks.Kusama, { chainId: 'b0a8d493285c2df73290dfb7e61f870f17b41801197a149ca93654499ea3dafe', ecosystem: 'substrate' });
+    for (const [name, chainId] of [['Ethereum', '1'], ['Polygon', '137']]) {
+      io.networks[name] = { ...io.networks.Polkadot, name, chainId, ecosystem: 'ethereum' };
+    }
+    const view = open(NetworkManagement);
+    const choices = view.findAllComponents(NetworkItem).filter((item) => !item.props('isNetworkGroup'));
+    expect(choices.filter((item) => item.props('isAvailable')).map((item) => item.props('network').name))
+      .toEqual(['Polkadot', 'Ethereum']);
   });
 
   it('waits for favorite acknowledgement, rejects duplicate activation and captures its wallet', async () => {

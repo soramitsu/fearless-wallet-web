@@ -13,7 +13,10 @@
     <p v-if="generationExpired" data-testid="generationExpired" :lang="$i18n.locale" role="alert" class="backup-error">{{ generationExpiredMessage }}</p>
     <p v-else-if="creationError" role="alert" class="backup-error">{{ $t('addWallet.google.somethingWrong') }}</p>
     <p v-if="isFinished" role="status">{{ $t('addWallet.google.saved') }}</p>
-    <NickNameForm v-if="nickNameStep" :nickname="nickname" @update:nickname="setNickname" />
+    <div v-if="nickNameStep" class="name-step">
+      <NickNameForm :nickname="nickname" @update:nickname="setNickname" />
+      <NexusKeyChoice v-model="irohaAlgorithm" :disabled="isLoading" />
+    </div>
 
     <div v-if="createWalletStep" class="phrase-step">
       <CreateWallet
@@ -68,6 +71,7 @@ import { defineComponent } from 'vue';
 import type { KeyringPair$Json } from '@subwallet/keyring/types';
 
 import type { FWKeyringMeta } from '@extension-base/types';
+import type { IrohaKeyAlgorithm } from '@/util/iroha';
 import { Components } from '@/router/routes';
 import { isWalletGenerationExpired } from '@/util/walletSecurity';
 import { walletGenerationExpiredMessage } from '@/locales/walletSecurity';
@@ -80,6 +84,7 @@ import FlowStepLayout from '@/screens/addWallet/google/FlowStepLayout.vue';
 import AdvancedForm from '@/screens/addWallet/AdvancedForm.vue';
 import { ETHEREUM_DEFAULT_DERIVATION_PATH, INITIAL_DERIVATION_PATHS } from '@/consts/derivationPath';
 import { UNIVERSAL_WALLET_DEFAULT_WORD_COUNT } from '@/consts/universalWallet';
+import NexusKeyChoice from '@/screens/addWallet/NexusKeyChoice.vue';
 import { deriveUniversalWalletKeyringFields } from '@/util/universalWalletKeyringFields';
 import { resolveUniversalWalletPassphrase } from '@/util/universalWalletPassphrase';
 import {
@@ -92,6 +97,7 @@ import {
 
 export default defineComponent({ name: 'CreateGoogle',
   components: {
+    NexusKeyChoice,
     AdvancedForm,
     NickNameForm,
     CreateWallet,
@@ -111,6 +117,7 @@ export default defineComponent({ name: 'CreateGoogle',
       mnemonicConfirmed: false,
       step: 1,
       nickname: '',
+      irohaAlgorithm: 'ed25519' as IrohaKeyAlgorithm,
       mnemonic: '',
       showAdvancedForm: false,
       derivationPaths: structuredClone(INITIAL_DERIVATION_PATHS),
@@ -342,7 +349,9 @@ export default defineComponent({ name: 'CreateGoogle',
               meta,
               deriveUniversalWalletKeyringFields(
                 this.mnemonic,
-                resolveUniversalWalletPassphrase(this.suriSubstrate, this.suriEthereum)
+                resolveUniversalWalletPassphrase(this.suriSubstrate, this.suriEthereum),
+                [],
+                this.irohaAlgorithm
               )
             );
           }
@@ -372,6 +381,8 @@ export default defineComponent({ name: 'CreateGoogle',
 </script>
 
 <style lang="scss" scoped>
+.name-step { width: 100%; }
+
 .icon__container {
   height: 100%;
   width: 100%;

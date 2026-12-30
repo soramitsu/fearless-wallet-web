@@ -75,4 +75,14 @@ describe('EVM fee quote', () => {
     await expect(quoteEVMTransfer(params, state)).rejects.toThrow('execution reverted');
     expect(rebuildApi).not.toHaveBeenCalled();
   });
+
+  it('does not show zero or the base fee alone when fee data is unavailable', async () => {
+    const { state } = backgroundState();
+    const provider = liveProvider();
+    handlersState.getEvmApi.mockReturnValue({
+      api: { ...provider, getFeeData: async () => ({ gasPrice: null, maxFeePerGas: null, maxPriorityFeePerGas: null }) },
+    });
+
+    await expect(quoteEVMTransfer(params, state)).rejects.toThrow('transfer_fee_unavailable');
+  });
 });

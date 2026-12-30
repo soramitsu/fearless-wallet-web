@@ -4,6 +4,7 @@ import type { WalletAddress, NetworkName, WalletEcosystem } from '@/interfaces';
 import { type AccountJson } from '@/extension/background/extension-base/src/background/types/types';
 
 export interface Wallet {
+  tonAddress?: string;
   address: string;
   ethereumAddress: string;
   bitcoinAddress?: string;

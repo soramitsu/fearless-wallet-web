@@ -30,7 +30,7 @@
       />
 
       <Alert
-        v-if="!isValidController"
+        v-if="alreadyControlling"
         message="staking.alreadyControlling"
         sizeText="small"
         class="already-controlling"
@@ -71,7 +71,7 @@ export default defineComponent({ name: 'ControllerAccount' ,
     fee: { type: String },
     stakingCurrency: { type: Object },
     stakingNetwork: { type: Object },
-    isValidController: { type: Boolean },
+    alreadyControlling: { type: Boolean },
     controllerAddress: { type: String },
   },
   data() {

@@ -80,6 +80,7 @@ vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 // Extension is exercised through its prototype; its services are never built.
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -90,6 +91,7 @@ import { accountStorageKey } from '@extension-base/services/keyring-service/Acco
 import { TonSeedVault } from '@extension-base/services/keyring-service/TonSeedVault';
 import { captureWalletConnectSigningContext } from '@extension-base/services/wallet-connect-service/signingContext';
 import Extension from '@extension-base/background/handlers/Extension';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { KeyringPair, KeyringPair$Json } from '@polkadot/keyring/types';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -152,6 +154,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  storedItems.clear();
   mocks.backend = new Keyring({ type: 'sr25519' });
   mocks.stored.clear();
   mocks.hash = MASTER;

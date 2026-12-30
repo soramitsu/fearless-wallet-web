@@ -7,7 +7,8 @@ import TransferForm from '@/screens/wallet&asset/TransferForm.vue';
 
 type FormMethod = (this: Record<string, unknown>, ...args: unknown[]) => unknown;
 const component = TransferForm as unknown as {
-  computed: { tx: FormMethod };
+  computed: { tx: FormMethod; evmAssetKey: FormMethod };
+  watch: Record<string, unknown>;
   methods: Record<string, FormMethod>;
 };
 
@@ -45,6 +46,28 @@ describe('transfer fee approval and max amount', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.useRealTimers());
 
+  it('snapshots the EVM chain, asset and units in the confirmation request', () => {
+    const row = { id: 'token', precision: 6, isUtility: false };
+    const network = { ecosystem: 'ethereum', chainId: '1' };
+    const form = { ...context(), originNet: network, currencyBalance: row, syncedNetwork: 'Ethereum', transferAssetId: row.id };
+    const tx = component.computed.tx.call(form);
+    const quoteKey = () => component.methods.feeQuoteRequestKey.call({
+      ...form, evmAssetKey: component.computed.evmAssetKey.call(form),
+    });
+    const original = quoteKey();
+
+    expect(component.watch.evmAssetKey).toBe('calculateFee');
+    row.precision = 18;
+    expect(quoteKey()).not.toEqual(original);
+    row.precision = 6;
+    row.isUtility = true;
+    expect(quoteKey()).not.toEqual(original);
+    row.isUtility = false;
+    network.chainId = '2';
+    expect(quoteKey()).not.toEqual(original);
+    expect(tx).toMatchObject({ assetId: 'token', approvedEvmAsset: { chainId: '1', id: 'token', precision: 6, isUtility: false } });
+  });
+
   it('quotes the actual recipient and forwards max requests and the reviewed fee cap', async () => {
     const form = context();
 
@@ -66,6 +89,41 @@ describe('transfer fee approval and max amount', () => {
     expect(form.syncedFee).toBe('0.00000356');
     expect(form.estimateFeeError).toBe(false);
     expect(form.calcTransferableSendMinusFee).not.toHaveBeenCalled();
+  });
+
+  it('keeps the Bitcoin fee rate for the Max amount while clearing stale spendable funds', async () => {
+    vi.useFakeTimers();
+    const form = context();
+    form.isQuotedTransferNetwork = true;
+    checkTransfer.mockResolvedValue({
+      estimateFee: '0.00000356',
+      bitcoin: { maxSendable: '0.00059644', spendable: '0.0006', feeRateSatPerVbyte: 3 },
+    });
+    await component.methods.setMax.call(form);
+    component.methods.calculateFee.call(form);
+    clearTimeout(form.timeoutSubscription as ReturnType<typeof setTimeout>);
+    await component.methods.verifyTx.call(form);
+    expect(checkTransfer).toHaveBeenLastCalledWith(expect.objectContaining({
+      amount: '0.00059644', bitcoinFeeRateSatPerVbyte: 3,
+    }));
+    expect(form.bitcoinQuote).toBeNull();
+
+    form.syncedRecipient = 'another-recipient';
+    await component.methods.verifyTx.call(form);
+    expect(checkTransfer.mock.lastCall?.[0].bitcoinFeeRateSatPerVbyte).toBeUndefined();
+  });
+
+  it('quotes the actual spend again when pressing Max leaves the amount unchanged', async () => {
+    vi.useFakeTimers();
+    const form = context();
+    form.isQuotedTransferNetwork = true;
+    const bitcoin = { maxSendable: form.syncedAmount, feeRateSatPerVbyte: 3 };
+    checkTransfer.mockResolvedValueOnce({ estimateFee: '0', bitcoin });
+    checkTransfer.mockResolvedValueOnce({ estimateFee: '0.0000033', bitcoin });
+    await component.methods.setMax.call(form);
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(checkTransfer).toHaveBeenLastCalledWith(expect.objectContaining({ amount: form.syncedAmount, sendMax: false }));
+    expect(form.syncedFee).toBe('0.0000033');
   });
 
   it('invalidates the approved fee immediately and ignores an old quote after an edit', async () => {
@@ -118,6 +176,8 @@ describe('transfer fee approval and max amount', () => {
     vi.useFakeTimers();
     component.methods.calculateFee.call(form);
     expect(component.computed.tx.call(form)).toMatchObject({ expectedExecutionFingerprint: '', quoteToken: '' });
+    expect(form.crossChainRuntimeMinimum).toBe('');
+    expect(form.$emit).toHaveBeenCalledWith('update:runtimeMinimum', '');
     vi.clearAllTimers();
   });
 });

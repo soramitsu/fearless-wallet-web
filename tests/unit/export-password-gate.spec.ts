@@ -7,11 +7,14 @@ import { BehaviorSubject } from 'rxjs';
 import { decryptKeystoreJsonSync } from 'ethers';
 
 const fixture = vi.hoisted(() => ({
+  extension: true,
   data: {} as Record<string, unknown>,
   runtime: { lastError: undefined as { message: string } | undefined, getURL: (path: string) => path },
 }));
 vi.mock('@subwallet/keyring/pair/nobody', () => ({ nobody: () => { throw new Error('Unused development pair'); } }));
-vi.mock('@/consts/global', async (original) => ({ ...(await original<Record<string, unknown>>()), IS_EXTENSION: true }));
+vi.mock('@/consts/global', async (original) => ({
+  ...(await original<Record<string, unknown>>()), get IS_EXTENSION() { return fixture.extension; },
+}));
 vi.mock('@extension-base/utils/crossenv', () => ({ chrome: {
   runtime: fixture.runtime,
   storage: { local: {
@@ -39,6 +42,7 @@ import { TonKeyringService } from '@extension-base/services/keyring-service/TonK
 import AccountsStore from '@extension-base/stores/Accounts';
 import BaseExtensionStore from '@extension-base/stores/BaseExtension';
 import CurrentAccountStore from '@extension-base/stores/CurrentAccountStore';
+import KeyringStoreWeb from '@extension-base/stores/KeyringStoreWeb';
 import Extension from '@extension-base/background/handlers/Extension';
 import { WalletEcosystem } from '@/interfaces';
 
@@ -50,6 +54,7 @@ const SCRYPT_SUITE = { timeout: 120_000 };
 
 beforeEach(async () => {
   await cryptoWaitReady();
+  fixture.extension = true;
   fixture.data = {};
   for (const subject of [keyring.accounts, keyring.addresses, keyring.contracts]) {
     for (const address of Object.keys(subject.subject.value)) subject.removeSubjectOnly(address);
@@ -66,6 +71,7 @@ beforeEach(async () => {
     accountAccess: { scheduleScan: vi.fn(), flagPreviousMasterPair: vi.fn() }, scheduleLegacyNetworkEnrollment: vi.fn() });
 });
 afterEach(async () => {
+  fixture.extension = true;
   await BaseExtensionStore.flush().catch(() => undefined);
   vi.restoreAllMocks();
 });
@@ -83,6 +89,63 @@ const evm = () => service.addAccount(`${PHRASE}/m/44'/60'/0'/0/0`, { name: 'EVM'
 const refusals = (password?: string) => [
   ['left out', undefined], ['empty', ''], ['wrong', 'Public wrong password'], ['the master password with a space', `${PASSWORD} `],
 ].filter(([, value]) => value !== password) as [string, string | undefined][];
+
+describe('exact export credentials', SCRYPT_SUITE, () => {
+  it.each([
+    ['lone high surrogate', '\ud800', '\ufffd'],
+    ['lone low surrogate', '\udfff', '\ufffd'],
+    ['distinct malformed strings', 'a\ud800b', 'a\ud801b'],
+    ['supplementary characters', 'x\u{1f4b1}', 'x\u{1f4b2}'],
+    ['trailing zero', 'a', 'a\0'],
+    ['different normalization', 'é', 'e\u0301'],
+  ])('compares each UTF-16 unit including %s', (_description, session, other) => {
+    Object.assign(service, { password: session });
+    expect(() => service.assertExportPassword(JSON.parse(JSON.stringify(session)))).not.toThrow();
+    expect(() => service.assertExportPassword(JSON.parse(JSON.stringify(other)))).toThrow('wrong_password');
+  });
+
+  async function recoveryAccount() {
+    const address = await evm();
+    fixture.extension = false;
+    vi.spyOn(KeyringStoreWeb, 'readOnly', 'get').mockReturnValue(true);
+    return address;
+  }
+
+  it('rejects a wrong recovery password for a raw EVM export despite an open session', async () => {
+    const address = await recoveryAccount();
+    const denied = await send('pri(keyring.export.rowSeed)', { address, password: 'Incorrect fixture', isEVM: true })
+      .then(() => false, () => true);
+    expect(denied).toBe(true);
+  });
+
+  it('rejects a wrong recovery password for EVM JSON despite an open session', async () => {
+    const address = await recoveryAccount();
+    const denied = await send('pri(accounts.export.json)', { address, password: 'Incorrect fixture', network: 'Ethereum' })
+      .then(() => false, () => true);
+    expect(denied).toBe(true);
+  });
+
+  it('never substitutes the session for a missing recovery credential', async () => {
+    const address = await recoveryAccount();
+    expect(() => service.accountExportPrivateKey({ address })).toThrow('wrong_password');
+    expect(() => service.accountExportPrivateKey({ address, password: '' })).toThrow('wrong_password');
+  });
+
+  it('opens recovery EVM exports with the account password and restores a locked pair', async () => {
+    const address = await recoveryAccount();
+    const pair = keyring.getPair(address);
+    pair.lock();
+    Object.assign(service, { password: '' });
+    const raw = await send('pri(keyring.export.rowSeed)', { address, password: PASSWORD, isEVM: true }) as { seed: string };
+    expect(pair.isLocked).toBe(true);
+    const { json } = await send('pri(accounts.export.json)', { address, password: PASSWORD, network: 'Ethereum' }) as { json: unknown };
+    expect(pair.isLocked).toBe(true);
+    expect(service.getPassword()).toBe('');
+    const verified = decryptKeystoreJsonSync(JSON.stringify(json), PASSWORD);
+    expect(verified.address.toLowerCase()).toBe(address.toLowerCase());
+    expect(verified.privateKey === raw.seed).toBe(true);
+  });
+});
 
 describe('no message hands the master password to a wallet page', SCRYPT_SUITE, () => {
   it('does not know pri(keyring.getPassword)', async () => {

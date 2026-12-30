@@ -2,12 +2,27 @@
 set -euo pipefail
 
 ROOT_DIR="$(cd "$(dirname "$0")/.." && pwd)"
-SOURCE_FILE="$ROOT_DIR/fearless-iOS/fearless/Common/Model/PasskeyBackupContract.swift"
+model_dir="$ROOT_DIR/fearless-iOS/fearless/Common/Model"
+sources=("$model_dir/PasskeyBackupContract.swift")
 
-if [[ ! -f "$SOURCE_FILE" ]]; then
-  echo "[ios-passkey-contract-test][error] Missing source file: $SOURCE_FILE" >&2
-  exit 1
+# The pinned iOS revision keeps these types in PasskeyBackupContract.swift.
+# Newer checkouts split them into sibling files. Run the same tests for both.
+if [[ -f "$model_dir/PasskeyBackupWorkflow.swift" ]]; then
+  sources+=(
+    "$model_dir/PasskeyBackupCloudStorage.swift"
+    "$model_dir/PasskeyBackupServiceModels.swift"
+    "$model_dir/PasskeyBackupHTTPTransport.swift"
+    "$model_dir/HTTPPasskeyBackupChallengeService.swift"
+    "$model_dir/PasskeyBackupWorkflow.swift"
+  )
 fi
+
+for source in "${sources[@]}"; do
+  if [[ ! -f "$source" ]]; then
+    echo "[ios-passkey-contract-test][error] Missing source file: $source" >&2
+    exit 1
+  fi
+done
 
 tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
@@ -923,7 +938,7 @@ enum PasskeyBackupContractTestRunner {
                       "userName": "alice@example.com",
                       "displayName": "Alice",
                       "storageKey": "wallet-1234",
-                      "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                      "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                       "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                     }
                     """
@@ -968,7 +983,7 @@ enum PasskeyBackupContractTestRunner {
             guard body["walletId"] as? String == "wallet-001",
                   body["accountName"] as? String == "alice@example.com",
                   body["displayName"] as? String == "Alice",
-                  body["rpId"] as? String == PasskeyBackupContract.PASSKEY_RP_ID,
+                  body["rpId"] as? String == PasskeyBackupContract.passkeyRelyingPartyId,
                   (body["schemaVersion"] as? NSNumber)?.intValue == PasskeyBackupContract.schemaVersion else {
                 fail("unexpected registration request body: \(body)")
             }
@@ -980,7 +995,7 @@ enum PasskeyBackupContractTestRunner {
                     """
                     {
                       "storageKey": "wallet-1234",
-                      "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                      "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                       "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                     }
                     """
@@ -1026,7 +1041,7 @@ enum PasskeyBackupContractTestRunner {
                       "assertionId": "assertion-1234",
                       "challenge": "\(base64URL(assertionChallenge))",
                       "storageKey": "wallet-1234",
-                      "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                      "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                       "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                     }
                     """
@@ -1056,7 +1071,7 @@ enum PasskeyBackupContractTestRunner {
 
             let body = jsonObject(from: request.body)
             guard body["storageKey"] as? String == "wallet-1234",
-                  body["rpId"] as? String == PasskeyBackupContract.PASSKEY_RP_ID,
+                  body["rpId"] as? String == PasskeyBackupContract.passkeyRelyingPartyId,
                   (body["schemaVersion"] as? NSNumber)?.intValue == PasskeyBackupContract.schemaVersion else {
                 fail("unexpected assertion request body: \(body)")
             }
@@ -1068,7 +1083,7 @@ enum PasskeyBackupContractTestRunner {
                     """
                     {
                       "storageKey": "wallet-1234",
-                      "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                      "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                       "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                     }
                     """
@@ -1144,7 +1159,7 @@ enum PasskeyBackupContractTestRunner {
                           "userName": "alice@example.com",
                           "displayName": "Alice",
                           "storageKey": "wallet-1234",
-                          "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                          "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                           "schemaVersion": \(PasskeyBackupContract.schemaVersion + 1)
                         }
                         """
@@ -1171,7 +1186,7 @@ enum PasskeyBackupContractTestRunner {
                           "userName": "alice@example.com",
                           "displayName": "Alice",
                           "storageKey": "wallet-1234",
-                          "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                          "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                           "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                         }
                         """
@@ -1198,7 +1213,7 @@ enum PasskeyBackupContractTestRunner {
                           "userName": "alice@example.com",
                           "displayName": "Alice",
                           "storageKey": "wallet-1234",
-                          "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                          "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                           "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                         }
                         """
@@ -1222,7 +1237,7 @@ enum PasskeyBackupContractTestRunner {
                           "assertionId": "assertion-1234",
                           "challenge": "\(base64URL(assertionChallenge))",
                           "storageKey": "wallet-5678",
-                          "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                          "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                           "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                         }
                         """
@@ -1283,7 +1298,7 @@ enum PasskeyBackupContractTestRunner {
                               "assertionId": "assertion-1234",
                               "challenge": "\(base64URL(assertionChallenge))",
                               "storageKey": "wallet-1234",
-                              "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                              "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                               "schemaVersion": \(PasskeyBackupContract.schemaVersion)
                             }
                             """,
@@ -1309,7 +1324,7 @@ enum PasskeyBackupContractTestRunner {
                           "assertionId": "assertion-1234",
                           "challenge": "\(base64URL(assertionChallenge))",
                           "storageKey": "wallet-1234",
-                          "rpId": "\(PasskeyBackupContract.PASSKEY_RP_ID)",
+                          "rpId": "\(PasskeyBackupContract.passkeyRelyingPartyId)",
                           "schemaVersion": \(PasskeyBackupContract.schemaVersion),
                           "unexpected": true
                         }
@@ -1789,7 +1804,8 @@ enum PasskeyBackupContractTestRunner {
 }
 SWIFT
 
-xcrun swiftc -parse-as-library "$SOURCE_FILE" "$test_file" -o "$binary"
+xcrun swiftc -parse-as-library "${sources[@]}" "$test_file" -o "$binary"
+shasum -a 256 "${sources[@]}" "$binary"
 IOS_PASSKEY_SERIALIZER_OUTPUT_DIR="$tmp_dir" "$binary"
 
 VALIDATION_JS="$ROOT_DIR/services/passkey-backup-challenge-service/src/validation.js" \

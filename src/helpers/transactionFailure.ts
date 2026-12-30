@@ -1,5 +1,5 @@
 import { BasicTxErrorCode } from '@extension-base/background/types/types';
-import { ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, SEND_ERROR_LOCALE_KEYS } from '@/helpers/transferErrors';
+import { ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, SEND_ERROR_LOCALE_KEYS, TRANSFER_CONFIRMATION_LOST } from '@/helpers/transferErrors';
 
 type TransactionFailurePresentation = {
   key: string;
@@ -29,6 +29,11 @@ const KNOWN_MESSAGE_KEYS = new Map<string, string>([
   ['transfer_fee_approval_required', 'assets.transferFeeApprovalRequired'],
   ['transfer_fee_unavailable', 'assets.transferFeeApprovalRequired'],
   ['sora_broadcast_ambiguous', 'assets.transactionStatusUnknownDetails'],
+  ['sora_swap_dispatch_failed', 'swapProgress.dispatchFailed'],
+  ['sora_swap_storage_unavailable', 'swapProgress.storageUnavailable'],
+  ['sora_swap_recovery_unavailable', 'swapProgress.recoveryUnavailable'],
+  ['sora_swap_in_progress', 'swapProgress.alreadyInProgress'],
+  [TRANSFER_CONFIRMATION_LOST, 'assets.transactionStatusUnknownDetails'],
   ...Object.entries(ACCOUNT_ACCESS_ERROR_LOCALE_KEYS),
   ['bitcoin_transfer_disabled', 'assets.bitcoinTransfersDisabled'],
   ['iroha_transfer_disabled', 'assets.irohaTransfersDisabled'],
@@ -37,6 +42,12 @@ const KNOWN_MESSAGE_KEYS = new Map<string, string>([
   ['iroha_node_protocol_unsupported', 'assets.irohaTransfersDisabled'],
   ['unsupported_solana_asset', 'assets.unsupportedSolanaTokenTransfer'],
   ['cross_chain_send_in_progress', 'assets.transactionPending'],
+  // Nothing was sent: an earlier Substrate send from this account on this network may still be included. The reply
+  // carries that send's hash, shown as an unknown outcome.
+  ['substrate_previous_send_unresolved', 'assets.transactionStatusUnknownDetails'],
+  ['substrate_send_in_progress', 'assets.transactionPending'],
+  // Nothing was sent: the node could not report its head, so the send could not be recorded.
+  ['substrate_send_record_unavailable', 'wallet.networkUnavailable'],
   // Nothing was sent: the origin node could not report its head, so the send could not be recorded.
   ['cross_chain_send_record_unavailable', 'assets.crossChainRuntimeUnavailable'],
   // Nothing was sent; the quote must be confirmed again.
@@ -56,11 +67,24 @@ const SOLANA_SIGNATURE = /^[1-9A-HJ-NP-Za-km-z]{64,88}$/u;
 // The network may already have these transfers: they can still go through, so the
 // result is neither a success nor a failure.
 const UNCONFIRMED_MESSAGES: ReadonlySet<string> = new Set([
+  TRANSFER_CONFIRMATION_LOST,
   'bitcoin_broadcast_ambiguous',
   'evm_broadcast_ambiguous',
   'solana_broadcast_ambiguous',
   'solana_broadcast_signature_mismatch',
   'sora_broadcast_ambiguous',
+  'ton_broadcast_ambiguous',
+]);
+
+// An unknown outcome these sends report says more than the generic text: the wallet refuses a new TON send until the
+// earlier message is settled, and reports once that it was processed, or that the network cannot say what became of an
+// earlier TON, EVM or Iroha send.
+const UNKNOWN_OUTCOME_MESSAGE_KEYS: ReadonlyMap<string, string> = new Map([
+  ['ton_broadcast_ambiguous', 'assets.tonBroadcastUnconfirmed'],
+  ['ton_previous_send_processed', 'assets.tonPreviousSendProcessed'],
+  ['ton_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
+  ['evm_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
+  ['iroha_previous_send_unverified', 'assets.evmPreviousSendUnverified'],
 ]);
 
 const SAFE_ASSET_SYMBOL = /^[A-Za-z0-9][A-Za-z0-9._-]{0,19}$/u;
@@ -214,9 +238,17 @@ function getSettledTransactionHash(value: unknown): string | null {
 }
 
 function getTransactionFailurePresentation(value: unknown, assetSymbol?: unknown): TransactionFailurePresentation {
-  if (getUnknownTransactionHash(value) !== null) return { key: 'assets.transactionStatusUnknownDetails' };
-
   const response = asResponse(value);
+  if (response && getUnknownTransactionHash(value) !== null) {
+    const previous = ownDataProperty(response, 'previousSwap');
+    if (previous.kind === 'value' && previous.value === 'pending') return { key: 'swapProgress.previousPending' };
+    if (previous.kind === 'value' && previous.value === 'review') return { key: 'swapProgress.reviewPrevious' };
+    const errors = errorsFrom(response);
+    const specific = errors?.length === 1 && typeof errors[0].message === 'string'
+      ? UNKNOWN_OUTCOME_MESSAGE_KEYS.get(errors[0].message) : undefined;
+    return { key: specific ?? 'assets.transactionStatusUnknownDetails' };
+  }
+
   const errors = errorsFrom(response);
   const passwordError = passwordErrorState(response);
 
@@ -256,7 +288,7 @@ function isAccountAccessFailure(value: unknown): boolean {
 
   return (
     getTransactionOutcome(value) === 'failed' &&
-    !!errors?.some(({ message }) => typeof message === 'string' && message in ACCOUNT_ACCESS_ERROR_LOCALE_KEYS)
+    !!errors?.some(({ message }) => typeof message === 'string' && Object.hasOwn(ACCOUNT_ACCESS_ERROR_LOCALE_KEYS, message))
   );
 }
 

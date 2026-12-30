@@ -831,11 +831,27 @@ export class AuthorityStore {
       this.#db.exec('SAVEPOINT mutation');
       try {
         if (wall < previous.wall) deny('clock_rollback');
-        const query = (sql, ...args) => this.#db.prepare(sql).get(...args);
-        const all = (sql, ...args) => this.#db.prepare(sql).all(...args);
-        const run = (sql, ...args) => this.#db.prepare(sql).run(...args);
-        result = action({ now: effective, query, all, run });
-        if (result?.then) deny('async_transaction_forbidden');
+        let active = true;
+        const statement = (sql) => {
+          if (!active) deny('transaction_closed');
+          return this.#db.prepare(sql);
+        };
+        const query = (sql, ...args) => statement(sql).get(...args);
+        const all = (sql, ...args) => statement(sql).all(...args);
+        const run = (sql, ...args) => statement(sql).run(...args);
+        try {
+          result = action({ now: effective, query, all, run });
+          if (result?.then) {
+            // A rejected async action is still forbidden, but must not leave
+            // an unhandled rejection that can terminate the service process.
+            void Promise.resolve(result).catch(() => {});
+            deny('async_transaction_forbidden');
+          }
+        } finally {
+          // The callbacks may escape through a result or an async continuation.
+          // They must never execute SQL outside this mutation's savepoint.
+          active = false;
+        }
       } catch (error) {
         if (!(error instanceof AuthorityError)) throw error;
         rejected = error;

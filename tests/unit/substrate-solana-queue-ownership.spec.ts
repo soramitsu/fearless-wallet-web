@@ -74,6 +74,31 @@ const transactionBase64 = Buffer.concat([
 ]).toString('base64');
 
 describe('Substrate queue identity and detached review payloads', () => {
+  it('cancels each caller even if the review queue cannot publish removals', async () => {
+    const { handler, request, account } = substrate();
+    const pending = ['first', 'second'].map((id) => handler.sign(url, request, account, id).catch((error) => error));
+    await vi.waitFor(() => expect(handler.numSubstrateRequests).toBe(2));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(handler.signSubject, 'next').mockImplementation(() => {
+      throw new Error('private queue details');
+    });
+    const locked = new Error('Wallet locked');
+    handler.cancelPending(locked);
+    expect(handler.numSubstrateRequests).toBe(0);
+    expect(await Promise.all(pending)).toEqual([locked, locked]);
+    errors.mockRestore();
+  });
+
+  it('keeps no request whose caller already got an error because the popup could not open', async () => {
+    const { handler, request, account } = substrate();
+    vi.mocked(service.popupOpen).mockImplementation(() => {
+      throw new Error('popup failed');
+    });
+    await expect(handler.sign(url, request, account, 'unshown')).rejects.toThrow('popup failed');
+    expect(handler.getSignRequest('unshown')).toBeUndefined();
+    expect(handler.signSubject.value).toEqual([]);
+  });
+
   it('signs the captured bytes after both the caller and review subscriber change their copies', async () => {
     await cryptoWaitReady();
     const pair = new Keyring({ type: 'sr25519' }).addFromUri('//Alice');

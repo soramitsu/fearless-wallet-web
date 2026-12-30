@@ -1,3 +1,4 @@
+import { encodeAddress } from '@polkadot/util-crypto';
 import { flushPromises, mount } from '@vue/test-utils';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -79,7 +80,7 @@ describe('Send opened from the security notice guide', () => {
   it("fills in the new wallet's address for the network", () => {
     const wrapper = mount(SendForm, { global: globalFor({ assetId: 'dot', network: 'Polkadot' }, { to: NEW }) });
 
-    expect(wrapper.getComponent({ name: 'TransferForm' }).props('recipient')).toBe(`polkadot:${NEW}`);
+    expect(wrapper.getComponent({ name: 'TransferForm' }).props('recipient')).toBe(encodeAddress(NEW, 0));
   });
 
   it('fills in nothing for an address that is not one of the user’s wallets, or without one', () => {

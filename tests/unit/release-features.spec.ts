@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
 import {
   isBitcoinTransfersEnabled,
@@ -43,8 +44,14 @@ describe('release feature gates', () => {
   });
 
 
-  it('enables IrohaConnect only for the exact reviewed true flag', () => {
-    exactTrueOnly('VUE_APP_ENABLE_IROHA_CONNECT', isIrohaConnectEnabled);
+  it('ships IrohaConnect enabled and compiles it off only for an explicit false', () => {
+    for (const value of [undefined, '', 'true', 'TRUE', '1']) {
+      if (value === undefined) delete process.env.VUE_APP_ENABLE_IROHA_CONNECT;
+      else process.env.VUE_APP_ENABLE_IROHA_CONNECT = value;
+      expect(isIrohaConnectEnabled()).toBe(true);
+    }
+    process.env.VUE_APP_ENABLE_IROHA_CONNECT = 'false';
+    expect(isIrohaConnectEnabled()).toBe(false);
   });
 
   it('removes Bitcoin networks from transfer selectors while keeping other ecosystems available', () => {
@@ -103,7 +110,9 @@ describe('release feature gates', () => {
     expect(isNetworkTransferEnabled({ ecosystem: 'substrate' })).toBe(true);
 
     process.env.VUE_APP_ENABLE_IROHA_TRANSFERS = 'true';
-    expect(isNetworkTransferEnabled({ ecosystem: 'iroha' })).toBe(true);
+    expect(isNetworkTransferEnabled({ ecosystem: 'iroha' })).toBe(false);
+    expect(isNetworkTransferEnabled({ ecosystem: 'iroha', chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId })).toBe(true);
+    expect(isNetworkTransferEnabled({ ecosystem: 'iroha', chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId })).toBe(false);
   });
 
   it('exposes Google Drive backup only when a non-empty OAuth client is built in', () => {

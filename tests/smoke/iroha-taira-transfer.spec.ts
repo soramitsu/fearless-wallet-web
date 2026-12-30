@@ -1,10 +1,11 @@
 import { writeFileSync } from 'node:fs';
 
-import { makeIrohaTransfer, type IrohaTransferCodec } from '@extension-base/api/iroha/transfer';
+import { estimateIrohaTransferFee, makeIrohaTransfer, type IrohaTransferCodec } from '@extension-base/api/iroha/transfer';
 import {
   browserIrohaTransferCodec,
   getIrohaTransferFrameBytes,
 } from '@extension-base/api/iroha/productionTransferCodec';
+import { createStorageIrohaPendingSendStore } from '@extension-base/api/iroha/pendingSends';
 import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
@@ -61,22 +62,28 @@ describe('Taira transfer smoke', () => {
       };
       const callback = vi.fn();
 
+      const params = {
+        amount: liveConfig.amount,
+        assetId: XOR,
+        callback,
+        from: liveConfig.source,
+        networkKey: 'Taira',
+        state: createState(liveConfig),
+        to: liveConfig.recipient,
+      };
+      let approvedMaxFee: string;
+
       process.env.VUE_APP_ENABLE_IROHA_TRANSFERS = 'true';
       try {
+        approvedMaxFee = await estimateIrohaTransferFee(params, getIrohaTransferFrameBytes, client);
+        // 0.01715 is the first payment of an account: it also writes the account's Ed25519 key to the ledger.
+        expect(['0.01', '0.01715']).toContain(approvedMaxFee);
         await makeIrohaTransfer(
-          {
-            amount: liveConfig.amount,
-            approvedMaxFee: '0.01',
-            assetId: XOR,
-            callback,
-            from: liveConfig.source,
-            networkKey: 'Taira',
-            state: createState(liveConfig),
-            to: liveConfig.recipient,
-          },
+          { ...params, approvedMaxFee },
           codec,
           getIrohaTransferFrameBytes,
-          client
+          client,
+          createStorageIrohaPendingSendStore({ get: async () => ({}), set: async () => undefined } as never)
         );
       } finally {
         if (previousFlag === undefined) delete process.env.VUE_APP_ENABLE_IROHA_TRANSFERS;
@@ -91,7 +98,7 @@ describe('Taira transfer smoke', () => {
       expect(callback).toHaveBeenCalledWith({ status: true });
       expect(status).toMatchObject({ resolved_from: 'state', status: { kind: 'Applied' } });
       expect(after.recipient).toBe(addIrohaQuantities(before.recipient, liveConfig.amount));
-      expect(fee).toBe('0.01');
+      expect(fee).toBe(approvedMaxFee);
 
       if (liveConfig.evidenceOut) {
         writeFileSync(

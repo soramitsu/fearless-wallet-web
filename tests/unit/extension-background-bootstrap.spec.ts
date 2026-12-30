@@ -1,4 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
+import { PORT_CONTENT, PORT_EXTENSION } from '@extension-base/defaults';
 import {
   registerBackgroundListeners,
   WALLET_STORAGE_UNAVAILABLE,
@@ -16,7 +17,7 @@ function fixture() {
     alarms: { get: vi.fn().mockResolvedValue(undefined), create: vi.fn(), onAlarm: event() },
   };
   const runtime = { handleMessage: vi.fn().mockResolvedValue(undefined), onConnect: vi.fn(), onInstalled: vi.fn().mockResolvedValue(undefined), onAlarm: vi.fn() };
-  const port = { onMessage: event(), onDisconnect: event(), postMessage: vi.fn() };
+  const port = { name: PORT_EXTENSION, onMessage: event(), onDisconnect: event(), postMessage: vi.fn() };
   let resolve!: (value: BackgroundRuntime) => void;
   let reject!: (error: Error) => void;
   const ready = new Promise<BackgroundRuntime>((yes, no) => { resolve = yes; reject = no; });
@@ -98,6 +99,20 @@ describe('synchronous extension background wake listeners', () => {
       f.reject(new Error('Initialization failed'));
       await vi.waitFor(() => expect(f.port.postMessage).toHaveBeenCalledWith({ id: 'failed', error: 'Initialization failed' }));
       expect(f.runtime.handleMessage).not.toHaveBeenCalled();
+    } finally {
+      log.mockRestore();
+    }
+  });
+
+  it('does not tell a site why the wallet could not start', async () => {
+    const log = vi.spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const f = fixture();
+      f.port.name = PORT_CONTENT;
+      f.api.runtime.onConnect.emit(f.port);
+      f.port.onMessage.emit({ id: 'failed' });
+      f.reject(new Error('disconnected from wss://node.example/fixture-key'));
+      await vi.waitFor(() => expect(f.port.postMessage).toHaveBeenCalledExactlyOnceWith({ id: 'failed', error: 'Wallet could not initialize.' }));
     } finally {
       log.mockRestore();
     }

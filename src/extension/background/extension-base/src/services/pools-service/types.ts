@@ -13,18 +13,32 @@ export interface DefaultParams {
   amount2: string;
   networkName: NetworkName;
   isExchangeB: boolean;
+  withdrawalPercent?: number;
 }
 
 export interface AssetPool {
   assetKey: string;
+  registryId?: string;
   name: string;
   icon: string;
   id: string;
   reserve: string;
+  /** Full deposit, including liquidity tokens locked in farms and lockers. */
+  pooledBalance?: string;
+  /** Currently withdrawable amount. */
   tokenBalance: string;
 }
 
+/** On-chain values in base units, captured together for the withdrawal review. */
+export interface PoolPosition {
+  reserveA: string;
+  reserveB: string;
+  supply: string;
+  available: string;
+}
+
 export interface DefaultPoolsParams {
+  position?: PoolPosition;
   network: NetworkName;
   tvl: string;
   rewardAsset: string;
@@ -35,6 +49,7 @@ export interface DefaultPoolsParams {
 }
 
 export type PoolsParamsRequest = {
+  requirePositions?: boolean;
   networks: NetworkName[];
 };
 
@@ -45,6 +60,7 @@ export type PoolsParamsResponse = DefaultPoolsParams[];
 export interface AddLiquidity extends DefaultParams {
   slippage: number;
   expectedFee: string;
+  walletAddress: string;
 }
 
 export type RequestAddLiquidity = ActivityRequestSign<AddLiquidity>;
@@ -52,8 +68,10 @@ export type RequestAddLiquidity = ActivityRequestSign<AddLiquidity>;
 ///////////////////////////////////////////////////////
 
 export interface RemoveLiquidity extends DefaultParams {
+  position: PoolPosition;
   slippage: number;
   expectedFee: string;
+  walletAddress: string;
 }
 
 export type RequestRemoveLiquidity = ActivityRequestSign<RemoveLiquidity>;
@@ -114,6 +132,8 @@ export type DemeterPoolsResponse = {
 };
 
 export type DemeterMutationRequest = {
+  walletAddress: string;
+  expectedDepositFee?: string;
   operation: DemeterOperation;
   pool: Pick<DemeterPoolView, 'key' | 'isFarm'> & {
     baseAssetId: string;

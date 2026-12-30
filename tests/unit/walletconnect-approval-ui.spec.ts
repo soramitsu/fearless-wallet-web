@@ -3,6 +3,7 @@ import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WalletConnectAuthConfirmation from '@/screens/walletConnect/WalletConnectAuthConfirmation.vue';
 import WalletChooseForm from '@/screens/walletConnect/WalletChooseForm.vue';
+import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
 const boundary = vi.hoisted(() => ({ accounts: null as any, extension: null as any, approve: vi.fn(), reject: vi.fn(), push: vi.fn(), back: vi.fn(), notify: vi.fn() }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => boundary.accounts }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => boundary.extension }));
@@ -92,6 +93,16 @@ describe('WalletConnect proposal approval UI', () => {
     const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.push).not.toHaveBeenCalled(); expect(boundary.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
     await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.approve).toHaveBeenCalledTimes(2);
   });
+  it.each([
+    ['any other error', new Error('request to https://node.example/v3/KEY failed'), ''],
+    ['a thrown text', 'request to https://node.example/v3/KEY failed', ''],
+    ['the wallet’s own advice', new Error(WALLET_RECOVERY_ONLY_ERROR), WALLET_RECOVERY_ONLY_ERROR],
+  ])('shows no text of an error but the wallet’s own advice: %s', async (_, error, message) => {
+    boundary.approve.mockRejectedValueOnce(error); boundary.reject.mockRejectedValueOnce(error);
+    const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises();
+    await wrapper.findAll('button').find(button => button.text() === 'common.reject')!.trigger('click'); await flushPromises();
+    expect(boundary.notify.mock.calls).toEqual(Array(2).fill([{ message, title: 'walletConnect.walletConnectErrorAlertTitle', type: 'warning' }]));
+  });
   it('uses warning feedback for an unsuccessful approval response', async () => {
     boundary.approve.mockResolvedValueOnce({ message: 'expired', title: 'Expired', status: false });
     const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.notify).toHaveBeenCalledWith({ message: 'expired', title: 'Expired', type: 'warning' });
@@ -169,7 +180,7 @@ describe('WalletConnect proposal settlement ownership', () => {
     boundary.reject.mockRejectedValueOnce(new Error('public relay unavailable'));
     const wrapper = form();
     await reject(wrapper).trigger('click'); await flushPromises();
-    expect(boundary.notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'public relay unavailable', type: 'warning' }));
+    expect(boundary.notify).toHaveBeenCalledWith({ message: '', title: 'walletConnect.walletConnectErrorAlertTitle', type: 'warning' });
     expect(boundary.back).not.toHaveBeenCalled();
     expect(approve(wrapper).attributes('disabled')).toBeUndefined();
     await reject(wrapper).trigger('click'); await flushPromises();

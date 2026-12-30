@@ -51,8 +51,8 @@ export function createTonConnectBridge(): FearlessTonConnectBridge {
     listeners.forEach((listener) => {
       try {
         listener(event);
-      } catch (error) {
-        console.error('[Fearless TON Connect] A listener failed', error);
+      } catch {
+        console.error('[Fearless TON Connect] A listener failed');
       }
     });
   };

@@ -1,0 +1,51 @@
+{
+  "timeUtc": "2026-11-28T23:01:28.210002+00:00",
+  "confirmed": true,
+  "status": {
+    "confirmed": true,
+    "block_height": 163859,
+    "block_hash": "0000000000000000fb04509c0b0f0405e23209f98dfd17d4ff3472a9af4b0054",
+    "block_time": 1795906742
+  },
+  "txid": "52ebdbc2d85f9753ef3fea38741c6abbda4d7fc67fe7a3d3316f753fa5d7e653",
+  "outpoint": "236fda3090e00d399c103663ffe6dc40acde226918dc69d21c711ca35ea9a4b7:0",
+  "feeSat": 141,
+  "outputs": [
+    [
+      "tb1qkfnggz5qrznrnrh5yhwyzc5wmp8jjkzcxeh5l5",
+      1000
+    ],
+    [
+      "tb1qggeaw6s54fra2jq406w7ewcr2swx84avhlaxff",
+      422346
+    ]
+  ],
+  "blockTimeUtc": "2026-11-28T22:59:02+00:00",
+  "tipHeightAtCheck": 163865,
+  "confirmationsAtCheck": 7,
+  "providerTipsAtCheck": {
+    "blockstream": "0000000000e53b95b09582d7c05e6c63307b12c737e3ca686ae11d5ac5b53617",
+    "mempool-space": "0000000028ef7c79c0c093aa3347c25630be665a408facbb9951c8f2f85f48ed"
+  },
+  "commonHeaderHeightAtCheck": 163864,
+  "networkGenesisHash": "00000000da84f2bafbbc53dee25a72ae507ff4914b867c565be350b0da8bf043",
+  "verifiedWith": [
+    "https://mempool.space/testnet4/api",
+    "https://blockstream.info/testnet4/api"
+  ],
+  "inclusionProof": {
+    "headerHex": "00e0d92dd5e914f847000b91f1b732f7ace40d6cf9460cbd6197061cd9a4c8f0000000006877f185e31098611310c0ad5a0c73ad2cfd4ead5dcc5e8c80da67519bccc5ffb65c0b6bed1502196c7b33b4",
+    "merkleRoot": "ffc5cc9b5167da808c5ecc5dad4efd2cad730c5aadc01013619810e385f17768",
+    "blockTransactionCount": 110,
+    "position": 98,
+    "branch": [
+      "b836c47a4e91715cdeb00212f9d914b7a6f03525583743e8a9362deca6b1715c",
+      "1046db2c36be5372ada01fe735ed7ea56403c7b795f7cad7087a5e85df6f2198",
+      "c0a4a80bbcf3e9ce2e9cc60b67c8a31b1366b15982da6c3420fb08724ebf73be",
+      "3ccc2dc47ebb7b65146a762bfd547a3cb8bc382e3ba8fdeabcc001cc0a4b71fc",
+      "c51481e692a5e9d72f31be69491c8a220d2290dd44163c9b10c65f6e1ead3ad6",
+      "f431f9be9238cc7382c0aeb2f0cca020aaab95e04d3f5886388c85b499f269c2",
+      "e7a137b9f199da7244554767d02e062ac9a1ebc10f0853ef66d7a8dc573e67fc"
+    ]
+  }
+}

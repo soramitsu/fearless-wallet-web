@@ -14,12 +14,16 @@ import type {
 import type { Message } from '@extension-base/types';
 import { IS_EXTENSION } from '@/consts/global';
 import { takeBackgroundPort } from '@/extension/messaging/backgroundPort';
+import { rememberAnswer } from '@/extension/messaging/outcomeShown';
 
 interface Handler {
   resolve: (data: unknown) => void;
   reject: (error: Error) => void;
   subscriber?: (value: unknown) => void;
+  progress?: (value: unknown) => void;
 }
+
+export class BackgroundDisconnectedError extends Error {}
 
 type Handlers = Record<string, Handler>;
 
@@ -41,10 +45,15 @@ function connectCallback(data: Message['data']) {
   if (!handler) {
     // Web replies share a channel across windows. Each window only consumes its
     // own session's request ids, including after reloading or switching wallets.
-    if (IS_EXTENSION) console.warn('Unknown wallet response id', data.id);
+    if (IS_EXTENSION) console.warn('Unknown wallet response id');
 
     return;
   }
+
+  if (!handler.subscriber) rememberAnswer(data.subscription ?? data.response, data.id);
+
+  // Progress belongs to a single request. Its final response or a disconnect releases the handler.
+  if (handler.progress && data.subscription !== undefined) return handler.progress(data.subscription);
 
   if (!handler.subscriber) delete handlers[data.id];
 
@@ -60,7 +69,7 @@ function rejectPendingRequests() {
     if (handler.subscriber) return;
 
     delete handlers[id];
-    handler.reject(new Error('Wallet background disconnected'));
+    handler.reject(new BackgroundDisconnectedError('Wallet background disconnected'));
   });
 }
 
@@ -84,14 +93,20 @@ function connectExtension() {
   });
 }
 
+// The web worker answers this window alone (webReplies.ts), on the service worker container rather than on a
+// channel every same-origin window can read.
 function connectWeb() {
-  const channel = new BroadcastChannel('sw-messages');
+  const container = typeof navigator === 'undefined' ? undefined : navigator.serviceWorker;
 
-  channel.addEventListener('message', ({ data }: { data: Message['data'] }) => connectCallback(data));
+  container?.addEventListener('message', ({ data }: MessageEvent<Message['data']>) => {
+    // The same container carries the password storage bridge, whose messages have no request id.
+    if (data && typeof data === 'object' && typeof data.id === 'string') connectCallback(data);
+  });
+  container?.startMessages?.();
 }
 
 function connect() {
-  console.info('Connecting to background script', PORT_EXTENSION);
+  console.info('Connecting to background script');
 
   if (IS_EXTENSION) connectExtension();
   else connectWeb();
@@ -115,7 +130,15 @@ function sendMessage<TMessageType extends MessageTypes>(
   request?: RequestTypes[TMessageType],
   subscriber?: (data: unknown) => void
 ): Promise<ResponseTypes[TMessageType]> {
-  return createMessage(message, request, subscriber).response;
+  return createMessage(message, request, { subscriber }).response;
+}
+
+export function sendMessageWithProgress<TMessageType extends MessageTypesWithSubscriptions>(
+  message: TMessageType,
+  request: RequestTypes[TMessageType],
+  progress: (data: SubscriptionMessageTypes[TMessageType]) => void
+): Promise<ResponseTypes[TMessageType]> {
+  return createMessage(message, request, { progress }).response;
 }
 
 // Callers must separately cancel the corresponding background operation. This
@@ -123,11 +146,11 @@ function sendMessage<TMessageType extends MessageTypes>(
 function createMessage<TMessageType extends MessageTypes>(
   message: TMessageType,
   request?: RequestTypes[TMessageType],
-  subscriber?: (data: unknown) => void
+  callbacks: Pick<Handler, 'subscriber' | 'progress'> = {}
 ): { response: Promise<ResponseTypes[TMessageType]>; unsubscribe: () => void } {
   const id = getId(message);
   const response = new Promise<ResponseTypes[TMessageType]>((resolve, reject) => {
-    handlers[id] = { reject, resolve, subscriber };
+    handlers[id] = { reject, resolve, ...callbacks };
     if (IS_EXTENSION) port?.postMessage({ id, message, request: request ?? {} });
     else {
       navigator.serviceWorker?.ready.then((registration) =>
@@ -148,7 +171,7 @@ export function subscribeMessage<TMessageType extends MessageTypesWithSubscripti
   request: RequestTypes[TMessageType],
   subscriber: (data: SubscriptionMessageTypes[TMessageType]) => void
 ) {
-  return createMessage(message, request, subscriber);
+  return createMessage(message, request, { subscriber });
 }
 
 connect();
@@ -160,6 +183,7 @@ export * from '@/extension/messaging/pools';
 export * from '@/extension/messaging/polkamarkt';
 export * from '@/extension/messaging/accounts';
 export * from '@/extension/messaging/transfers';
+export * from '@/extension/messaging/hashi';
 export * from '@/extension/messaging/substrate-requests';
 export * from '@/extension/messaging/onboarding';
 export * from '@/extension/messaging/google';

@@ -536,6 +536,67 @@ describe('mobile EVM transaction result proof', () => {
     expect(provider.getTransaction).toHaveBeenCalledWith(tx.hash);
     expect(state.keyringService.accountExportPrivateKey).not.toHaveBeenCalled();
   });
+  it('waits for a mobile transaction to propagate without sending another request', async () => {
+    const { result, tx, provider } = await setup();
+    provider.getTransaction.mockResolvedValueOnce(null as never);
+    expect(await extension.signEvmApprove({ id: 'public' })).toBe(true);
+    await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+    expect(provider.getTransaction.mock.calls).toEqual([[tx.hash], [tx.hash]]);
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it.each(['matching', 'different', 'cancelled', 'revoked'])(
+    'uses the mobile unknown-status hash only for a verified transaction (%s)',
+    async (kind) => {
+      const { result, tx, provider } = await setup();
+      send.mockImplementation(async () => {
+        if (kind === 'revoked') listeners.session_expire({ topic });
+        throw Object.assign(new Error(`Mobile transaction status unknown. Check the reported hash before sending again. ${tx.hash}`), {
+          code: kind === 'cancelled' ? 4001 : -32000,
+        });
+      });
+      if (kind === 'different') provider.getTransaction.mockResolvedValue(await signed({ value: 8 }));
+      expect(await extension.signEvmApprove({ id: 'public' })).toBe(kind === 'matching');
+      if (kind === 'matching') await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+      else await expect(result).rejects.toThrow();
+      if (kind === 'revoked' || kind === 'cancelled') expect(provider.getTransaction).not.toHaveBeenCalled();
+      else expect(provider.getTransaction).toHaveBeenCalledWith(tx.hash);
+      expect(send).toHaveBeenCalledOnce();
+    }
+  );
+  it.each([undefined, null, '0x1234'])('forwards input as reviewed data when data is %s', async (data) => {
+    const { result, tx } = await setup({ ...intent(), input: '0x1234', data, gas: '0x7530', gasLimit: null });
+    expect(await extension.signEvmApprove({ id: 'public' })).toBe(true);
+    await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+    expect(send).toHaveBeenCalledOnce();
+    expect(send.mock.calls[0][0].request.params).toEqual([{ ...intent(), gas: '0x7530' }]);
+  });
+  it('checks the signed calldata even when it was supplied as input', async () => {
+    const { result } = await setup({ ...intent(), data: null, input: '0x1234' }, await signed({ data: '0x' }));
+    expect(await extension.signEvmApprove({ id: 'public' })).toBe(false);
+    await expect(result).rejects.toThrow('differs from the reviewed request');
+    expect(send).toHaveBeenCalledOnce();
+  });
+  it('sends decimal legacy quantities as minimal RPC hex without mutating the reviewed fields', async () => {
+    const data = { ...intent(), value: '007', gas: '30000', nonce: '2', gasPrice: '3', type: 0, chainId: '1' };
+    const { result, tx } = await setup(data);
+    expect(await extension.signEvmApprove({ id: 'public' })).toBe(true);
+    await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+    expect(send.mock.calls[0][0].request.params).toEqual([
+      { ...intent(), gas: '0x7530', nonce: '0x2', gasPrice: '0x3', type: '0x0', chainId: '0x1' },
+    ]);
+    expect(data.value).toBe('007');
+  });
+  it('preserves large dynamic fees, zeroes and leading calldata bytes on the wire', async () => {
+    const maxFeePerGas = 9007199254740993n;
+    const data = { ...intent(), data: '0x0012', value: '0', gasLimit: '30000', type: '2', maxFeePerGas: String(maxFeePerGas), maxPriorityFeePerGas: 0 };
+    const tx = await signed({ ...data, gasPrice: undefined });
+    const { result } = await setup(data, tx);
+    expect(await extension.signEvmApprove({ id: 'public' })).toBe(true);
+    await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+    expect(send.mock.calls[0][0].request.params).toEqual([
+      { ...data, gasLimit: '0x7530', type: '0x2', value: '0x0', maxFeePerGas: '0x20000000000001', maxPriorityFeePerGas: '0x0' },
+    ]);
+  });
   it('does not trust an unsigned RPC gasPrice property on a dynamic-fee transaction', async () => {
     const tx = await signed({ type: 2, gasPrice: undefined, maxFeePerGas: 100, maxPriorityFeePerGas: 9 });
     const { result, provider } = await setup({ ...intent(), gasPrice: '0x3' }, tx);
@@ -609,13 +670,88 @@ describe('mobile EVM transaction result proof', () => {
     expect(await extension.signEvmApprove({ id: 'public' })).toBe(true);
     await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
   });
-  it('consumes a lookup transport failure without resubmitting', async () => {
-    const { result, provider } = await setup();
-    provider.getTransaction.mockRejectedValue(new Error('offline fixture'));
-    expect(await extension.signEvmApprove({ id: 'public' })).toBe(false);
-    await expect(result).rejects.toThrow('offline fixture');
-    expect(evm.getEvmSignRequest('public')).toBeUndefined();
-    expect(send).toHaveBeenCalledOnce();
+  it('keeps looking across transient errors and slow propagation, without asking the phone to send twice', async () => {
+    const { result, provider, tx } = await setup();
+    vi.useFakeTimers();
+    try {
+      const visibleAt = Date.now() + 27_000;
+      provider.getTransaction
+        .mockRejectedValueOnce(new Error('offline fixture'))
+        .mockImplementation(async () => Date.now() < visibleAt ? null as never : tx);
+      const approval = extension.signEvmApprove({ id: 'public' });
+      await vi.advanceTimersByTimeAsync(10_000);
+      expect(send).toHaveBeenCalledOnce();
+      await expect(extension.signEvmApprove({ id: 'public' })).rejects.toThrow('already pending');
+      await vi.advanceTimersByTimeAsync(25_000);
+      expect(await approval).toBe(true);
+      await expect(result).resolves.toEqual({ id: 'public', payload: tx.hash });
+      expect(provider.getTransaction.mock.calls.length).toBeGreaterThan(4);
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each(['missing', 'offline', 'stalled'])('reports an unconfirmed hash for %s RPC evidence', async (kind) => {
+    const { result, provider, tx } = await setup();
+    vi.useFakeTimers();
+    try {
+      if (kind === 'missing') provider.getTransaction.mockResolvedValue(null as never);
+      if (kind === 'offline') provider.getTransaction.mockRejectedValue(new Error('offline fixture'));
+      if (kind === 'stalled') provider.getTransaction.mockReturnValue(new Promise(() => undefined));
+      const page = expect(result).rejects.toThrow(`status unknown. Check the reported hash before sending again. ${tx.hash}`);
+      const approval = expect(extension.signEvmApprove({ id: 'public' })).rejects.toThrow(tx.hash!);
+      await vi.advanceTimersByTimeAsync(60_001);
+      await Promise.all([page, approval]);
+      expect(evm.getEvmSignRequest('public')).toBeUndefined();
+      expect(send).toHaveBeenCalledOnce();
+      expect(provider.getTransaction.mock.calls.length).toBeLessThanOrEqual(20);
+      if (kind === 'stalled') expect(provider.getTransaction).toHaveBeenCalledOnce();
+      await expect(extension.signEvmApprove({ id: 'public' })).rejects.toThrow();
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+  it.each(['configured endpoint', 'RPC instance', 'revoked session', 'revoked site'])(
+    'handles a changed %s while mobile is replying',
+    async (kind) => {
+      const { result, tx, provider } = await setup();
+      send.mockImplementation(async () => {
+        if (kind === 'RPC instance') Object.assign(state, { getEvmApi: () => ({ api: {} }) });
+        else Object.assign(state.networkService.networkMap.Ethereum, { currentProvider: 'changed' });
+        if (kind === 'revoked session') listeners.session_expire({ topic });
+        if (kind === 'revoked site') Object.assign(state, { getEvmAuthorizationSnapshot: () => ({ revision: 1 }) });
+        return tx.hash;
+      });
+      if (kind.startsWith('revoked')) {
+        expect(await extension.signEvmApprove({ id: 'public' })).toBe(false);
+        await expect(result).rejects.not.toThrow(tx.hash!);
+      } else {
+        await expect(extension.signEvmApprove({ id: 'public' })).rejects.toThrow(tx.hash!);
+        await expect(result).rejects.toThrow('status unknown');
+      }
+      expect(provider.getTransaction).not.toHaveBeenCalled();
+      expect(send).toHaveBeenCalledOnce();
+      expect(evm.getEvmSignRequest('public')).toBeUndefined();
+    }
+  );
+  it('stops polling when the provider changes during backoff', async () => {
+    const { result, provider, tx } = await setup();
+    provider.getTransaction.mockResolvedValue(null as never);
+    vi.useFakeTimers();
+    try {
+      const approval = expect(extension.signEvmApprove({ id: 'public' })).rejects.toThrow(tx.hash!);
+      await vi.advanceTimersByTimeAsync(10);
+      expect(provider.getTransaction).toHaveBeenCalledOnce();
+      Object.assign(state, { getEvmApi: () => ({ api: {} }) });
+      await vi.advanceTimersByTimeAsync(500);
+      await approval;
+      await expect(result).rejects.toThrow(tx.hash!);
+      expect(provider.getTransaction).toHaveBeenCalledOnce();
+      expect(send).toHaveBeenCalledOnce();
+    } finally {
+      vi.useRealTimers();
+    }
   });
   it.each([
     ['recipient', { to: wallet.address }],
@@ -641,11 +777,10 @@ describe('mobile EVM transaction result proof', () => {
     expect(await extension.signEvmApprove({ id: 'public' })).toBe(false);
     await expect(result).rejects.toThrow();
   });
-  it.each(['missing', 'unsigned', 'forged hash', 'forged from', 'different returned hash'])(
+  it.each(['unsigned', 'forged hash', 'forged from', 'different returned hash'])(
     'rejects %s RPC evidence without retrying mobile submission',
     async (kind) => {
       const { result, provider, tx } = await setup();
-      if (kind === 'missing') provider.getTransaction.mockResolvedValue(null as never);
       if (kind === 'unsigned')
         provider.getTransaction.mockResolvedValue({ to: tx.to, from: wallet.address, chainId: 1n } as never);
       if (kind === 'forged hash')
@@ -697,8 +832,13 @@ describe('mobile EVM transaction result proof', () => {
       if (kind === 'provider replaced') Object.assign(state, { getEvmApi: () => ({ api: {} }) });
       if (kind === 'account topic changed') record.meta.wcTopic = 'changed';
       finish(tx);
-      expect(await approval).toBe(false);
-      await expect(result).rejects.toThrow();
+      if (kind === 'provider replaced') {
+        await expect(approval).rejects.toThrow(tx.hash!);
+        await expect(result).rejects.toThrow(tx.hash!);
+      } else {
+        expect(await approval).toBe(false);
+        await expect(result).rejects.not.toThrow(tx.hash!);
+      }
       expect(send).toHaveBeenCalledOnce();
     }
   );
@@ -708,7 +848,8 @@ describe('mobile EVM transaction result proof', () => {
     { authorizationList: [] },
     { blobVersionedHashes: [] },
     { customData: {} },
-    { input: '0x1234' },
+    { input: '0xdead' },
+    { input: '0x1234', customData: {} },
     { gas: '-1' },
     { value: '-1' },
     { data: '0x1' },

@@ -164,11 +164,57 @@ describe.each(cases)('$label', ({ network, token: makeToken, priced, fee }) => {
     const wrapper = keep(shallowMount(CrossChain, { global: reviewGlobal(network, token) }));
     await wrapper.setData({ amount: '2', value: priced ? '4000' : '0' });
     expect(wrapper.get('[data-testid="amountCC"] .fiat').text()).toBe(priced ? '$4000.00' : 'Price unavailable');
+    await wrapper.setData({ originNetFee: '0.000000000000000123', destNetFee: '0.000000000000000456' });
+    expect(wrapper.get('[data-testid="originalNetworkFee"] b').text()).toContain('0.000000000000000123');
+    expect(wrapper.get('[data-testid="crossChainFee"] b').text()).toContain('0.000000000000000456');
   });
 
 });
 
 describe('price changes and missing fee prices', () => {
+  it('keeps the exact transfer amount in the result popup', async () => {
+    const token = eth();
+    setup(ethereum, token);
+    const Confirmation = defineComponent({ extends: ConfirmationPasswordPopup, methods: { sendExtrinsic: vi.fn() } });
+    const wrapper = keep(shallowMount(Confirmation, {
+      global,
+      props: { currency: token, extrinsicType: 'transfer', tx: { networkKey: 'Ethereum' }, amount: '0.123456789012345678' },
+    }));
+    await wrapper.setData({ transactionState: 'success' });
+    expect(wrapper.get('[data-testid="confirmedTransferAmount"]').text()).toBe('-0.123456789012345678 ETH');
+  });
+
+  it('shows the exact 18-decimal amount, fee and total on review', async () => {
+    const token = eth();
+    setup(ethereum, token);
+    const wrapper = keep(shallowMount(SendForm, { global: reviewGlobal(ethereum, token) }));
+    await wrapper.setData({ amount: '0.123456789012345678', partialFee: '0.000000000000000001' });
+    expect(wrapper.get('[data-label="assets.assetsAmount"] b').text()).toBe('0.123456789012345678 ETH');
+    expect(wrapper.get('[data-label="assets.networkFee"] b').text()).toBe('0.000000000000000001 ETH');
+    expect(wrapper.get('[data-label="assets.total"] b').text()).toBe('0.123456789012345679 ETH');
+  });
+
+  it.each(['usdc', 'eth'])('checks the ETH fee independently of a six-decimal %s token', async (symbol) => {
+    const token = group(ethereum, KICK, symbol, { precision: 6 });
+    setup(ethereum, token);
+    const native = (boundary.accounts.balances as TokenGroup[])[1].balances[0];
+    native.transferable = '0';
+    const wrapper = mountTransfer(ethereum, token);
+    const vm = wrapper.vm as unknown as { isValidTransferByUtility: boolean };
+    await wrapper.setProps({ partialFee: '0.0000002' });
+    expect(vm.isValidTransferByUtility).toBe(false);
+    native.transferable = '0.0000002';
+    expect(vm.isValidTransferByUtility).toBe(true);
+  });
+
+  it('explains a missing native fee balance when the token is loaded first', () => {
+    const token = kick();
+    setup(ethereum, token);
+    (boundary.accounts.balances as TokenGroup[]).pop();
+    const wrapper = mountTransfer(ethereum, token);
+    expect((wrapper.vm as unknown as { buttonText: string }).buttonText).toBe('assets.balanceNotLoaded');
+  });
+
   it('does not borrow a fee price from another network with the same utility id', () => {
     setup(ethereum, kick());
     const other = group({ ...ethereum, name: 'Other' }, ETH, 'fake', { isUtility: true });

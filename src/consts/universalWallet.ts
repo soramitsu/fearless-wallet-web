@@ -31,7 +31,7 @@ const UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS = {
 } as const;
 
 const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
-  mainnet: 'https://api.mainnet-beta.solana.com',
+  mainnet: 'https://solana-rpc.publicnode.com',
   devnet: 'https://api.devnet.solana.com',
 } as const;
 
@@ -39,7 +39,7 @@ const UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS = {
 // node. Balances, blockhashes, simulation and broadcast all come from these;
 // nothing on the send path depends on the si.soramitsu.io indexer.
 const UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS = {
-  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://solana-rpc.publicnode.com', 'https://solana.drpc.org'],
+  mainnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.mainnet, 'https://public.rpc.solanavibestation.com'],
   devnet: [UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet],
 } as const;
 
@@ -57,15 +57,26 @@ const UNIVERSAL_WALLET_DERIVATION_PATHS = {
   irohaDefault: "m/44'/617'/0'/0'",
 } as const;
 
+// How a ledger writes account IDs and signed transactions, by data model. In 4 an account ID holds the public key. In 5
+// it is a commitment to the key, and a signed transaction carries the key beside the signature. Both report the same
+// schema hash, so a node's format is known only from its data model together with the pinned genesis of its network.
+type IrohaTransactionWire = Readonly<{ dataModelVersion: 4 | 5; signedTransactionSchemaHash: string }>;
+
+const IROHA_TRANSACTION_WIRES: Readonly<Record<4 | 5, IrohaTransactionWire>> = {
+  4: { dataModelVersion: 4, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
+  5: { dataModelVersion: 5, signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5' },
+};
+
 const UNIVERSAL_WALLET_IROHA_NETWORKS = {
   taira: {
     id: 'taira-testnet',
     chainId: 'fc56984b-2be7-431d-840e-21514d1883f0',
     chainDiscriminant: 369,
     toriiBaseUrl: 'https://taira.sora.org',
-    // Genesis hash of the deployed Taira ledger (2026-10-22 reset). Transfers are signed for this
-    // exact network and refused when the node reports another genesis; update it after a reset.
+    // Genesis hash of the ledger that taira.sora.org answers for (founded 2026-10-22, checked 2026-12-25). Transfers
+    // are signed for this exact network and refused when the node reports another genesis; update it after a reset.
     networkId: 'hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774',
+    transactionWire: IROHA_TRANSACTION_WIRES[4],
     enabledByDefault: true,
     nativeAsset: {
       id: '6TEAJqbb8oEPmLncoNiMRbLEK6tw',
@@ -79,15 +90,17 @@ const UNIVERSAL_WALLET_IROHA_NETWORKS = {
     chainId: 'sora:nexus:global',
     chainDiscriminant: 753,
     toriiBaseUrl: 'https://minamoto.sora.org',
+    networkId: 'hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85',
+    transactionWire: IROHA_TRANSACTION_WIRES[4],
+    // Minamoto is enrolled for reads. The transfer profile remains off.
     enabledByDefault: false,
+    nativeAsset: {
+      id: '6QkzMtaz7jvBUWnMcuqmR59X4JU2',
+      symbol: 'XOR',
+      decimals: 9,
+      name: 'XOR',
+    },
   },
-} as const;
-
-// Transaction wire format encoded by the vendored @iroha/iroha-js transaction codec. Transfers are
-// refused when the node advertises a different data model or signed-transaction schema.
-const IROHA_TRANSACTION_WIRE = {
-  dataModelVersion: 4,
-  signedTransactionSchemaHash: '7ab5ff9c572efb316deac478f19209c5',
 } as const;
 
 const UNIVERSAL_WALLET_BITCOIN_NETWORKS = {
@@ -147,11 +160,10 @@ const UNIVERSAL_WALLET_SOLANA_NETWORKS = {
     id: 'solana-devnet',
     chainId: 'solana:devnet',
     name: 'Solana Devnet',
-    indexerUrl: UNIVERSAL_WALLET_INDEXERS.solana,
     rpcUrl: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     historyApi: {
       type: 'solana',
-      url: UNIVERSAL_WALLET_INDEXERS.solana,
+      url: UNIVERSAL_WALLET_SOLANA_RPC_ENDPOINTS.devnet,
     },
     enabledByDefault: false,
     nativeAsset: {
@@ -232,6 +244,12 @@ const UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY: UniversalWalletChainRegistryE
   slip44CoinType: 607,
   endpoints: [
     {
+      id: 'ton-mainnet-rpc',
+      kind: 'rpc',
+      url: 'https://tonapi.io',
+      readOnly: false,
+    },
+    {
       id: 'ton-mainnet-indexer',
       kind: 'indexer',
       url: UNIVERSAL_WALLET_INDEXERS.ton,
@@ -283,12 +301,6 @@ const UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY: UniversalWalletChainRegistr
   slip44CoinType: 501,
   endpoints: [
     {
-      id: 'solana-devnet-indexer',
-      kind: 'indexer',
-      url: UNIVERSAL_WALLET_SOLANA_NETWORKS.devnet.indexerUrl,
-      readOnly: true,
-    },
-    {
       id: 'solana-devnet-rpc',
       kind: 'rpc',
       url: UNIVERSAL_WALLET_SOLANA_NETWORKS.devnet.rpcUrl,
@@ -322,19 +334,29 @@ const UNIVERSAL_WALLET_NEXUS_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry =
   id: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.id,
   ecosystem: WalletEcosystem.Iroha,
   chainId: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId,
-  displayName: 'SORA Nexus',
-  enabledByDefault: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.enabledByDefault,
+  displayName: 'SORA Minamoto Mainnet',
+  nativeAsset: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset,
+  enabledByDefault: true,
   derivationPath: UNIVERSAL_WALLET_DERIVATION_PATHS.irohaDefault,
   slip44CoinType: 617,
-  features: ['transfer', 'offline-cash', 'sccp', 'governance'],
+  features: ['receive'],
   endpoints: [
     {
       id: 'sora-nexus-mainnet-torii',
       kind: 'torii',
       url: UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.toriiBaseUrl,
-      readOnly: false,
+      readOnly: true,
     },
   ],
+};
+
+const UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY: UniversalWalletChainRegistryEntry = {
+  ...UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+  id: 'ton-testnet',
+  chainId: 'ton:testnet',
+  displayName: 'TON Testnet',
+  enabledByDefault: false,
+  endpoints: [{ id: 'ton-testnet-rpc', kind: 'rpc', url: 'https://testnet.tonapi.io', readOnly: false }],
 };
 
 const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
@@ -343,6 +365,7 @@ const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
     UNIVERSAL_WALLET_BITCOIN_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_BITCOIN_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TON_MAINNET_REGISTRY_ENTRY,
+    UNIVERSAL_WALLET_TON_TESTNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_MAINNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_SOLANA_DEVNET_REGISTRY_ENTRY,
     UNIVERSAL_WALLET_TAIRA_REGISTRY_ENTRY,
@@ -351,7 +374,7 @@ const UNIVERSAL_WALLET_CHAIN_REGISTRY: UniversalWalletChainRegistry = {
 };
 
 export {
-  IROHA_TRANSACTION_WIRE,
+  IROHA_TRANSACTION_WIRES,
   UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS,
   UNIVERSAL_WALLET_CHAIN_REGISTRY,
   UNIVERSAL_WALLET_INDEXERS,

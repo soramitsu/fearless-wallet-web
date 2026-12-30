@@ -1,4 +1,5 @@
 import { hexToU8a } from '@polkadot/util';
+import { SiteError } from '@extension-base/utils/siteErrors';
 import type { SignerPayloadJSON } from '@polkadot/types/types';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
@@ -30,7 +31,8 @@ type ReviewApi = {
   };
 };
 
-export class CrossChainDestinationRetiredError extends Error {
+/** `reason` is one of the wallet's fixed reasons, so the site reads it too. */
+export class CrossChainDestinationRetiredError extends SiteError {
   readonly code = CROSS_CHAIN_DESTINATION_RETIRED;
 
   constructor(readonly reason: string) {

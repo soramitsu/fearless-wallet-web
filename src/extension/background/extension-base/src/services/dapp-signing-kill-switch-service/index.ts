@@ -40,7 +40,7 @@ export class DappSigningKillSwitchService {
     this.state = applyRemoteDappSigningFlags(this.state, raw);
     await this.storage
       .write(this.state)
-      .catch((error) => console.warn('Failed to remember the dApp signing kill switch', error));
+      .catch(() => console.warn('Failed to remember the dApp signing kill switch'));
 
     return this.state;
   }

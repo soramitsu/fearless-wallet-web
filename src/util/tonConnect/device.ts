@@ -8,6 +8,7 @@ export const TON_CONNECT_PROTOCOL_VERSION = 2;
 export const TON_CONNECT_MAX_MESSAGES = 4;
 export const TON_CONNECT_MAINNET = '-239';
 export const TON_CONNECT_TESTNET = '-3';
+export type TonConnectNetwork = typeof TON_CONNECT_MAINNET | typeof TON_CONNECT_TESTNET;
 /** The name both mobile apps already report as `DeviceInfo.appName`. */
 export const TON_CONNECT_APP_NAME = 'Fearless';
 /** The page binding `window.Fearless.tonconnect`, the key the iOS in-app browser already injects. */

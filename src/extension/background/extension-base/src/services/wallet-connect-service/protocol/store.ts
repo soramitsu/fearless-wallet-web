@@ -20,6 +20,8 @@ export const SDK_RECORDS = [
 
 export interface KeyValueStorage {
   getItem<T = unknown>(key: string): Promise<T | undefined>;
+  /** Results follow the requested key order, with undefined for missing records. */
+  getItems?(keys: readonly string[]): Promise<unknown[]>;
   setItem<T = unknown>(key: string, value: T): Promise<void>;
 }
 
@@ -189,7 +191,9 @@ export async function hasStoredWalletConnectData(storage: KeyValueStorage): Prom
   const own = normalize(await storage.getItem<unknown>(WALLET_CONNECT_RECORD));
 
   if (own) return !!(own.sessions.length || own.pairings.length || own.proposals.length || own.sentProposals.length);
-  const records = await Promise.all(SDK_RECORDS.map((key) => storage.getItem<unknown[]>(key)));
+  const records = storage.getItems
+    ? await storage.getItems(SDK_RECORDS)
+    : await Promise.all(SDK_RECORDS.map(key => storage.getItem(key)));
 
   return records.some((record) => Array.isArray(record) && record.length > 0);
 }

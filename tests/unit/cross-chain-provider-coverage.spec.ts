@@ -3,6 +3,7 @@ import { createPinia, setActivePinia } from 'pinia';
 
 const mocks = vi.hoisted(() => ({
   push: vi.fn(),
+  getHashiTransfers: vi.fn(),
   accountsStore: {
     accounts: [],
     balances: [],
@@ -27,7 +28,7 @@ const mocks = vi.hoisted(() => ({
 }));
 
 vi.mock('vue-router', () => ({ useRouter: () => ({ push: mocks.push }) }));
-vi.mock('@/consts/global', () => ({ CONTENT_FORM_HEIGHT: 500 }));
+vi.mock('@/extension/messaging', () => ({ getHashiTransfers: mocks.getHashiTransfers }));
 vi.mock('@/router/routes', () => ({ Components: { CrossChainForm: 'CrossChainForm' } }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => mocks.accountsStore }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => mocks.extensionStore }));
@@ -64,6 +65,7 @@ import CrossChainRoot from '@/screens/cross-chain/CrossChainRoot.vue';
 describe('cross-chain provider coverage', () => {
   beforeEach(() => {
     setActivePinia(createPinia());
+    mocks.getHashiTransfers.mockReset().mockResolvedValue({ records: [] });
     mocks.extensionStore.features = {
       actions: {
         crossChainLiberland: false,
@@ -87,6 +89,8 @@ describe('cross-chain provider coverage', () => {
 
     expect(mocks.accountsStore.balances).toEqual([]);
     expect(mocks.networksStore.allNetworks).toEqual([]);
+    expect(mocks.getHashiTransfers).not.toHaveBeenCalled();
+    expect(wrapper.find('[data-testid="crossChainHashiHistory"]').exists()).toBe(false);
     expect(wrapper.get('[data-testid="crossChainProviderCoverage"]')).toBeTruthy();
     expect(wrapper.findAll('.provider-row')).toHaveLength(4);
     expect(wrapper.findAll('select')[0].findAll('option')).toHaveLength(1);

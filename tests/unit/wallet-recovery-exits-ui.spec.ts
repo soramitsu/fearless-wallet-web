@@ -27,7 +27,7 @@ vi.mock('@/stores/networks', () => ({ useNetworksStore: () => ({
 vi.mock('@/router/routes', () => ({ Components: { Staking: 'Staking', Polkamarkt: 'Polkamarkt' } }));
 vi.mock('vue-router', () => ({ useRoute: () => mocks.route, useRouter: () => ({ push: vi.fn() }) }));
 vi.mock('@/consts/global', () => ({ CONTENT_FORM_HEIGHT: 379, IS_EXTENSION: true, IS_PRODUCTION: true }));
-vi.mock('@/helpers/currencies', () => ({ getUtilityAsset: () => ({ groupId: 'xor' }), getXORCurrency: () => ({}), getTransferAssetPrice: () => 1, isValidAmountAsset: mocks.validAmount }));
+vi.mock('@/helpers/currencies', () => ({ getUtilityAsset: () => mocks.accounts.balances[0], getXORCurrency: () => ({}), getTransferAssetPrice: () => 1, isValidAmountAsset: mocks.validAmount }));
 vi.mock('@/extension/messaging', () => ({
   getDemeterPools: mocks.farming, mutateDemeter: mocks.mutateFarm,
   getPolkamarktSnapshot: mocks.market, getPolkamarktQuote: mocks.quote, mutatePolkamarkt: mocks.mutateMarket,
@@ -55,7 +55,7 @@ beforeEach(() => {
   mocks.accounts = reactive<typeof mocks.accounts>({
     accounts: [{ address: 'old' }, { address: 'fresh', walletSecurityGeneration: 1 }],
     selectedWallet: { address: 'old', name: 'Fixture' }, showPolkaswapAlert: false,
-    balances: ['xor', 'val', 'pswap'].map((id) => ({ groupId: id, symbol: id, balances: [{ transferable: '100' }] })),
+    balances: ['xor', 'val', 'pswap'].map((id) => ({ groupId: id, symbol: id, balances: [{ transferable: '100', name: 'sora mainnet', isUtility: id === 'xor', precision: 18 }] })),
   });
   mocks.staking = { getStakingParams: vi.fn(), getStakingNetwork: () => ({
     isController: false, isOtherController: false, activeStake: '10', totalStake: '15', redeemAmount: '5',
@@ -63,6 +63,7 @@ beforeEach(() => {
   }) };
   mocks.pools = { poolsItems: [], myPoolsItems: [{
     network: 'sora mainnet', isMyPool: true,
+    position: { supply: '1000', available: '500', reserveA: '20', reserveB: '40' },
     asset1: { assetKey: 'xor', id: 'xor', name: 'XOR', tokenBalance: '5' },
     asset2: { assetKey: 'val', id: 'val', name: 'VAL', tokenBalance: '10' },
   }] };
@@ -136,6 +137,30 @@ describe('recovery exits in the UI', () => {
     wrapper.unmount();
   });
 
+  it('discards an open bond on a round trip between wallets', async () => {
+    mocks.accounts.selectedWallet.address = 'fresh';
+    const network = { network: 'sora mainnet', totalStake: '0' } as NetworkParams;
+    mocks.staking = { allStakingItems: [network], myStakingItems: [], stakingItems: [network], getStakingParams: vi.fn() };
+    const wrapper = shallowMount(StakingPage, { global });
+    await flushPromises();
+    wrapper.vm.updateNetworkBond(network);
+    expect(wrapper.vm.showBond).toBe(true);
+    mocks.accounts.selectedWallet.address = 'old';
+    mocks.accounts.selectedWallet.address = 'fresh';
+    await flushPromises();
+    expect(wrapper.vm.showBond).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('waits for a missing staking asset before displaying a balance', async () => {
+    const network = { network: 'sora mainnet', totalStake: '5', assetId: 'not-loaded' };
+    mocks.staking = { allStakingItems: [network], myStakingItems: [network], stakingItems: [], getStakingParams: vi.fn() };
+    const wrapper = shallowMount(StakingPage, { global });
+    await flushPromises();
+    expect(wrapper.getComponent({ name: 'WalletBalance' }).props('loading')).toBe(true);
+    wrapper.unmount();
+  });
+
   it('keeps zero-stake networks reachable for reward recovery without allowing a bond', async () => {
     mocks.staking = { allStakingItems: [{ network: 'sora mainnet', totalStake: '0' }], myStakingItems: [], stakingItems: [], getStakingParams: vi.fn() };
     const wrapper = shallowMount(StakingPage, { global });
@@ -165,6 +190,17 @@ describe('recovery exits in the UI', () => {
     wrapper.unmount();
   });
 
+  it('does not show the text of any other error: it can name the node', async () => {
+    mocks.payoutFee.mockRejectedValueOnce(new Error('disconnected from wss://node.example/v3/KEY: 1006'));
+    const wrapper = shallowMount(PendingRewardForm, { global, props: {
+      stakingNetwork: { network: 'sora mainnet', isOtherController: true, payeeAddress: 'Controller', controllerName: 'Recovery controller' },
+      stakingCurrency: { groupId: 'xor', symbol: 'XOR' }, rewardedCurrency: { groupId: 'val', symbol: 'VAL' },
+    } });
+    await flushPromises();
+    expect(wrapper.get('[role="alert"]').text()).toBe('common.estimateFeeError ux.retry');
+    wrapper.unmount();
+  });
+
   it('shows the existing transferable payee for a stash with a separate controller', async () => {
     const wrapper = shallowMount(PendingRewardForm, { global, props: {
       stakingNetwork: { network: 'sora mainnet', isOtherController: true, payeeAddress: 'Controller', controllerName: 'Recovery controller' },
@@ -177,14 +213,17 @@ describe('recovery exits in the UI', () => {
   });
 
   it('uses the selected controller balance to pay recovery claim fees', async () => {
-    const currency = { groupId: 'xor', symbol: 'XOR', balances: [{ transferable: '5' }] };
+    const currency = reactive({ groupId: 'xor', symbol: 'XOR', balances: [
+      { name: 'sora mainnet', isUtility: true, precision: 18, transferable: '0.1' },
+    ] });
     const wrapper = shallowMount(PendingRewardForm, { global, props: {
       stakingNetwork: { network: 'sora mainnet', isController: true, stashAddress: 'stash' },
       stakingCurrency: currency, rewardedCurrency: { groupId: 'val', symbol: 'VAL' },
     } });
     await flushPromises();
     expect(wrapper.vm.isValidAmountAsset).toBe(true);
-    expect(mocks.validAmount).toHaveBeenCalledWith(currency, 'sora mainnet', '0.1', '0');
+    currency.balances[0].transferable = '0.099999999999999999';
+    expect(wrapper.vm.isValidAmountAsset).toBe(false);
     expect(mocks.balance).not.toHaveBeenCalled();
     wrapper.unmount();
   });

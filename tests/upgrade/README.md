@@ -175,3 +175,21 @@ listed in `docs/release-checklist.md` or record a written risk acceptance.
 - The published Web Store 3.0.5 package itself is never run (it uploads phrases on unlock). Its keyring and storage
   code is that of `600a64d5`, which is what the scenarios build; the hotfix lane diffed the two.
 - Linux CI has not been executed in this local run. Its pinned Chrome-for-Testing archive checksum was verified from the official download and is recorded in `scripts/upgrade-e2e/install-cft.sh`; macOS results do not stand in for a CI run.
+
+## Firefox recovery
+
+Use the verified Firefox version for the normal popup smoke test, the pinned Node and Yarn versions, and the
+archived unsigned 3.0.9 first-listing ZIP. The script accepts exactly the ZIP with SHA-256
+`419f02fc3521fba26fb24c0c8b54576f693045defd64021c20de0365d391f550`. Keep the historical archive outside the checkout.
+Use a disposable test environment with external network access blocked while running the old code.
+
+```sh
+yarn build:extension:firefox
+node scripts/firefox-extension-smoke.mjs --upgrade-from /path/to/fearless-wallet-firefox-3.0.9.zip
+```
+
+The runner starts a new web-ext profile with proxy and DNS restrictions. It creates a public test wallet,
+replaces the temporary add-on with the production build in `dist/extension/firefox`, and checks the origin,
+locked state, two encrypted records and the three A5 exports. It then runs the usual popup and CSP checks.
+Do not use an existing profile, personal recovery material or a funded wallet. This rehearsal does not verify
+Mozilla signatures, automatic store updates or dApp permissions.

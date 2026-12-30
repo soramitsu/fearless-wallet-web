@@ -1,5 +1,7 @@
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { isRequestRefusal } from '@/util/endpointFailover';
 import { parseIrohaI105Address } from '@/util/iroha';
+import { allowsNexusKey, nexusKeys } from '@/util/nexusKey';
 
 // Direct Torii REST client for wallet reads and transaction submission.
 
@@ -71,6 +73,7 @@ type IrohaTransactionStatusBody = {
 type IrohaSubmissionReceipt = {
   payload?: {
     entrypoint_hash?: string;
+    tx_hash?: string;
     signed_transaction_hash?: string;
     submitted_at_height?: number;
     submitted_at_ms?: number;
@@ -142,11 +145,23 @@ class IrohaToriiWalletClient {
     this.timeoutMs = normalizeInteger(options.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS, 'invalid_timeout', 1, 300_000);
   }
 
+  private async accountPath(accountId: string): Promise<string> {
+    const account = normalizeIrohaAccountId(accountId, this.network);
+    const { algorithm } = account;
+    // Do not expose a locally generated ML-DSA identity to an unsupported
+    // network in a balance or history URL, even during background refresh.
+    if (algorithm && nexusKeys[algorithm].postQuantum) {
+      const [, capabilities] = await Promise.all([this.verifyNetwork(), this.getNodeCapabilities()]);
+      if (!allowsNexusKey(capabilities.body, algorithm)) throw new IrohaToriiError('iroha_signing_algorithm_unavailable');
+    }
+    return encodeURIComponent(account.i105);
+  }
+
   async getAccountAssets<TItem = JsonObject>(
     accountId: string,
     options: IrohaToriiPageOptions = {}
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>> {
-    const account = encodeURIComponent(normalizeIrohaAccountId(accountId, this.network));
+    const account = await this.accountPath(accountId);
 
     return this.getPage<TItem>(`/v1/accounts/${account}/assets`, options);
   }
@@ -155,9 +170,23 @@ class IrohaToriiWalletClient {
     accountId: string,
     options: IrohaToriiPageOptions = {}
   ): Promise<IrohaToriiRouteResponse<IrohaToriiPage<TItem>>> {
-    const account = encodeURIComponent(normalizeIrohaAccountId(accountId, this.network));
+    const account = await this.accountPath(accountId);
 
     return this.getPage<TItem>(`/v1/accounts/${account}/history`, options);
+  }
+
+  /** Whether the ledger holds the account's key. On data model 5 an account's first transaction writes it, for a fee. */
+  async isAccountKeyRecorded(accountId: string): Promise<boolean> {
+    const account = await this.accountPath(accountId);
+
+    try {
+      const { body } = await this.getJson<unknown>(`/v1/accounts/${account}`);
+
+      return isRecord(body) && isRecord(body.controller) && body.controller.status === 'recorded';
+    } catch (error) {
+      if (error instanceof IrohaToriiError && error.status === 404) return false;
+      throw error;
+    }
   }
 
   async getAssetDefinitions<TItem = JsonObject>(
@@ -167,7 +196,7 @@ class IrohaToriiWalletClient {
   }
 
   async getAssetDefinition<TBody = JsonValue>(assetId: string): Promise<IrohaToriiRouteResponse<TBody>> {
-    const id = encodeURIComponent(normalizeAssetDefinitionId(assetId, this.network));
+    const id = encodeURIComponent(normalizeAssetDefinitionId(assetId));
 
     return this.getJson<TBody>(`/v1/assets/definitions/${id}`);
   }
@@ -197,6 +226,22 @@ class IrohaToriiWalletClient {
     return body.hash;
   }
 
+  // The pinned ledger, writing accounts as this build does. An address of another data model names another account or
+  // none, so its balance and history say nothing about the wallet's account. A read sends no transaction, so a new
+  // transaction schema does not stop it: that stops payments, see assertIrohaNodeWire.
+  async verifyNetwork(): Promise<void> {
+    const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[this.network];
+    const [{ body }, node] = await Promise.all([
+      this.getJson<unknown>('/v1/accounts/capabilities'),
+      this.getNodeCapabilities<unknown>(),
+    ]);
+
+    if (!isRecord(body) || body.network_id !== profile.networkId || body.network_prefix !== profile.chainDiscriminant) {
+      throw new IrohaToriiError('iroha_network_reset');
+    }
+    assertIrohaNodeDataModel(this.network, node.body);
+  }
+
   async getTransactionStatus(
     hash: string,
     scope: IrohaToriiTransactionStatusScope = 'global'
@@ -212,7 +257,7 @@ class IrohaToriiWalletClient {
     assertOk(response, body);
     requireJsonResponseMediaType(response, body);
 
-    return normalizeTransactionStatus(body, normalizedHash);
+    return normalizeTransactionStatus(body, normalizedHash, scope);
   }
 
   async submitTransaction(signedTransaction: ArrayBuffer | ArrayBufferView, expectedHash: string): Promise<void> {
@@ -234,15 +279,17 @@ class IrohaToriiWalletClient {
     }
     assertOk(response, body);
 
-    const receipt = body as IrohaSubmissionReceipt | null;
-    const receiptHash = receipt?.payload?.signed_transaction_hash ?? receipt?.payload?.entrypoint_hash;
+    requireJsonResponseMediaType(response, body);
+    // The external entrypoint and signed transaction have one canonical identity.
+    // A malformed 2xx is ambiguous. Reconcile only the locally computed hash.
+    const receipt = (body as IrohaSubmissionReceipt | null)?.payload;
 
-    if (receiptHash !== undefined) {
-      try {
-        if (hashLiteralToHex(receiptHash) !== hash) throw new Error('receipt hash mismatch');
-      } catch {
-        throw new IrohaToriiError('iroha_transaction_receipt_mismatch', response.status, body);
-      }
+    if (
+      !matchesTransactionHash(hash, receipt?.entrypoint_hash) ||
+      !matchesTransactionHash(hash, receipt?.signed_transaction_hash) ||
+      (receipt?.tx_hash !== undefined && !matchesTransactionHash(hash, receipt.tx_hash))
+    ) {
+      throw new IrohaToriiError('iroha_transaction_receipt_mismatch', response.status, body);
     }
   }
 
@@ -280,7 +327,7 @@ class IrohaToriiWalletClient {
           status,
         };
       }
-      if (status && (kind === 'Rejected' || kind === 'Expired')) {
+      if (status?.resolved_from === 'state' && (kind === 'Rejected' || kind === 'Expired')) {
         throw new IrohaTransactionRejectedError(normalizedHash, kind, extractRejectionReason(status));
       }
       if (Date.now() >= deadline) throw new IrohaTransactionStatusUnknownError(normalizedHash);
@@ -317,7 +364,7 @@ class IrohaToriiWalletClient {
     if (cursor !== undefined) query.set('cursor', normalizeCursor(cursor));
     if (filter !== undefined) query.set('filter', normalizeFilter(filter));
 
-    const response = await this.getJson<unknown>(`${path}?${query.toString()}`);
+    const response = await this.getJson<unknown>(`${path}?${query.toString()}`, 'page');
     const body = response.body;
 
     if (
@@ -331,10 +378,13 @@ class IrohaToriiWalletClient {
     return response as IrohaToriiRouteResponse<IrohaToriiPage<TItem>>;
   }
 
-  private async getJson<TBody>(pathAndQuery: string): Promise<IrohaToriiRouteResponse<TBody>> {
+  private async getJson<TBody>(
+    pathAndQuery: string,
+    kind: 'page' | 'direct' = 'direct'
+  ): Promise<IrohaToriiRouteResponse<TBody>> {
     const { response, body } = await this.request('GET', pathAndQuery, { accept: 'application/json' });
 
-    assertOk(response, body);
+    assertOk(response, body, kind);
     requireJsonResponseMediaType(response, body);
 
     return {
@@ -374,8 +424,44 @@ function createIrohaToriiWalletClient(
   return new IrohaToriiWalletClient({ ...options, network });
 }
 
-function assertOk(response: Response, body: unknown): void {
-  if (response.ok) return;
+// Public list pages must identify the public lane and dataspace or prove
+// complete fanout. Node metadata and direct pipeline replies need no route,
+// but any fanout counters on those responses must be complete too.
+function hasCompleteRouting(headers: Headers, kind: 'page' | 'direct'): boolean {
+  const fanout = Array.from(headers.keys()).some(name => name.startsWith('x-iroha-fanout-routes-'));
+
+  if (fanout) {
+    const attempted = headers.get('x-iroha-fanout-routes-attempted');
+
+    return attempted !== null &&
+      /^[1-9]\d*$/u.test(attempted) &&
+      Number.isSafeInteger(Number(attempted)) &&
+      headers.get('x-iroha-fanout-routes-succeeded') === attempted &&
+      headers.get('x-iroha-fanout-routes-failed') === '0' &&
+      headers.get('x-iroha-fanout-routes-denied') === '0' &&
+      headers.get('x-iroha-fanout-routes-unavailable') === '0' &&
+      headers.get('x-iroha-fanout-routes-not-found') === '0';
+  }
+
+  if (kind === 'direct') return true;
+
+  return headers.get('x-iroha-route-lane-id') === '0' &&
+    headers.get('x-iroha-route-dataspace-id') === '0' &&
+    ['local', 'proxy', 'external'].includes(headers.get('x-iroha-routed-by') ?? '');
+}
+
+function assertOk(response: Response, body: unknown, kind: 'page' | 'direct' = 'direct'): void {
+  if (response.ok) {
+    if (response.status === 206 || response.headers.has('content-range') || (kind === 'page' && response.status !== 200)) {
+      throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
+    }
+
+    if (!hasCompleteRouting(response.headers, kind)) {
+      throw new IrohaToriiError('iroha_incomplete_route_response', response.status, body);
+    }
+
+    return;
+  }
 
   const code = isRecord(body) && typeof body.code === 'string' ? body.code : undefined;
   const message = isRecord(body) && typeof body.message === 'string' ? body.message : undefined;
@@ -387,24 +473,30 @@ function isToriiErrorCode(body: unknown, code: string): boolean {
   return isRecord(body) && body.code === code;
 }
 
-// Only failures where the request may still have reached Torii are ambiguous.
+// Definite only when every copy of the request gets the same answer (see isRequestRefusal): the bytes cannot be decoded,
+// or the request itself is wrong. Torii's other codes depend on the time, on the node's queue or on its state, and the
+// node that answers a second copy can be another one than the node that took the first.
 function isAmbiguousSubmissionError(error: unknown): boolean {
   if (!(error instanceof IrohaToriiError)) return false;
+  if (error.status === undefined) return error.message === 'iroha_request_timeout' || error.message === 'iroha_network_error';
 
-  return error.message === 'iroha_request_timeout' || error.message === 'iroha_network_error' ||
-    error.message === 'iroha_response_read_error' ||
-    (error.status !== undefined && (error.status >= 500 || (error.status >= 200 && error.status < 300)));
+  return error.code !== 'invalid_transaction_payload' && !isRequestRefusal(error.status);
 }
 
-function normalizeTransactionStatus(value: unknown, expectedHash: string): IrohaTransactionStatusBody {
+function normalizeTransactionStatus(
+  value: unknown,
+  expectedHash: string,
+  scope: IrohaToriiTransactionStatusScope
+): IrohaTransactionStatusBody {
   if (
     !isRecord(value) ||
-    typeof value.hash !== 'string' ||
-    value.hash.toLowerCase() !== expectedHash ||
-    (value.scope !== 'global' && value.scope !== 'local') ||
+    !matchesTransactionHash(expectedHash, value.hash) ||
+    value.scope !== scope ||
     typeof value.resolved_from !== 'string' ||
     !isRecord(value.status) ||
-    typeof value.status.kind !== 'string'
+    typeof value.status.kind !== 'string' ||
+    (value.status.kind === 'Applied' &&
+      (!Number.isSafeInteger(value.status.block_height) || Number(value.status.block_height) < 1))
   ) {
     throw new IrohaToriiError('invalid_iroha_transaction_status', undefined, value);
   }
@@ -421,10 +513,23 @@ function extractRejectionReason(status: IrohaTransactionStatusBody): string | un
   return undefined;
 }
 
-function hashLiteralToHex(value: string): string {
-  const match = /^hash:([0-9A-Fa-f]{64})#[0-9A-Fa-f]{4}$/u.exec(value);
+function matchesTransactionHash(hash: string, reported: unknown): boolean {
+  if (typeof reported !== 'string') return false;
+  if (reported.length === 64) return reported.toLowerCase() === hash;
 
-  return (match ? match[1] : value).toLowerCase();
+  const prefix = 'hash:' + hash.toUpperCase();
+
+  if (!reported.startsWith(prefix + '#') || reported.length !== prefix.length + 5) return false;
+
+  // Torii's typed hash includes a CRC-16/CCITT-FALSE over the ASCII prefix and digest.
+  let crc = 0xffff;
+
+  for (let i = 0; i < prefix.length; i++) {
+    crc ^= prefix.charCodeAt(i) << 8;
+    for (let bit = 0; bit < 8; bit++) crc = ((crc << 1) ^ ((crc & 0x8000) ? 0x1021 : 0)) & 0xffff;
+  }
+
+  return reported === prefix + '#' + crc.toString(16).toUpperCase().padStart(4, '0');
 }
 
 function requireJsonResponseMediaType(response: Response, body: unknown): void {
@@ -442,17 +547,36 @@ class NonJsonBody {
   constructor(readonly text: string) {}
 }
 
-function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey): string {
+/** Refuses a node whose data model is not the one pinned with its network's genesis. */
+function assertIrohaNodeDataModel(network: IrohaNetworkKey, capabilities: unknown): asserts capabilities is Record<string, unknown> {
+  const { dataModelVersion } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
+
+  if (!isRecord(capabilities) || capabilities.data_model_version !== dataModelVersion) {
+    throw new IrohaToriiError('iroha_node_protocol_unsupported');
+  }
+}
+
+/** Refuses a node that does not read the transactions this build signs for its network. For payments. */
+function assertIrohaNodeWire(network: IrohaNetworkKey, capabilities: unknown): void {
+  const { signedTransactionSchemaHash } = UNIVERSAL_WALLET_IROHA_NETWORKS[network].transactionWire;
+
+  assertIrohaNodeDataModel(network, capabilities);
+  if (capabilities.signed_transaction_schema_hash_hex !== signedTransactionSchemaHash) {
+    throw new IrohaToriiError('iroha_node_protocol_unsupported');
+  }
+}
+
+function normalizeIrohaAccountId(accountId: string, network: IrohaNetworkKey) {
   if (typeof accountId !== 'string' || !accountId.trim()) throw new IrohaToriiError('invalid_account_id');
 
   try {
-    return parseIrohaI105Address(accountId, network).i105;
+    return parseIrohaI105Address(accountId, network);
   } catch (error) {
     throw new IrohaToriiError('invalid_account_id', undefined, error);
   }
 }
 
-function normalizeAssetDefinitionId(value: unknown, network: IrohaNetworkKey): string {
+function normalizeAssetDefinitionId(value: unknown): string {
   if (
     typeof value !== 'string' ||
     !value ||
@@ -462,7 +586,7 @@ function normalizeAssetDefinitionId(value: unknown, network: IrohaNetworkKey): s
   ) {
     throw new IrohaToriiError('invalid_asset_id');
   }
-  if (network === 'taira' && !/^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value)) {
+  if (!/^[1-9A-HJ-NP-Za-km-z]{20,64}$/u.test(value)) {
     throw new IrohaToriiError('invalid_asset_id');
   }
 
@@ -648,10 +772,52 @@ async function readResponseBody(response: Response, maxResponseBytes: number): P
   }
   if (!text) return null;
 
+  let value: unknown;
+
   try {
-    return JSON.parse(text);
+    value = JSON.parse(text);
   } catch {
     return new NonJsonBody(text.slice(0, 500));
+  }
+  assertUniqueResponseKeys(text, response.status);
+
+  return value;
+}
+
+// The input has already passed JSON.parse. Scan its original tokens because the
+// parsed object retains only the last value of each name. A colon after a string
+// identifies a member name, including names written with JSON escapes.
+function assertUniqueResponseKeys(text: string, status: number): void {
+  const objects: Set<string>[] = [];
+  let depth = 0;
+
+  for (let i = 0; i < text.length; i++) {
+    const token = text[i];
+
+    if (token === '{' || token === '[') {
+      if (++depth > 64) throw new IrohaToriiError('invalid_json', status);
+      if (token === '{') objects.push(new Set());
+    } else if (token === '}' || token === ']') {
+      if (token === '}') objects.pop();
+      depth--;
+    } else if (token === '"') {
+      const start = i;
+
+      for (i++; i < text.length && text[i] !== '"'; i++) {
+        if (text[i] === '\\') i++;
+      }
+
+      let next = i + 1;
+
+      while (next < text.length && /\s/u.test(text[next])) next++;
+      if (text[next] !== ':') continue;
+
+      const names = objects[objects.length - 1];
+      const name = JSON.parse(text.slice(start, i + 1)) as string;
+
+      if (names.has(name)) throw new IrohaToriiError('invalid_json', status);
+      names.add(name);
+    }
   }
 }
 
@@ -704,6 +870,7 @@ export {
   IrohaToriiWalletClient,
   IrohaTransactionRejectedError,
   IrohaTransactionStatusUnknownError,
+  assertIrohaNodeWire,
   createIrohaToriiWalletClient,
   type IrohaSubmitAndWaitOptions,
   type IrohaSubmitAndWaitResult,

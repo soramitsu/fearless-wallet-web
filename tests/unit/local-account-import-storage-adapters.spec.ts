@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keyring } from '@polkadot/keyring';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 import type { KeyringPair$Json, KeyringPair } from '@subwallet/keyring/types';
@@ -49,8 +49,21 @@ vi.mock('@subwallet/ui-keyring', () => ({ keyring: {
 } }));
 
 const P1 = 'Public account adapter password';
+const backupPassword = 'Public backup password';
 const phrase = 'bottom drive obey lake curtain smoke basket hold race lonely fit walk';
 const observe = (promise: Promise<string>) => promise.then(() => 'resolved', () => 'rejected');
+
+let backup: KeyringPair$Json;
+let storedAccount: KeyringPair$Json;
+
+beforeAll(async () => {
+  await cryptoWaitReady();
+  const pair = new Keyring({ type: 'sr25519' }).createFromUri(phrase);
+  // A retry reopens the same encrypted backup. Only ciphertext is shared between cases.
+  backup = pair.toJson(backupPassword);
+  storedAccount = pair.toJson(P1);
+  pair.lock();
+}, 60_000);
 
 describe.each([
   { extension: true, json: false }, { extension: false, json: false },
@@ -61,7 +74,6 @@ describe.each([
 
   beforeEach(async () => {
     vi.resetModules();
-    await cryptoWaitReady();
     fixture.backend = new Keyring({ type: 'sr25519' });
     fixture.published = [];
     fixture.extension = extension;
@@ -111,8 +123,9 @@ describe.each([
     const { importLocalAccount } = await import('@extension-base/services/keyring-service/LocalAccountImport');
     const { decodeJsonAccount } = await import('@extension-base/services/keyring-service/JsonAccountImport');
     importAccount = () => {
-      const pair = fixture.backend!.createFromUri(phrase);
-      const imported = json ? decodeJsonAccount(pair.toJson('Public backup password'), 'Public backup password') : pair;
+      const imported = json
+        ? decodeJsonAccount(structuredClone(backup), backupPassword)
+        : fixture.backend!.createFromUri(phrase);
       return importLocalAccount(imported as unknown as KeyringPair, WalletEcosystem.Substrate, () => P1);
     };
   });
@@ -163,7 +176,7 @@ describe.each([
     const pair = fixture.backend!.createFromUri(phrase);
     const { accountStorageKey } = await import('@extension-base/services/keyring-service/AccountMetadata');
     const key = `fw:${accountStorageKey(pair as unknown as KeyringPair)}`;
-    const original = pair.toJson(P1);
+    const original = structuredClone(storedAccount);
     original.meta.isMasterPassword = false;
     fixture.data[key] = original;
     const first = observe(importAccount());

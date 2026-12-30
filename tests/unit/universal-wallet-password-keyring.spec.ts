@@ -354,6 +354,27 @@ describe('a password wallet created or imported by this version', SCRYPT_SUITE, 
     }
   });
 
+  it('returns no password when the session expires while the linked accounts are read', async () => {
+    const keyring = unlocked();
+    const meta = { name: 'New', ethereumAddress: '', walletEcosystem: WalletEcosystem.Substrate,
+      ...deriveUniversalWalletKeyringFields(MNEMONIC, PASSWORD) } as FWKeyringMeta;
+    const address = await keyring.addAccount(SURI, meta, WalletEcosystem.Substrate, 'sr25519');
+    // A linked account, read after the wallet's own password has opened.
+    const linked = mocks.backend.addFromUri(`${MNEMONIC}//linked`, { name: 'Linked' }, 'sr25519');
+    mocks.backend.getPair(address).setMeta({ ethereumAddress: linked.address });
+    expect(keyring.universalWalletPassphraseCandidates(address)).toEqual([PASSWORD]);
+
+    const getPair = keyring.getPair.bind(keyring);
+    vi.spyOn(keyring, 'getPair').mockImplementation((value) => {
+      // The session times out during the linked account's lookup.
+      if (value === linked.address && keyring.getPassword()) keyring.lockKeyring();
+      return getPair(value);
+    });
+
+    expect(keyring.universalWalletPassphraseCandidates(address)).toEqual([]);
+    expect(keyring.keyringIsLocked).toBe(true);
+  });
+
   it('seals nothing for a wallet without a password, which keeps the no-password accounts', async () => {
     const keyring = unlocked();
     const meta = { name: 'Plain', ethereumAddress: '', walletEcosystem: WalletEcosystem.Substrate,

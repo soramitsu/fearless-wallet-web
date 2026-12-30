@@ -1,6 +1,8 @@
 import { type TonProviderRouter } from '@extension-base/services/ton-provider';
 import { type WordCount } from '../../services';
-import type { NftTx, NftSettings } from '@extension-base/services/nft-service/types';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
+import type { HashiTransferRecords } from '@/hashi/types';
+import type { NftSendTx, NftSettings } from '@extension-base/services/nft-service/types';
 import type { SubjectInfo } from '@subwallet/ui-keyring/observable/types';
 import type { ScamInfo } from '@extension-base/services/scam-service/types';
 import type { JsonRpcProvider, WebSocketProvider } from 'ethers';
@@ -43,6 +45,9 @@ import type { TonImportChoice } from '@/util/tonKeyring';
 import type { UniversalWalletFunds, UniversalWalletPasswordNetwork } from '@/util/universalWalletPassphrase';
 import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSends';
 import type { SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
+import type { EvmInDoubtSend } from '@extension-base/api/evm/inDoubtSends';
+import type { TonPendingSends } from '@extension-base/api/ton/pendingSends';
+import type { IrohaPendingSends } from '@extension-base/api/iroha/pendingSends';
 import type { SigningRequestKind } from '@extension-base/services/request-service/signingRequestId';
 import type {
   SubstrateNetworkSnapshot,
@@ -51,6 +56,7 @@ import type {
 import type { BitcoinRecipientType } from '@/util/bitcoin';
 import type { LegacyExposureRecord } from '@extension-base/services/legacy-exposure-service';
 import type { SoraDisclaimerAcceptance } from '@/defi/soraDisclaimer';
+import type { SoraSubmissionProgress } from '@/sora/submission';
 import { type FinalEncryptedStructure as SoraFinalEncryptedStructure } from '@/sora/cosigner';
 
 type KeysWithDefinedValues<T> = {
@@ -144,6 +150,7 @@ export interface RequestAddressCreate {
 }
 
 export interface FetchBalanceRequest {
+  bitcoinRecoveryScan?: boolean;
   address: string;
   ethereumAddress?: string;
   bitcoinAddress?: string;
@@ -156,6 +163,7 @@ export interface FetchBalanceRequest {
 }
 
 export interface ResponseBalanceRequest {
+  bitcoinRecoveryIncluded?: boolean;
   network: NetworkName;
   balance: string;
   assetId: string;
@@ -286,6 +294,8 @@ export interface TonImportCandidateInfo extends TonImportChoice {
 }
 
 export interface BalanceJson {
+  /** Primary wallet address for background snapshots. Local updates can omit it. */
+  accountAddress?: string;
   reset?: boolean;
   details: TokenGroup[];
   scanStates?: Record<NetworkName, NetworkScanState>;
@@ -386,7 +396,28 @@ export type FetchBalancePayload = {
 
 export type BaseRequestSign = object;
 
+/** A JSON-safe snapshot of the reviewed TON payment. All fields are compared again before signing. */
+export interface TonTransferPlan {
+  tonSender?: string;
+  networkKey: string;
+  from: string;
+  account: string;
+  to: string;
+  assetId: string;
+  nativeId: string;
+  kind: 'native' | 'jetton';
+  wallet: string | null;
+  precision: number;
+  amount: string;
+  units: string;
+  fee: string;
+}
+
 export interface RequestCheckTransfer extends BaseRequestSign {
+  approvedEvmAsset?: import('@extension-base/api/evm/assetReview').EvmAssetReview;
+  tonTransferPlan?: TonTransferPlan;
+  /** The TON address reviewed for a universal wallet whose primary address is on a different chain. */
+  tonSender?: string;
   approvedMaxFee?: string;
   sendMax?: boolean;
   networkKey: NetworkName;
@@ -398,6 +429,7 @@ export interface RequestCheckTransfer extends BaseRequestSign {
   bitcoinFeeRateSatPerVbyte?: number;
   bitcoinFeeTargetBlocks?: number;
   bitcoinIncludeUnconfirmed?: boolean;
+  bitcoinIncludeWrapped?: boolean;
   bitcoinMaxInputs?: number;
   bitcoinSelectedOutpoints?: Array<{
     txid: string;
@@ -405,6 +437,7 @@ export interface RequestCheckTransfer extends BaseRequestSign {
   }>;
   /** Priority fee quoted on the Send screen; the send never pays more. */
   solanaComputeUnitPriceMicroLamports?: number;
+  solanaTokenPlan?: SolanaTokenPlan;
 }
 
 export interface RequestCheckCrossChain extends BaseRequestSign {
@@ -426,6 +459,7 @@ export interface RequestCheckCrossChain extends BaseRequestSign {
 }
 
 export interface ResponseBitcoinTransferQuote {
+  includesWrapped?: boolean;
   /** Unconfirmed incoming BTC that becomes spendable once confirmed. */
   awaitingConfirmation: string;
   fee: string;
@@ -449,7 +483,21 @@ export interface ResponseBitcoinTransferQuote {
   vsize?: number;
 }
 
+export interface SolanaTokenPlan {
+  owner: string;
+  decimals: number;
+  destinationOwner: string;
+  mint: string;
+  program: string;
+  recipient: string;
+  destination: string;
+  /** Decimal display amounts. Recomputed from live accounts before signing. */
+  debits: { address: string; amount: string }[];
+}
+
 export interface ResponseSolanaTransferQuote {
+  tokenPlan?: SolanaTokenPlan;
+  tokenSourceLimitReached?: boolean;
   /** One-time deposit that creates the recipient's token account, in SOL. */
   accountCreationDeposit: string;
   baseFee: string;
@@ -464,12 +512,34 @@ export interface ResponseSolanaTransferQuote {
 }
 
 export interface ResponseCheckTransfer {
+  tonTransferPlan?: TonTransferPlan;
   estimateFee?: string;
   maxAmount?: string;
   destEstimateFee: '0';
   errors?: BasicTxError[];
   bitcoin?: ResponseBitcoinTransferQuote;
   solana?: ResponseSolanaTransferQuote;
+}
+
+/**
+ * Cancels the account's EVM send on the network whose outcome is unknown (`api/evm/inDoubtSends.ts`). Only the account
+ * and the network: the background signs the cancel of its own record, never a hash or a call from the page.
+ */
+export interface RequestEvmCancelPreviousSend {
+  /** The EVM account. */
+  address: string;
+  networkKey: NetworkName;
+  /** The fee the user approved for the cancel, in the native coin. Required to cancel; not read by the quote. */
+  approvedMaxFee?: string;
+}
+
+/** The most the cancel would pay in network fees, in the native coin, or why there is none to sign. */
+export interface ResponseCheckEvmCancel {
+  fee?: string;
+  errors: BasicTxError[];
+  /** The earlier send whose outcome the network cannot say, for the user to look up. */
+  outcome?: 'unknown';
+  transactionHash?: string;
 }
 
 export interface ResponseCheckCrossChain {
@@ -520,13 +590,19 @@ export type ActivityRequestSign<T extends BaseRequestSign> = T & {
   isMobile: boolean;
 };
 
+export type SwapProgress = 'quote' | 'fee' | 'balances' | 'signing' | SoraSubmissionProgress;
+
 export interface ResponseMakeSwap extends BasicTxResponse {
+  swapReceiptGenesis?: string;
+  previousSwap?: 'pending' | 'review';
   status: boolean;
 }
 
 export type ExternalRequestSign<T extends BaseRequestSign> = Omit<T, 'password'>;
 
-export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap> {
+export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap>, Pick<SwapOptions, 'assetA' | 'assetB'> {
+  walletAddress: string;
+  approvedMaxFee: string;
   disclaimerAccepted: boolean;
   feeSymbol?: string;
 }
@@ -534,8 +610,10 @@ export interface RequestSwap extends ActivityRequestSign<RequestCheckSwap> {
 export type RequestTransfer = ActivityRequestSign<RequestCheckTransfer>;
 
 export type RequestCrossChain = ActivityRequestSign<RequestCheckCrossChain>;
-export type RequestNftTransfer = ActivityRequestSign<NftTx>;
+export type RequestNftTransfer = ActivityRequestSign<NftSendTx>;
 export type ResponseNftTransfer = {
+  outcome?: 'unknown';
+  transactionHash?: string;
   errors: Array<BasicTxError>;
   hash?: string;
   status: boolean;
@@ -574,6 +652,7 @@ export interface RequestAccountValidate {
 }
 
 export interface RequestGetHistory {
+  includeStatus?: boolean;
   address?: string;
   network: NetworkName;
 }
@@ -680,6 +759,7 @@ export interface ResponseRecoverAccountWithPhrase {
 
 /** A phrase about to be imported: its no-password Universal Wallet addresses are checked for funds. */
 export interface RequestUniversalWalletPasswordDiscovery {
+  skipLegacyIroha?: boolean;
   mnemonic: string;
 }
 
@@ -841,6 +921,7 @@ export interface RequestSigningCancel {
 }
 
 export interface RequestTonConnectApprove {
+  network?: TonConnectNetwork;
   id: string;
   address: string;
 }
@@ -871,15 +952,20 @@ export type ResponseTypes = {
 
 export type ResponseType<TMessageType extends MessageTypes> = RequestSignatures[TMessageType][1];
 
-interface TransportResponseMessageSub<TMessageType extends MessageTypesWithSubscriptions> {
+/** A failed request. A site also gets the code and the data of its error (`siteError`). */
+interface TransportError {
   error?: string;
+  code?: number;
+  data?: unknown;
+}
+
+interface TransportResponseMessageSub<TMessageType extends MessageTypesWithSubscriptions> extends TransportError {
   id: string;
   response?: ResponseTypes[TMessageType];
   subscription?: SubscriptionMessageTypes[TMessageType];
 }
 
-interface TransportResponseMessageNoSub<TMessageType extends MessageTypesWithNoSubscriptions> {
-  error?: string;
+interface TransportResponseMessageNoSub<TMessageType extends MessageTypesWithNoSubscriptions> extends TransportError {
   id: string;
   response?: ResponseTypes[TMessageType];
 }
@@ -1021,6 +1107,7 @@ export type Address = {
 export type AddressBook = Record<NetworkName, Address>;
 
 export type IState = {
+  [key: `bitcoinBip49:${string}`]: unknown;
   registry: TypeRegistry;
   metaStore: MetadataStore;
   authUrls: AuthUrls;
@@ -1045,7 +1132,16 @@ export type IState = {
   dappSigningKillSwitch: DappSigningKillSwitchState;
   bitcoinPendingSends: BitcoinPendingSend[];
   solanaPendingSends: SolanaPendingSend[];
+  /** EVM sends whose outcome is not known yet (`api/evm/inDoubtSends.ts`). */
+  evmInDoubtSends: EvmInDoubtSend[];
+  pendingSoraSwaps?: Record<string, import('@extension-base/stores/SoraSwapJournal').SoraSwapRecord>;
   crossChainSendsInDoubt: CrossChainSendRecords;
+  /** TON wallet messages whose broadcast may have reached the network, by network and wallet. */
+  tonSendsInDoubt: TonPendingSends;
+  /** Iroha transfers whose outcome no page has shown yet, by network and account. */
+  irohaSendsInDoubt: IrohaPendingSends;
+  /** HASHI (SORA ↔ Ethereum) transfers, followed until both chains settle them. */
+  hashiTransfers: HashiTransferRecords;
   soraDisclaimerAcceptance: SoraDisclaimerAcceptance;
   legacyExposure: LegacyExposureRecord;
   /** Written by 3.0.3-3.0.5 only. Read once for the security notice and never written. */

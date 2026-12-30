@@ -3,6 +3,7 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   SPL_TOKEN_PROGRAM_ADDRESS,
   SYSTEM_PROGRAM_ADDRESS,
+  TOKEN_2022_PROGRAM_ADDRESS,
   createSolanaSplTokenTransferTransaction,
   createSolanaSystemTransferTransaction,
   deriveAssociatedTokenAddress,
@@ -160,6 +161,22 @@ function createClient({
 } = {}): SolanaTransferClient {
   return {
     getAccountInfo: vi.fn(async (address: string) => (accounts[address] ?? null) as never),
+    getMultipleAccounts: vi.fn(async (addresses: string[]) => {
+      const live: Record<string, unknown> = {
+        [tokenMint]: {
+          ...SYSTEM_ACCOUNT, owner: SPL_TOKEN_PROGRAM_ADDRESS, space: 82,
+          data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } },
+        },
+        [sourceTokenAccount]: {
+          ...SYSTEM_ACCOUNT, owner: SPL_TOKEN_PROGRAM_ADDRESS, space: 165,
+          data: { parsed: { type: 'account', info: {
+            mint: tokenMint, owner: solanaAddress, state: 'initialized', tokenAmount: { decimals: 6, amount: '100000000' },
+          } } },
+        },
+        ...accounts,
+      };
+      return addresses.map(address => (live[address] ?? null) as never);
+    }),
     getBalance: vi.fn(async () => balanceLamports),
     getFeeForMessage: vi.fn(async () => ({ context: { slot: 124 }, value: feeLamports })),
     getLatestBlockhash: vi.fn(async () => ({
@@ -187,6 +204,7 @@ const memoryPendingStore = () => {
 
   return {
     list: vi.fn(async () => records as never[]),
+    refuse: vi.fn(async () => {}),
     remove: vi.fn(async (signatures: string[]) => {
       records = records.filter(({ signature }) => !signatures.includes(signature));
     }),
@@ -347,10 +365,8 @@ describe('background Solana transfer adapter', () => {
     expect(getSolanaRpcUrls(mainnet)).toEqual([
       'https://provider.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrls(devnet)).toEqual(['https://node.solana.example', 'https://api.devnet.solana.com']);
     expect(getSolanaRpcUrls(mainnet).some((url) => url.includes('si.soramitsu.io'))).toBe(false);
@@ -372,10 +388,8 @@ describe('background Solana transfer adapter', () => {
       chosen,
       'https://first.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrl(stored)).toBe(chosen);
   });
@@ -390,10 +404,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(deleted)).toEqual([
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     // A registry node the user picked is listed, so it is still tried first.
     expect(getSolanaRpcUrls(registry)[0]).toBe('https://node.solana.example');
@@ -412,10 +424,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(network)).toEqual([
       'http://localhost:8899',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
   });
 
@@ -535,7 +545,10 @@ describe('background Solana transfer adapter', () => {
       accounts: {
         [recipient]: SYSTEM_ACCOUNT,
         [recipientTokenAccount]: {
-          data: { parsed: { info: { mint: tokenMint, owner: recipient, state: 'initialized' }, type: 'account' } },
+          data: { parsed: { info: {
+            mint: tokenMint, owner: recipient, state: 'initialized', tokenAmount: { decimals: 6, amount: '0' },
+          }, type: 'account' } },
+          space: 165,
           executable: false,
           lamports: 2_039_280,
           owner: SPL_TOKEN_PROGRAM_ADDRESS,
@@ -592,6 +605,37 @@ describe('background Solana transfer adapter', () => {
       solanaNetworks: ['Solana'],
       walletEcosystem: WalletEcosystem.Solana,
     });
+  });
+
+  it('revalidates a plain Token-2022 mint and account, then signs TransferChecked with the correct rent and program', async () => {
+    const owner = TOKEN_2022_PROGRAM_ADDRESS;
+    const state = createState({ tokenBalance: standardSolanaTokenBalance({ solanaTokenProgram: 'token-2022', solanaTokenProgramId: owner }) });
+    const mint = { ...SYSTEM_ACCOUNT, owner, space: 82, data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } } };
+    const info = { mint: tokenMint, owner: solanaAddress, state: 'initialized', tokenAmount: { decimals: 6, amount: '100000000' },
+      extensions: [{ extension: 'immutableOwner' }] };
+    const source = { ...SYSTEM_ACCOUNT, owner, space: 170, data: { parsed: { type: 'account', info } } };
+    const accounts = { [recipient]: SYSTEM_ACCOUNT, [tokenMint]: mint, [sourceTokenAccount]: source };
+    const client = createClient({ accounts });
+    const prepared = await prepareSolanaTransferForTest(tokenTransferParams(state), client);
+    expect(client.getMinimumBalanceForRentExemption).toHaveBeenCalledWith(170);
+    expect(prepared.token?.tokenProgramId).toBe(owner);
+    const { parsed } = parseCompiledInstructions(prepared.unsignedTransaction);
+    expect(parsed.accountKeys).toContain(owner);
+    expect(parsed.accountKeys).toContain(deriveAssociatedTokenAddress({ mint: tokenMint, tokenProgramId: owner, owner: recipient }));
+    const destination = deriveAssociatedTokenAddress({ mint: tokenMint, tokenProgramId: owner, owner: recipient });
+    const existing = { ...source, data: { parsed: { type: 'account', info: { ...info, owner: recipient } } } };
+    await expect(estimateSolanaTransferFee(tokenTransferParams(state), createClient({ accounts: { ...accounts, [destination]: existing } }))).resolves.toBe('0.000005');
+    for (const change of [
+      { [tokenMint]: { ...mint, space: 278 } },
+      { [tokenMint]: { ...mint, owner: SPL_TOKEN_PROGRAM_ADDRESS } },
+      { [tokenMint]: { ...mint, data: { parsed: { type: 'mint', info: { ...mint.data.parsed.info, extensions: [{ extension: 'transferHook' }] } } } } },
+      { [sourceTokenAccount]: { ...source, data: { parsed: { type: 'account', info: { ...info, owner: recipient } } } } },
+      { [sourceTokenAccount]: { ...source, space: 165 } },
+      { [sourceTokenAccount]: { ...source, data: { parsed: { type: 'account', info: { ...info, state: 'frozen' } } } } },
+      { [destination]: { ...existing, space: 190 } },
+    ]) {
+      await expect(prepareSolanaTransferForTest(tokenTransferParams(state), createClient({ accounts: { ...accounts, ...change } }))).rejects.toThrow();
+    }
   });
 
   it('fails closed before RPC when SPL token metadata is unsupported or incomplete', async () => {

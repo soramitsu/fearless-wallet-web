@@ -87,7 +87,7 @@ import SelectAuthAccountForm from '@/screens/extension-ui/authorize/SelectAuthAc
 import { useExtensionStore } from '@/stores/extension';
 import { useAccountsStore } from '@/stores/accounts';
 import { WalletEcosystem } from '@/interfaces';
-import { encodeIrohaI105Address } from '@/util/iroha';
+import { encodeIrohaI105Address, irohaAddressPublicKey } from '@/util/iroha';
 import { siteMayConnectRecoveryWallets } from '@/util/walletRecoveryPolicy';
 import { isRecoveryOnlyWallet } from '@/util/walletSecurity';
 import { legacyWalletUpgradeMessages } from '@/locales/legacyWalletUpgrade';
@@ -274,7 +274,11 @@ const resolveIrohaAuthAddress = (
   { address, irohaAddress, irohaPublicKeyHex, walletEcosystem }: AccountJson,
   allowed: Set<string>
 ): string | undefined => {
-  const candidates = [irohaAddress, address, ...deriveIrohaAddresses(irohaPublicKeyHex)].filter(
+  const candidates = [
+    irohaAddress,
+    address,
+    ...deriveIrohaAddresses(irohaPublicKeyHex || irohaAddressPublicKey(irohaAddress) || irohaAddressPublicKey(address)),
+  ].filter(
     (value): value is string => !!value
   );
 

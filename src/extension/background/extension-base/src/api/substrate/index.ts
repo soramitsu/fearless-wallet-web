@@ -29,9 +29,21 @@ export function getAssetOptions(assetId: string, assetsMap: Asset[]) {
   return { Token: symbol.toUpperCase() };
 }
 
+// Decimal notation, as typed or as a number prints itself. BigNumber also reads hex, octal and binary ('0x10' is 16)
+// and a leading '+', none of which is an amount a person typed and reviewed.
+const DECIMAL_AMOUNT = /^-?(?:\d+\.?\d*|\.\d+)(?:e[+-]?\d+)?$/i;
+
 export function getPrecisionValue(_amount: string | undefined, precision: number): string {
   const amount = _amount === '' || _amount === undefined ? '0' : _amount;
+  if (!DECIMAL_AMOUNT.test(String(amount))) throw new Error('amount_not_payable');
   const amountFP = new FPNumber(amount, precision);
+  // A payment amount is a finite number of at least 0. A negative one would encode as an unrelated compact integer.
+  if (!amountFP.value.isFinite() || amountFP.value.isNegative()) throw new Error('amount_not_payable');
+  const units = amountFP.toCodecString();
 
-  return amountFP.toCodecString();
+  // FPNumber rounds down to the asset's precision. A payment must carry the amount that was typed and reviewed, so
+  // digits the asset cannot hold are refused rather than dropped: 0.0000009 at precision 6 would otherwise sign 0.
+  if (!amountFP.value.isEqualTo(amount)) throw new Error('amount_exceeds_asset_precision');
+
+  return units;
 }

@@ -104,7 +104,7 @@ export type AvailableNftResponse = {
 export type NftState = Record<string, NftCollection>;
 export type ChainNftState = Record<string, NftState>;
 
-export type AvailableNftState = Record<string, { collection: FearlessNft[]; pageKey?: string }>;
+export type AvailableNftState = Record<string, { collection: FearlessNft[]; pageKey?: string; excludedIds?: string[] }>;
 
 export type NftTx = {
   type: string;
@@ -113,6 +113,12 @@ export type NftTx = {
   from: string;
   network: string;
   tokenId: string;
+};
+
+export type NftSendTx = NftTx & {
+  walletAddress: string;
+  chainId: string;
+  approvedMaxFee: string;
 };
 
 export type CheckNftResponse = {

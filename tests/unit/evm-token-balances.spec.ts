@@ -426,6 +426,48 @@ describe('ERC-20 tokens outside the registry', () => {
     expect(restarted.found(UNI)).toMatchObject({ total: '6.0' });
   });
 
+  it.each(['tokenList', 'registry'])('discards amounts restored at a different precision from %s', async (source) => {
+    const id = UNI.toLowerCase();
+    const network = ethereum([{ id, symbol: 'uni', name: 'uniswap', precision: 6, priceId: 'uniswap' } as NetworkJson['assets'][number]]);
+    const stored = storageOf({
+      assetBalances: { [WALLET]: { [UNI_KEY]: { chain: 'Ethereum', id, name: 'Ethereum', symbol: 'UNI',
+        precision: 18, type: 'erc20', icon: '', total: '5.0', transferable: '5.0', state: APIItemState.READY,
+        assetMetadataSource: source, timestamp: 123 } } },
+    });
+    const wallet = walletWith({ network, stored });
+
+    await wallet.balanceService.hydrateBalanceStorage([WALLET]);
+    const pending = wallet.balances().find((row) => row.id === id);
+
+    expect(pending).toMatchObject({ precision: 6, state: APIItemState.PENDING });
+    expect(pending?.transferable).toBeUndefined();
+    expect(pending?.total).toBeUndefined();
+    expect(pending?.timestamp).toBeUndefined();
+    answerAsTheNodeDoes(chainOf({ [UNI]: 2500000n }));
+    await wallet.read();
+    expect(wallet.balances().find((row) => row.id === id)).toMatchObject({ precision: 6, transferable: '2.5', state: APIItemState.READY });
+  });
+
+  it('replaces discovered units on live adoption before applying a new balance', async () => {
+    const chain = chainOf({ [UNI]: 5n * E18 });
+    answerAsTheNodeDoes(chain);
+    const wallet = walletWith();
+
+    await wallet.read();
+    const asset = { id: UNI.toLowerCase(), symbol: 'uni', name: 'uniswap', precision: 6, priceId: 'uniswap' } as NetworkJson['assets'][number];
+
+    wallet.network.assets.push(asset);
+    wallet.balanceService.adoptEvmTokenAsRegistryAsset('Ethereum', asset, WALLET);
+    const pending = wallet.balances().find((row) => row.id === asset.id);
+
+    expect(pending?.precision).toBe(6);
+    expect(pending?.transferable).toBeUndefined();
+    chain.holdings[asset.id] = 2500000n;
+    later(REFRESH_TIME);
+    await wallet.read();
+    expect(wallet.balances().find((row) => row.id === asset.id)).toMatchObject({ precision: 6, transferable: '2.5' });
+  });
+
   it('become the registry asset, verified, once the registry lists them', async () => {
     const chain = chainOf({ [UNI]: 5n * E18 });
     answerAsTheNodeDoes(chain);

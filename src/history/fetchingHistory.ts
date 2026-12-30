@@ -1,11 +1,15 @@
 import axios from 'axios';
-import { formatEther, formatUnits } from 'ethers';
+import { formatEther } from 'ethers';
 import {
   SolanaIndexerClient,
   type SolanaWalletTransactionRecord,
 } from '@extension-base/services/solana-indexer-service';
 import { BitcoinEsploraClient, type BitcoinEsploraTransaction } from '@extension-base/services/bitcoin-indexer-service';
 import { IrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
+import { isSoraPage } from './accountHistory';
+import { fetchBlockscoutHistory, fetchVicscanHistory } from './evmExplorerHistory';
+import { etherscanStatus, evmQuantity } from './evmHistory';
+import { fetchSolanaRpcHistory } from './solanaRpcHistory';
 import { dataApiRequestConfig, getEthereumExplorerApiKey, oklinkApiHeaders } from './dataApiPolicy';
 import type {
   SubqueryHistory,
@@ -20,8 +24,8 @@ import type {
   X1HistoryElement,
   ZetaHistory,
 } from '@/interfaces';
-import { FPNumber } from '@/sora/number';
-import { isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
+import { includesWrappedBitcoin } from '@/util/bitcoinRecovery';
+import { bitcoinAddressKey, isBitcoinAddress, isBitcoinScanAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import BaseApi from '@/util/BaseApi';
 import { SEC1 } from '@/consts/time';
 import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
@@ -56,7 +60,6 @@ const IROHA_MOVEMENT_FIELDS = [
   'amount',
   'asset_definition_id',
   'block_height',
-  'counterparty_account_id',
   'direction',
   'movement_index',
   'result_ok',
@@ -75,40 +78,53 @@ async function fetchSubqueryHistory(
   pageSize = 100,
   cursor: string | null = null
 ): Promise<SubqueryHistory> {
-  const res = await axios
-    .post(url, { query: computedSubqueryRequest(cursor, pageSize, address) }, dataApiRequestConfig(url))
-    .catch((e) => console.info(e));
+  const response = await axios.post(url, { query: computedSubqueryRequest(cursor, pageSize, address) }, dataApiRequestConfig(url));
+  const page = response.data?.data?.historyElements;
+  if (response.data?.errors?.length || !Array.isArray(page?.nodes) || !page.pageInfo) {
+    throw new Error('invalid_subquery_history');
+  }
+  return page;
+}
 
-  if (res && res.data) return res.data?.historyElements;
-
-  return { nodes: [], timestamp: Date.now(), pageInfo: { startCursor: '0', endCursor: '0' } };
+async function fetchSoraSubqueryHistory(
+  url: string,
+  address: string,
+  networkChainId?: string
+): Promise<SoraHistoryElement[] | undefined> {
+  const response = await axios.post(url, {
+    query: `query WalletHistory($address: String!) {
+      _health { genesisHash workerReady latestIndexedAt }
+      historyElements(first: 100, orderBy: TIMESTAMP_DESC, filter: { address: { equalTo: $address } }) {
+        nodes { id timestamp address blockHash blockHeight networkFee module method dataFrom dataTo data execution }
+      }
+    }`,
+    variables: { address },
+  }, dataApiRequestConfig(url));
+  const { _health: health, historyElements } = response.data?.data ?? {};
+  if (response.data?.errors?.length || !networkChainId || health?.genesisHash !== `0x${networkChainId}` ||
+      health.workerReady !== true || !Number.isFinite(health.latestIndexedAt) ||
+      Math.abs(Date.now() - health.latestIndexedAt * 1000) > 3_600_000 ||
+      !isSoraPage(historyElements?.nodes, address)) return undefined;
+  return historyElements.nodes;
 }
 
 async function fetchGiantsquidHistory(url: string, address: string): Promise<GiantsquidHistoryItem[]> {
-  const {
-    data: { data },
-  } = await axios.post(url, { query: computedGiantSquidRequest(address) }, dataApiRequestConfig(url)).catch(() => {
-    return {
-      data: { transfers: [] },
-    };
-  });
-
-  return data?.transfers;
+  const { data } = await axios.post(url, { query: computedGiantSquidRequest(address) }, dataApiRequestConfig(url));
+  if (data.errors?.length || !Array.isArray(data.data?.transfers)) throw new Error('invalid_giantsquid_history');
+  return data.data.transfers;
 }
 
 async function fetchSubsquidHistory(url: string, address: string): Promise<HistoryElement[]> {
-  const {
-    data: { data },
-  } = await axios.post(url, { query: computedSubsquidRequest(address) }, dataApiRequestConfig(url)).catch(() => {
-    return {
-      data: { historyElements: [], timestamp: Date.now() },
-    };
-  });
-
-  return data?.historyElements;
+  const { data } = await axios.post(url, { query: computedSubsquidRequest(address) }, dataApiRequestConfig(url));
+  if (data.errors?.length || !Array.isArray(data.data?.historyElements)) throw new Error('invalid_subsquid_history');
+  return data.data.historyElements;
 }
 
 async function fetchEthereumHistory(url: string, address: string, contractAddress?: string): Promise<HistoryElement[]> {
+  const account = /^0x[0-9a-f]{40}$/i;
+  if (!account.test(address) || (contractAddress !== undefined && !account.test(contractAddress))) {
+    throw new Error('invalid_explorer_account');
+  }
   const abort = new AbortController();
   const signal = abort.signal;
   const apikey = getEthereumExplorerApiKey(url);
@@ -140,19 +156,29 @@ async function fetchEthereumHistory(url: string, address: string, contractAddres
 
   return res.data.result.map((row, index) => {
     const { timeStamp, value: amount, gasUsed: fee, gasPrice, from, to, hash, isError, txreceipt_status } = row;
-    const calcFee = new FPNumber(formatUnits(fee, 'gwei'))
-      .mul(new FPNumber(formatUnits(gasPrice, 'gwei')))
-      .toCodecString();
+    const timestamp = Number(timeStamp) * SEC1;
+    if (
+      typeof hash !== 'string' || !/^0x[0-9a-f]{64}$/i.test(hash) ||
+      typeof timeStamp !== 'string' || !/^\d+$/.test(timeStamp) ||
+      !Number.isSafeInteger(timestamp) || timestamp <= 0 ||
+      typeof from !== 'string' || typeof to !== 'string' ||
+      !account.test(from) || (to !== '' && !account.test(to)) ||
+      (from.toLowerCase() !== address.toLowerCase() && to.toLowerCase() !== address.toLowerCase()) ||
+      (contractAddress !== undefined && row.contractAddress.toLowerCase() !== contractAddress.toLowerCase())
+    ) {
+      throw new Error('invalid_explorer_transaction');
+    }
+    const calcFee = evmQuantity(fee) * evmQuantity(gasPrice);
+    if (calcFee >= 1n << 256n) throw new Error('invalid_explorer_fee');
 
     return {
       address,
       id: String(index),
-      timestamp: (+timeStamp * SEC1).toString(),
-      // A transaction that reverted is listed too: it paid its fee and moved nothing.
-      success: (isError ?? '0') === '0' && txreceipt_status !== '0',
+      timestamp: String(timestamp),
+      success: etherscanStatus(contractAddress !== undefined, isError, txreceipt_status),
       blockHash: hash,
       transfer: {
-        amount,
+        amount: evmQuantity(amount).toString(),
         fee: formatEther(calcFee),
         from,
         to,
@@ -188,13 +214,10 @@ export async function fetchX1History(url: string, address: string): Promise<Hist
 }
 
 async function fetchSoraHistory(url: string, address: string) {
-  const {
-    data: { data },
-  } = await axios.post<{ data: { historyElements: SoraHistoryElement[] } }>(url, {
-    query: computedSoraRequest(address),
-  }, dataApiRequestConfig(url));
-
-  return data?.historyElements;
+  const { data } = await axios.post(url, { query: computedSoraRequest(address) }, dataApiRequestConfig(url));
+  const rows = data?.data?.historyElements;
+  if (data?.errors?.length || !isSoraPage(rows, address)) return undefined;
+  return rows;
 }
 
 async function fetchZetaHistory(url: string, address: string) {
@@ -227,11 +250,13 @@ async function fetchSolanaHistory(
   assetId: string,
   isUtility: boolean
 ): Promise<HistoryElement[]> {
-  const client = new SolanaIndexerClient(url);
+  const signal = AbortSignal.timeout(8_000);
+  const client = new SolanaIndexerClient(url, (input, init) => fetch(input, { ...init, signal }));
 
   await client.verifyServiceInfo();
 
-  const { transactions } = await client.getTransactions(address, { limit: 100 });
+  const { transactions, wallet } = await client.getTransactions(address, { limit: 100 });
+  if (wallet !== address || !Array.isArray(transactions)) throw new Error('invalid_solana_indexer_history');
 
   return transactions.reduce<HistoryElement[]>((result, transaction) => {
     const historyElement = toSolanaHistoryElement(transaction, address, assetId, isUtility);
@@ -327,14 +352,20 @@ async function fetchBitcoinHistory(
   if (!isUtility || assetId !== 'BTC') return [];
 
   const network = getBitcoinNetworkKind(networkName);
-  const normalizedAddresses = Array.from(new Set(addresses.map((address) => address.toLowerCase())));
-
-  if (!normalizedAddresses.length || normalizedAddresses.some((address) => !isBitcoinAddress(address, network)))
-    return [];
-  if (normalizedAddresses.length > 2_000) throw new Error('too_many_bitcoin_history_addresses');
+  if (!addresses.length || !isBitcoinAddress(addresses[0], network)) return [];
+  if (addresses.some((address) => !isBitcoinScanAddress(address, network))) return [];
+  const unique = Array.from(new Set(addresses.map(bitcoinAddressKey)));
+  const native = unique.filter((address) => isBitcoinAddress(address, network));
+  if (native.length > 2_000 || unique.length - native.length > 2_000) {
+    throw new Error('too_many_bitcoin_history_addresses');
+  }
+  // Cached discovery can outlive a change of preference.
+  const includeWrapped = unique.length !== native.length && await includesWrappedBitcoin(addresses[0]);
+  const normalizedAddresses = includeWrapped ? unique : native;
 
   const client = new BitcoinEsploraClient({ baseUrl: url, network, failover: { rounds: 3 } });
   const transactionPages = await fetchBitcoinAddressTransactionPages(client, normalizedAddresses);
+  if (includeWrapped && !await includesWrappedBitcoin(addresses[0])) throw new Error('bitcoin_scan_preference_changed');
   // Unconfirmed transactions have no block time yet but are the newest, so they lead the list.
   const sortTime = (transaction: BitcoinEsploraTransaction) => transaction.status.block_time ?? Number.MAX_SAFE_INTEGER;
   const transactions = Array.from(
@@ -356,7 +387,7 @@ async function fetchBitcoinHistory(
   ).sort((left, right) => sortTime(right) - sortTime(left));
 
   return transactions.reduce<HistoryElement[]>((result, transaction) => {
-    const historyElement = toBitcoinHistoryElement(transaction, normalizedAddresses);
+    const historyElement = toBitcoinHistoryElement(transaction, unique);
 
     if (historyElement) result.push(historyElement);
 
@@ -374,7 +405,7 @@ async function fetchBitcoinAddressTransactionPages(
     const batch = addresses.slice(offset, offset + BITCOIN_HISTORY_ADDRESS_CONCURRENCY);
 
     transactionPages.push(
-      ...(await Promise.all(batch.map((address) => fetchBitcoinTransactionPages(client, address))))
+      ...(await Promise.all(batch.map((address) => fetchBitcoinTransactionPages(client, address, addresses[0]))))
     );
   }
 
@@ -383,7 +414,8 @@ async function fetchBitcoinAddressTransactionPages(
 
 async function fetchBitcoinTransactionPages(
   client: BitcoinEsploraClient,
-  address: string
+  address: string,
+  primary: string
 ): Promise<BitcoinEsploraTransaction[]> {
   const transactions: BitcoinEsploraTransaction[] = [];
   const seenTxids = new Set<string>();
@@ -391,6 +423,7 @@ async function fetchBitcoinTransactionPages(
   let lastSeenTxid: string | null = null;
 
   for (let pageIndex = 0; pageIndex < BITCOIN_HISTORY_MAX_PAGES; pageIndex++) {
+    if (!isBitcoinAddress(address) && !(await includesWrappedBitcoin(primary))) throw new Error('bitcoin_scan_preference_changed');
     const page = await client.getTransactions(address, lastSeenTxid ? { lastSeenTxid } : undefined);
 
     if (page.length === 0) break;
@@ -405,9 +438,12 @@ async function fetchBitcoinTransactionPages(
       hasNewTransaction = true;
     });
 
-    if (page.length < BITCOIN_ESPLORA_HISTORY_PAGE_SIZE) break;
+    // Esplora includes mempool entries in addition to the first 25 confirmed
+    // transactions. Only the confirmed entries count toward the chain cursor.
+    const confirmed = page.filter(({ status }) => status.confirmed);
+    if (confirmed.length < BITCOIN_ESPLORA_HISTORY_PAGE_SIZE) break;
 
-    const nextCursor = page[page.length - 1]?.txid ?? null;
+    const nextCursor = confirmed.at(-1)?.txid ?? null;
 
     if (!nextCursor || seenCursors.has(nextCursor) || nextCursor === lastSeenTxid || !hasNewTransaction) break;
 
@@ -423,11 +459,11 @@ function toBitcoinHistoryElement(
   addresses: readonly string[]
 ): HistoryElement | null {
   const address = addresses[0];
-  const walletAddresses = new Set(addresses.map((walletAddress) => walletAddress.toLowerCase()));
+  const walletAddresses = new Set(addresses.map(bitcoinAddressKey));
   const inputs = getBitcoinInputPrevouts(transaction);
   const outputs = getBitcoinOutputs(transaction);
-  const sent = sumBitcoinValues(inputs, ({ address }) => walletAddresses.has(address.toLowerCase()));
-  const received = sumBitcoinValues(outputs, ({ address }) => walletAddresses.has(address.toLowerCase()));
+  const sent = sumBitcoinValues(inputs, ({ address }) => walletAddresses.has(bitcoinAddressKey(address)));
+  const received = sumBitcoinValues(outputs, ({ address }) => walletAddresses.has(bitcoinAddressKey(address)));
 
   if (sent === null || received === null || (sent === 0 && received === 0)) return null;
 
@@ -438,8 +474,8 @@ function toBitcoinHistoryElement(
   if (!Number.isSafeInteger(fee) || fee < 0 || !Number.isSafeInteger(amount) || amount <= 0) return null;
 
   const counterparty = isOutgoing
-    ? outputs.find((output) => !walletAddresses.has(output.address.toLowerCase()) && output.value > 0)?.address
-    : inputs.find((input) => !walletAddresses.has(input.address.toLowerCase()) && input.value > 0)?.address;
+    ? outputs.find((output) => !walletAddresses.has(bitcoinAddressKey(output.address)) && output.value > 0)?.address
+    : inputs.find((input) => !walletAddresses.has(bitcoinAddressKey(input.address)) && input.value > 0)?.address;
 
   // A mempool transaction has no block yet: date it when it was seen rather than at the Unix epoch.
   const timestamp = transaction.status.block_time ?? Math.floor(Date.now() / SEC1);
@@ -450,7 +486,7 @@ function toBitcoinHistoryElement(
     blockHeight: transaction.status.block_height,
     extrinsicHash: transaction.txid,
     id: transaction.txid,
-    success: true,
+    success: transaction.status.confirmed ? true : null,
     timestamp: timestamp.toString(),
     transfer: {
       amount: amount.toString(),
@@ -512,7 +548,6 @@ function sumBitcoinValues(
 }
 
 async function fetchIrohaHistory(
-  url: string,
   address: string,
   chainId: string | undefined,
   assetId: string,
@@ -521,14 +556,12 @@ async function fetchIrohaHistory(
   if (!isUtility && !assetId) return [];
 
   const network = getIrohaNetworkKind(chainId);
-  const baseUrl = getIrohaHistoryBaseUrl(url, network);
-
-  if (!baseUrl) return [];
-
-  const client = new IrohaToriiWalletClient({ baseUrl, network });
+  const client = new IrohaToriiWalletClient({ network });
   const precision = await validateIrohaHistoryAssetDefinition(client, network, assetId, isUtility);
+  await client.verifyNetwork();
   const filter = `asset_definition_id = ${JSON.stringify(assetId)} and type = "TRANSFER"`;
   const history: HistoryElement[] = [];
+  const chargedTransactions = new Set<string>();
   let cursor: string | undefined;
 
   // Movements arrive newest first; anything beyond the page bound is not shown.
@@ -540,7 +573,7 @@ async function fetchIrohaHistory(
     });
 
     for (const item of body.items) {
-      const element = toIrohaMovementHistoryElement(item, address, assetId, precision, network);
+      const element = toIrohaMovementHistoryElement(item, address, assetId, precision, network, chargedTransactions);
 
       if (element) history.push(element);
     }
@@ -561,10 +594,10 @@ async function validateIrohaHistoryAssetDefinition(
   assetId: string,
   isUtility: boolean
 ): Promise<number> {
-  const nativeAsset = network === 'taira' ? UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset : undefined;
+  const nativeAsset = UNIVERSAL_WALLET_IROHA_NETWORKS[network].nativeAsset;
 
-  if (network === 'taira' && isUtility && assetId !== nativeAsset?.id) {
-    throw new Error('iroha_taira_native_asset_id_mismatch');
+  if (isUtility && assetId !== nativeAsset.id) {
+    throw new Error(`iroha_${network}_native_asset_id_mismatch`);
   }
 
   const { body } = await client.getAssetDefinition<unknown>(assetId);
@@ -578,7 +611,7 @@ async function validateIrohaHistoryAssetDefinition(
     !Number.isInteger(scale) ||
     scale < 0 ||
     scale > MAX_IROHA_PRECISION ||
-    (nativeAsset?.id === assetId && scale !== nativeAsset.decimals)
+    (nativeAsset.id === assetId && scale !== nativeAsset.decimals)
   ) {
     throw new Error('iroha_asset_definition_mismatch');
   }
@@ -586,26 +619,69 @@ async function validateIrohaHistoryAssetDefinition(
   return scale;
 }
 
+// A transaction may produce several movement rows, including across pages.
+// Only a matching, settled native debit belongs in the sender's XOR total.
+function settledIrohaFee(
+  receipt: unknown,
+  account: string,
+  nativeAsset: { id: string; decimals: number },
+  hash: string,
+  height: number
+): string | null {
+  if (!isRecord(receipt) || receipt.version !== 2 || receipt.block_height !== height) return null;
+  const debit = receipt.debit_source;
+  const source = receipt.source_id;
+
+  if (!isRecord(debit) || debit.kind !== 'account' || debit.value !== account) return null;
+  if (receipt.fee_asset_id !== nativeAsset.id || source !== hash.toUpperCase()) return null;
+  if (receipt.program_revision != null || receipt.lease_id != null) return null;
+  const settlement = receipt.settlement;
+  if (!isRecord(settlement) || settlement.kind !== 'burn' || settlement.value != null) return null;
+
+  return normalizeIrohaAmount(receipt.fee_amount, nativeAsset.decimals);
+}
+
 // Torii reports each account movement once, already resolved to this account's side.
+function matchesIrohaBucket(value: unknown, assetId: string, account: string): boolean {
+  const bucket = `${assetId}#${account}`;
+
+  if (value === bucket) return true;
+  const prefix = `${bucket}#dataspace:`;
+  if (typeof value !== 'string' || !value.startsWith(prefix)) return false;
+  const scope = value.slice(prefix.length);
+
+  return /^(?:0|[1-9][0-9]{0,19})$/u.test(scope) && BigInt(scope) <= (1n << 64n) - 1n;
+}
+
 function toIrohaMovementHistoryElement(
   item: unknown,
   address: string,
   assetId: string,
   precision: number,
-  network: IrohaNetworkKind
+  network: IrohaNetworkKind,
+  chargedTransactions: Set<string>
 ): HistoryElement | null {
   if (!isRecord(item)) throw new Error('invalid_iroha_history_item');
   // Other movement kinds (for example RAW_ON_CHAIN rows without an amount) are not transfers.
   if (item.type !== 'TRANSFER' || item.asset_definition_id !== assetId) return null;
   if (!IROHA_MOVEMENT_FIELDS.every((key) => Object.hasOwn(item, key))) throw new Error('invalid_iroha_history_item');
   if (item.account_id !== address) throw new Error('invalid_iroha_history_account');
+  if (item.source !== 'transaction' || !matchesIrohaBucket(item.asset_id, assetId, address)) {
+    throw new Error('invalid_iroha_history_origin');
+  }
 
-  const counterparty = item.counterparty_account_id;
+  // Torii omits the counterparty for a movement within the same account.
+  const self = item.direction === 'self';
+  const counterparty = self ? address : item.counterparty_account_id;
+
+  if (self && item.counterparty_account_id != null && item.counterparty_account_id !== address) {
+    throw new Error('invalid_iroha_history_counterparty');
+  }
 
   if (typeof counterparty !== 'string' || !isIrohaI105Address(counterparty, network)) {
     throw new Error('invalid_iroha_history_counterparty');
   }
-  if (item.direction !== 'incoming' && item.direction !== 'outgoing') {
+  if (!self && (counterparty === address || (item.direction !== 'incoming' && item.direction !== 'outgoing'))) {
     throw new Error('invalid_iroha_history_direction');
   }
 
@@ -622,12 +698,21 @@ function toIrohaMovementHistoryElement(
     blockHeight < 1 ||
     movementIndex === undefined ||
     timestampMs === undefined ||
-    typeof item.result_ok !== 'boolean'
+    timestampMs < 1 ||
+    typeof item.result_ok !== 'boolean' ||
+    item.status !== (item.result_ok ? 'SUCCESS' : 'FAILED')
   ) {
     throw new Error('invalid_iroha_history_item');
   }
 
-  const outgoing = item.direction === 'outgoing';
+  const outgoing = self || item.direction === 'outgoing';
+  const nativeAsset = UNIVERSAL_WALLET_IROHA_NETWORKS[network].nativeAsset;
+  const fee =
+    item.result_ok && outgoing && assetId === nativeAsset.id && !chargedTransactions.has(hash)
+      ? settledIrohaFee(item.nexus_fee_receipt, address, nativeAsset, hash, blockHeight)
+      : null;
+
+  if (fee !== null) chargedTransactions.add(hash);
 
   return {
     address,
@@ -638,7 +723,7 @@ function toIrohaMovementHistoryElement(
     timestamp: Math.floor(timestampMs / SEC1).toString(),
     transfer: {
       amount,
-      fee: null,
+      fee,
       from: outgoing ? address : counterparty,
       to: outgoing ? counterparty : address,
     },
@@ -698,22 +783,16 @@ function getIrohaNetworkKind(chainId: string | undefined): IrohaNetworkKind {
   throw new Error(`unsupported_iroha_chain_id:${chainId ?? 'missing'}`);
 }
 
-function getIrohaHistoryBaseUrl(url: string, network: IrohaNetworkKind): string | null {
-  if (url.trim()) return url;
-
-  return UNIVERSAL_WALLET_IROHA_NETWORKS[network].toriiBaseUrl;
-}
-
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-async function retryTransientHistory<T>(load: () => Promise<T>): Promise<T> {
+async function retryTransientHistory<T>(load: () => Promise<T>, delays = TRANSIENT_HISTORY_RETRY_DELAYS_MS): Promise<T> {
   for (let attempt = 0; ; attempt += 1) {
     try {
       return await load();
     } catch (error) {
-      const delayMs = TRANSIENT_HISTORY_RETRY_DELAYS_MS[attempt];
+      const delayMs = delays[attempt];
 
       if (delayMs === undefined || !isTransientHistoryError(error)) throw error;
       await new Promise((resolve) => setTimeout(resolve, delayMs));
@@ -725,6 +804,8 @@ function isTransientHistoryError(error: unknown): boolean {
   // fetch rejects with a TypeError when the indexer cannot be reached at all.
   if (error instanceof TypeError) return true;
   if (!(error instanceof Error)) return false;
+
+  if (axios.isAxiosError(error) && ['ETIMEDOUT', 'ECONNABORTED', 'ERR_NETWORK'].includes(error.code ?? '')) return true;
 
   const { status } = error as Error & { status?: unknown };
 
@@ -741,7 +822,8 @@ export async function fetchHistory(
   assetId: string,
   isUtility: boolean,
   bitcoinAddresses?: readonly string[],
-  networkChainId?: string
+  networkChainId?: string,
+  solanaRpcUrls?: string[]
 ) {
   try {
     if (type === 'ton') {
@@ -750,13 +832,32 @@ export async function fetchHistory(
       return await getHistory(address, networkName);
     }
 
+    if (type === 'soraSubquery') return await fetchSoraSubqueryHistory(url, address, networkChainId);
+
     if (type === 'sora') return await fetchSoraHistory(url, address);
 
     if (type === 'oklink') return await fetchX1History(url, address);
 
+    if (type === 'blockscout') return await fetchBlockscoutHistory(url, address, isUtility ? undefined : assetId);
+    if (type === 'vicscan') return isUtility ? await fetchVicscanHistory(url, address) : undefined;
+
     if (type === 'zeta') return await fetchZetaHistory(url, address);
 
-    if (type === 'solana') return await retryTransientHistory(() => fetchSolanaHistory(url, address, assetId, isUtility));
+    if (type === 'solana') {
+      const legacyNetworks: Record<string, string> = { solana: 'solana:mainnet', 'solana devnet': 'solana:devnet' };
+      const kind = networkChainId || legacyNetworks[networkName.toLowerCase()];
+      if (kind !== 'solana:mainnet' && kind !== 'solana:devnet') return undefined;
+      // SI serves only mainnet. An unavailable or misrouted indexer must never populate a different cluster's history.
+      if (kind === 'solana:mainnet' && url) {
+        try {
+          return await fetchSolanaHistory(url, address, assetId, isUtility);
+        } catch {
+          // Query the wallet's verified RPC nodes for the recent confirmed transactions.
+        }
+      }
+      return await fetchSolanaRpcHistory(kind === 'solana:mainnet' ? 'mainnet' : 'devnet', address,
+        isUtility ? undefined : assetId, solanaRpcUrls);
+    }
 
     if (type === 'bitcoin') {
       // The Esplora client owns bounded retries, including Retry-After. Wrapping it
@@ -765,10 +866,10 @@ export async function fetchHistory(
     }
 
     if (type === 'iroha') {
-      return await retryTransientHistory(() => fetchIrohaHistory(url, address, networkChainId, assetId, isUtility));
+      return await retryTransientHistory(() => fetchIrohaHistory(address, networkChainId, assetId, isUtility));
     }
 
-    if (type === 'subquery') return await fetchSubqueryHistory(url, address);
+    if (type === 'subquery') return await retryTransientHistory(() => fetchSubqueryHistory(url, address), [1_000]);
 
     if (type === 'subsquid') return await fetchSubsquidHistory(url, address);
 
@@ -784,16 +885,9 @@ export async function fetchHistory(
       return await fetchEthereumHistory(url, address, contractAddress);
     }
 
-    return [];
-  } catch (error) {
-    console.info(
-      `%c failed to load history for [[${networkName}]]-[[${address}]] `,
-      'background:orange;color:#fff',
-      error
-    );
-
-    if (type === 'bitcoin' || type === 'iroha') return undefined;
-
-    return [];
+    return undefined;
+  } catch {
+    // Provider errors can include the account, request credentials and the response body.
+    return undefined;
   }
 }

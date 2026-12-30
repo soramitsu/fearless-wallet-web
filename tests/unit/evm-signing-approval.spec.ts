@@ -14,18 +14,22 @@ import {
 } from 'ethers';
 import { checkIfDenied } from '@polkadot/phishing';
 import { captureWalletConnectSigningContext } from '@extension-base/services/wallet-connect-service/signingContext';
+import { siteAnswered } from '@extension-base/services/request-service/siteApprovals';
 import EvmRequestHandler from '@extension-base/services/request-service/handlers/EvmRequestHandler';
 import { captureEvmSigningContext } from '@extension-base/services/request-service/handlers/evmSigningContext';
 
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }));
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
 }));
 import Extension from '@extension-base/background/handlers/Extension';
 import { WalletConnectDAppService } from '@extension-base/services/wallet-connect-service/dapp';
+import { onFakeClock } from './helpers/fakeClock';
+import { storedItems } from './helpers/memoryStorage';
 import type { RequestService } from '@extension-base/services/request-service';
 import type State from '@extension-base/background/handlers/State';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -52,6 +56,7 @@ let network: {
 let mobile = false;
 
 beforeEach(() => {
+  storedItems.clear();
   vi.mocked(checkIfDenied).mockResolvedValue(false);
   mobile = false;
   auth = { isAllowed: true, evmAuthorizedAccount: address, currentEvmNetworkKey: 'Ethereum' };
@@ -137,7 +142,10 @@ async function queue(method = 'personal_sign', params: unknown[] = data) {
   return { result, request: handler.getEvmSignRequest('first') };
 }
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
 
 const providerFixture = () => ({
   getNetwork: vi.fn(async () => ({ chainId: 1n })),
@@ -532,10 +540,11 @@ describe('EVM approval uses the reviewed request context', () => {
     const provider = providerFixture();
     vi.mocked(state.getEvmApi).mockReturnValue({ api: provider } as never);
     const send = provider.send.mockRejectedValue(new Error('response lost after submission'));
-    await expect(extension.signEvmApprove({ id: 'first' })).resolves.toBe(true);
+    vi.useFakeTimers();
+    await expect(onFakeClock(extension.signEvmApprove({ id: 'first' }))).resolves.toBe(true);
     await expect(result).resolves.toEqual({ id: 'first', payload: Transaction.from(send.mock.calls[0][1][0]).hash });
     await expect(extension.signEvmApprove({ id: 'first' })).rejects.toThrow();
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.filter(([method]) => method === 'eth_sendRawTransaction')).toHaveLength(1);
   });
   it('preserves a raw mobile signature through the actual forwarding and approval path', async () => {
     mobile = true;
@@ -888,6 +897,8 @@ describe('WalletConnect approval claims the actual queued intent', () => {
     finishSend(firstHash);
     await expect(approving).resolves.toBe(true);
     await expect(first.result).resolves.toEqual({ id: 'public-topic', payload: firstHash });
+    // The relay took the answer: the dApp tells the user of the transaction.
+    siteAnswered(await first.result);
 
     provider.getTransactionCount.mockResolvedValue(1);
     await expect(extension.wcRequestApprove({ address, approvalId: second.approvalId })).resolves.toBe(true);
@@ -931,6 +942,8 @@ describe('WalletConnect approval claims the actual queued intent', () => {
     finishSend(firstHash);
     await expect(approving).resolves.toBe(true);
     await expect(first.result).resolves.toEqual({ id: 'public-topic', payload: firstHash });
+    // The relay took the answer: the dApp tells the user of the transaction.
+    siteAnswered(await first.result);
     await expect(extension.wcRequestApprove({ address, approvalId: second.approvalId })).resolves.toBe(true);
     await second.result;
     expect(provider.send).toHaveBeenCalledTimes(2);
@@ -947,13 +960,14 @@ describe('WalletConnect approval claims the actual queued intent', () => {
     vi.mocked(state.getEvmApi).mockReturnValue({ api: provider } as never);
     const first = queued(1, 'eth_sendTransaction', [{ from: address, to: address, value: '0x1' }]);
     const next = queued(2);
-    await expect(extension.wcRequestApprove({ address, approvalId: first.approvalId })).resolves.toBe(true);
+    vi.useFakeTimers();
+    await expect(onFakeClock(extension.wcRequestApprove({ address, approvalId: first.approvalId }))).resolves.toBe(true);
     await expect(first.result).resolves.toEqual({
       id: 'public-topic',
       payload: Transaction.from(send.mock.calls[0][1][0]).hash,
     });
     await expect(extension.wcRequestApprove({ address, approvalId: first.approvalId })).rejects.toThrow('unavailable');
-    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls.filter(([method]) => method === 'eth_sendRawTransaction')).toHaveLength(1);
     expect(handler.signWcSubject.value.map(({ id }) => id)).toEqual([2]);
     await extension.wcRequestApprove({ address, approvalId: next.approvalId });
     expect(verifyMessage('hello', (await next.result).payload)).toBe(address);
@@ -1028,13 +1042,16 @@ describe('an EVM transaction a site or a WalletConnect dApp asked for', () => {
 
   const settle = (result: Promise<unknown>) => result.then((value) => ({ value }), (error: unknown) => ({ error }));
 
-  beforeEach(() => vi.spyOn(console, 'warn').mockImplementation(() => undefined));
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+  });
 
   async function fromSite(node: Node) {
     vi.mocked(state.getEvmApi).mockReturnValue({ api: node } as never);
     const outcome = settle((await queue('eth_sendTransaction', [tx])).result);
 
-    return { approved: await extension.signEvmApprove({ id: 'first' }), outcome: await outcome };
+    return { approved: await onFakeClock(extension.signEvmApprove({ id: 'first' })), outcome: await outcome };
   }
 
   async function fromWalletConnect(node: Node) {
@@ -1047,7 +1064,7 @@ describe('an EVM transaction a site or a WalletConnect dApp asked for', () => {
     const outcome = settle(handler.onWCSign(event, captureWalletConnectSigningContext(state, event)));
     const { approvalId } = handler.signWcSubject.value[0];
 
-    return { approved: await extension.wcRequestApprove({ address, approvalId }), outcome: await outcome };
+    return { approved: await onFakeClock(extension.wcRequestApprove({ address, approvalId })), outcome: await outcome };
   }
 
   describe.each([

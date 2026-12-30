@@ -1,8 +1,10 @@
 import { captureWalletResetGuard } from '@extension-base/api/walletResetGuard';
 import KeyringSigner from '@extension-base/signers/KeyringSigner';
+import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import type State from '@extension-base/background/handlers/State';
 import type { SubmittableExtrinsic } from '@polkadot/api/types';
 import type { ApiProps } from '@extension-base/background/types/types';
+import { withTimeout } from '@/util/endpointFailover';
 
 interface SignExtrinsicProps {
   address: string;
@@ -46,7 +48,12 @@ export const signExtrinsic = async (
   assertNetworkGenesis(apiProps, chainId, extrinsic);
   const keyPair = state.keyringService.getPair(address);
 
-  const nonce = (await apiProps.api?.rpc.system.accountNextIndex(address)) as unknown as number;
+  // Only the node read has a deadline. A late nonce must not resume signing after the form reports failure.
+  const nonce = await withTimeout(
+    apiProps.api!.rpc.system.accountNextIndex(address),
+    DOTSAMA_API_TIMEOUT,
+    () => new Error('substrate_nonce_unavailable')
+  );
   const registry = apiProps.api!.registry;
   const signer = new KeyringSigner({ registry, keyPair, isMobile, finalGuard: assertCurrent });
 

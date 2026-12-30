@@ -1,8 +1,10 @@
 import { accessListify, getAddress, Transaction } from 'ethers';
 import type { AccessList, TransactionLike } from 'ethers';
-import { evmTransaction } from '@/util/evmTransaction';
+import { withDeadline } from '@/bootstrap/boundedAttempts';
+import { evmTransaction, MobileTransactionUnconfirmedError } from '@/util/evmTransaction';
 
-type QuantityField = 'nonce' | 'gasLimit' | 'gasPrice' | 'maxFeePerGas' | 'maxPriorityFeePerGas' | 'type';
+const quantityFields = ['nonce', 'gasLimit', 'gasPrice', 'maxFeePerGas', 'maxPriorityFeePerGas', 'type'] as const;
+type QuantityField = (typeof quantityFields)[number];
 export interface MobileTransactionIntent {
   from: string;
   to: string | null;
@@ -23,6 +25,24 @@ function quantity(value: unknown): bigint {
   const parsed = BigInt(value);
   if (parsed < 0n || parsed >= 2n ** 256n) throw new Error('Invalid mobile transaction quantity');
   return parsed;
+}
+
+// Forward one unambiguous calldata field to wallets that do not understand
+// `input`. Validate the exact parameters going over WalletConnect.
+export function prepareMobileTransaction(params: unknown, address: string, chainId: string) {
+  if (!Array.isArray(params) || params.length !== 1) throw new Error('Invalid mobile transaction parameters');
+  const tx = evmTransaction(params[0]) as Record<string, unknown>;
+  delete tx.input;
+  // Mobile RPC decoders require hex quantities. Never round through Number
+  // or trim leading zero bytes from calldata and addresses.
+  for (const field of ['chainId', 'value', ...quantityFields]) {
+    if (tx[field] !== undefined) tx[field] = `0x${quantity(tx[field]).toString(16)}`;
+  }
+  if (params[0].gas != null) {
+    tx.gas = tx.gasLimit;
+    delete tx.gasLimit;
+  }
+  return { params: [tx], intent: captureMobileTransactionIntent([tx], address, chainId) };
 }
 
 // Capture only transaction formats whose signed fields can be compared exactly.
@@ -61,7 +81,7 @@ export function captureMobileTransactionIntent(
   if (typeof data !== 'string' || !/^0x(?:[0-9a-fA-F]{2})*$/.test(data))
     throw new Error('Invalid mobile transaction data');
   const quantities: MobileTransactionIntent['quantities'] = {};
-  for (const field of ['nonce', 'gasLimit', 'gasPrice', 'maxFeePerGas', 'maxPriorityFeePerGas', 'type'] as const) {
+  for (const field of quantityFields) {
     if (tx[field] !== undefined) quantities[field] = quantity(tx[field]);
   }
   const { type, nonce, gasPrice, maxFeePerGas, maxPriorityFeePerGas } = quantities;
@@ -86,6 +106,39 @@ export function captureMobileTransactionIntent(
     quantities,
     accessList,
   };
+}
+
+// Mobile may have submitted through a different node. A missing record or
+// network error is inconclusive. Never repeat the WalletConnect request.
+export async function verifyMobileTransaction(
+  intent: MobileTransactionIntent,
+  hash: string,
+  lookup: (hash: string) => Promise<TransactionLike<string> | null>,
+  assertCurrent: () => void
+): Promise<void> {
+  if (!/^0x[0-9a-fA-F]{64}$/.test(hash)) throw new Error('Invalid mobile transaction hash');
+  const deadline = Date.now() + 60_000;
+  let delay = 350;
+  while (Date.now() < deadline) {
+    assertCurrent();
+    let submitted: TransactionLike<string> | null;
+    try {
+      submitted = await withDeadline(lookup(hash), deadline - Date.now(), 'Transaction lookup timed out');
+    } catch {
+      submitted = null;
+    }
+    assertCurrent();
+    if (submitted !== null) {
+      assertMobileTransactionResult(intent, hash, submitted);
+      return;
+    }
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(delay, remaining)));
+    delay = Math.min(4_000, delay * 2);
+  }
+  assertCurrent();
+  throw new MobileTransactionUnconfirmedError(hash);
 }
 
 export function assertMobileTransactionResult(

@@ -19,12 +19,12 @@ const createLocalStorageStub = () => {
   };
 };
 
-const messaging = vi.hoisted(() => ({ fetchBalance: vi.fn() }));
+const messaging = vi.hoisted(() => ({ fetchBalance: vi.fn(), toggleFavoriteNetwork: vi.fn() }));
 
 vi.mock('@/extension/messaging', () => ({
   fetchBalance: messaging.fetchBalance,
   getHistory: vi.fn(),
-  toggleFavoriteNetwork: vi.fn(),
+  toggleFavoriteNetwork: messaging.toggleFavoriteNetwork,
 }));
 
 vi.mock('@/extension/messaging/price', () => ({
@@ -183,6 +183,9 @@ describe('network store ecosystem filtering', () => {
       hasEthereum: true,
     };
 
+    accountsStore.selectedNetworks['universal-wallet'] = 'all';
+    expect(networksStore.activeNetworkForSelectedWallet.map(({ name }) => name))
+      .toEqual(['Polkadot', 'Ethereum', 'Bitcoin', 'Solana', 'Taira']);
     // Balances, warnings and staking keep using the Substrate/EVM list; only selection widens.
     expect(networksStore.networks.map(({ name }) => name)).toEqual(['Polkadot', 'Ethereum']);
     expect(networksStore.selectableNetworks.map(({ name }) => name)).toEqual([
@@ -192,6 +195,32 @@ describe('network store ecosystem filtering', () => {
       'Solana',
       'Taira',
     ]);
+  });
+
+  it('allows favoriting a secondary Bitcoin network exposed by a universal wallet', async () => {
+    const store = useNetworksStore();
+    const address = 'universal-wallet';
+    useAccountsStore().selectedWallet = {
+      ...useAccountsStore().selectedWallet, address, walletEcosystem: WalletEcosystem.Substrate,
+      isSubstrate: true, isTon: false, bitcoinAddress: 'bitcoin-address',
+    };
+    await expect(store.toggleFavoriteNetwork({ networkName: 'Bitcoin', address })).resolves.toBe(false);
+    expect(messaging.toggleFavoriteNetwork).toHaveBeenCalledWith('Bitcoin', address, true);
+  });
+
+  it('updates the matching network when wallet filtering changes list indexes', () => {
+    const store = useNetworksStore();
+    const address = 'dot-wallet';
+    useAccountsStore().selectedWallet = {
+      ...useAccountsStore().selectedWallet, address, walletEcosystem: WalletEcosystem.Substrate,
+      isSubstrate: true, isTon: false,
+    };
+    store.setFavoriteNetwork({ networkName: 'Polkadot', address });
+    expect(store.getNetwork('Polkadot').favorite).toEqual([address]);
+    expect(store.getNetwork('Bitcoin').favorite).toEqual(['bitcoin-wallet']);
+    store.removeFavoriteNetwork({ networkName: 'Polkadot', index: 0 });
+    expect(store.getNetwork('Polkadot').favorite).toEqual([]);
+    expect(store.getNetwork('Bitcoin').favorite).toEqual(['bitcoin-wallet']);
   });
 
   it('keeps Substrate wallets without other accounts to their own networks', () => {

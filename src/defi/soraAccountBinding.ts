@@ -5,7 +5,7 @@ export interface SoraPairBinding {
 
 type SoraAddressFormatter = (address: string) => string;
 
-function sameSoraAddress(
+export function sameSoraAddress(
   pairAddress: string,
   selectedAddress: string,
   formatAddress: SoraAddressFormatter

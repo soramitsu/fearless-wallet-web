@@ -1,4 +1,4 @@
-import type { JsonRpcPayload, JsonRpcResponse } from '@extension-base/utils/jsonRpc';
+import type { JsonRpcErrorObject, JsonRpcPayload, JsonRpcResponse } from '@extension-base/utils/jsonRpc';
 import type {
   MessageTypesWithNoSubscriptions,
   MessageTypesWithNullRequest,
@@ -264,6 +264,6 @@ export interface EvmAppState {
 }
 export type RequestEvmProviderSend = JsonRpcPayload;
 export interface ResponseEvmProviderSend {
-  error: Error | null;
+  error: JsonRpcErrorObject | null;
   result?: JsonRpcResponse;
 }

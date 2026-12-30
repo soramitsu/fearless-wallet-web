@@ -18,6 +18,7 @@ import {
   deriveMarketStatus,
   fromCodecAmount,
   integerString,
+  isBalance,
   isRecord,
   mergeAndSortMarkets,
   minimumAfterSlippage,
@@ -142,8 +143,13 @@ function txFactory(record: UnknownRecord, ...keys: string[]): TxFactory | undefi
   return typeof value === 'function' ? (value as TxFactory) : undefined;
 }
 
-function integerField(record: UnknownRecord, ...keys: string[]): string {
-  return integerString(recordValue(record, ...keys)) ?? '0';
+function quoteBalance(value: unknown): string {
+  const raw = codecValue(value);
+  const amount = integerString(raw);
+  if ((typeof raw === 'number' && !Number.isSafeInteger(raw)) || !isBalance(amount)) {
+    throw new Error('SORA returned an invalid quote amount.');
+  }
+  return amount;
 }
 
 function exactOutcome(value: unknown, fallback: 'Yes' | 'No'): 'Yes' | 'No' {
@@ -348,17 +354,11 @@ export class PolkamarktService {
 
   private async activity(): Promise<ReturnType<typeof parseActivity>> {
     if (!this.options.accountAddress) return { positions: [], trades: [] };
-    try {
-      let data: UnknownRecord;
-      try {
-        data = await this.graphql(ACTIVITY_QUERY, { account: this.options.accountAddress, limit: 50 });
-      } catch {
-        data = await this.graphql(LEGACY_ACTIVITY_QUERY, { account: this.options.accountAddress, limit: 50 });
-      }
-      return parseActivity(data);
-    } catch {
-      return { positions: [], trades: [] };
-    }
+    const variables = { account: this.options.accountAddress, limit: 50 };
+    const data = await this.graphql(ACTIVITY_QUERY, variables)
+      .catch(() => this.graphql(LEGACY_ACTIVITY_QUERY, variables));
+    if (data.accountPositions == null && data.positions == null) throw new Error('Missing account positions');
+    return parseActivity(data);
   }
 
   private async claimable(marketIds: string[]): Promise<PolkamarktClaimable[]> {
@@ -473,7 +473,11 @@ export class PolkamarktService {
     const markets = mergeAndSortMarkets(indexed, runtime);
     const [history, activity, capabilities, hasKusd, hasXorForFees] = await Promise.all([
       this.history(marketId),
-      this.activity(),
+      this.activity().catch(() => {
+        indexerStale = true;
+        warnings.push('Polkamarkt account activity is unavailable.');
+        return { positions: [], trades: [] };
+      }),
       this.capabilities(),
       this.positiveAssetBalance(KUSD_ASSET_ID),
       this.positiveAssetBalance(XOR_ASSET_ID),
@@ -513,9 +517,8 @@ export class PolkamarktService {
     };
   }
 
-  private async quoteRecord(request: PolkamarktQuoteRequest): Promise<UnknownRecord> {
+  private async quoteRecord(request: PolkamarktQuoteRequest, amountCodec: string): Promise<UnknownRecord> {
     const apiRpc = asRecord(asRecord(this.api.rpc).polkamarkt);
-    const amountCodec = toCodecAmount(request.amount, COLLATERAL_PRECISION);
     const method = request.mode === 'buy' ? 'polkamarkt_quoteBuy' : 'polkamarkt_quoteSell';
     const decorated = callable(apiRpc, request.mode === 'buy' ? 'quoteBuy' : 'quoteSell');
     try {
@@ -534,28 +537,32 @@ export class PolkamarktService {
     if (!['buy', 'sell'].includes(request.mode) || !['Yes', 'No'].includes(request.outcome)) {
       throw new Error('Invalid Polkamarkt quote request.');
     }
-    if (!request.amount || BigInt(toCodecAmount(request.amount, COLLATERAL_PRECISION)) <= 0n) {
-      throw new Error('Amount must be greater than zero.');
-    }
-    const record = await this.quoteRecord(request);
+    const amountCodec = toCodecAmount(request.amount, COLLATERAL_PRECISION);
+    if (amountCodec === '0') throw new Error('Amount must be greater than zero.');
+    const record = await this.quoteRecord(request, amountCodec);
     if (!Object.keys(record).length) throw new Error('SORA runtime returned no quote.');
-    const resultCodec = request.mode === 'buy'
-      ? integerField(record, 'sharesOut')
-      : integerField(record, 'collateralOut');
-    const amountCodec = request.mode === 'buy'
-      ? integerField(record, 'collateralIn')
-      : integerField(record, 'sharesIn');
-    const tx = this.buildTradeTx(request, amountCodec, minimumAfterSlippage(resultCodec));
-    const networkFeeCodec = await this.options.estimateFee(tx);
+    const marketId = recordValue(record, 'marketId');
+    const input = quoteBalance(recordValue(record, request.mode === 'buy' ? 'collateralIn' : 'sharesIn'));
+    if ((marketId !== undefined && integerString(marketId) !== request.marketId) ||
+        exactOutcome(record.outcome, request.outcome) !== request.outcome || input !== amountCodec) {
+      throw new Error('The market quote no longer matches this order. Refresh before confirming.');
+    }
+    const resultCodec = quoteBalance(recordValue(record, request.mode === 'buy' ? 'sharesOut' : 'collateralOut'));
+    const minimum = minimumAfterSlippage(resultCodec);
+    if (minimum === '0') throw new Error('SORA returned an invalid minimum result.');
+    const fee = quoteBalance(recordValue(record, 'feeAmount'));
+    const tx = this.buildTradeTx(request, amountCodec, minimum);
+    const networkFee = quoteBalance(await this.options.estimateFee(tx));
+    if (networkFee === '0') throw new Error('Refresh the current XOR network fee.');
     return {
-      marketId: integerString(recordValue(record, 'marketId')) ?? request.marketId,
+      marketId: request.marketId,
       mode: request.mode,
-      outcome: exactOutcome(record.outcome, request.outcome),
+      outcome: request.outcome,
       amount: fromCodecAmount(amountCodec, COLLATERAL_PRECISION),
-      feeAmount: fromCodecAmount(integerField(record, 'feeAmount'), COLLATERAL_PRECISION),
-      networkFee: fromCodecAmount(integerString(networkFeeCodec) ?? '0', COLLATERAL_PRECISION),
+      feeAmount: fromCodecAmount(fee, COLLATERAL_PRECISION),
+      networkFee: fromCodecAmount(networkFee, COLLATERAL_PRECISION),
       resultAmount: fromCodecAmount(resultCodec, COLLATERAL_PRECISION),
-      minimumResult: fromCodecAmount(minimumAfterSlippage(resultCodec), COLLATERAL_PRECISION),
+      minimumResult: fromCodecAmount(minimum, COLLATERAL_PRECISION),
     };
   }
 
@@ -625,8 +632,16 @@ export class PolkamarktService {
         throw new Error('The market quote changed. Review the new minimum before confirming.');
       }
 
+      const marketFeeCodec = BigInt(toCodecAmount(freshQuote.feeAmount, COLLATERAL_PRECISION));
+      networkFeeCodec = positiveCodec(freshQuote.networkFee, 'Refresh the current XOR network fee.');
+      if (request.feeAmount !== undefined || request.networkFee !== undefined) {
+        if (typeof request.feeAmount !== 'string' || typeof request.networkFee !== 'string' ||
+            BigInt(toCodecAmount(request.feeAmount)) !== marketFeeCodec ||
+            BigInt(toCodecAmount(request.networkFee)) !== networkFeeCodec) {
+          throw new Error('The market fees changed. Review a fresh quote before confirming.');
+        }
+      }
       if (request.mode === 'buy') {
-        const marketFeeCodec = BigInt(toCodecAmount(freshQuote.feeAmount, COLLATERAL_PRECISION));
         const kusdBalance = await this.usableAssetBalance(KUSD_ASSET_ID);
         if (kusdBalance === null || kusdBalance < requestedAmountCodec + marketFeeCodec) {
           throw new Error('Add enough KUSD for the order and its current market fee.');
@@ -641,7 +656,6 @@ export class PolkamarktService {
         }
       }
 
-      networkFeeCodec = positiveCodec(freshQuote.networkFee, 'Refresh the current XOR network fee.');
       extrinsic = this.buildTradeTx(request, quotedAmountCodec.toString(), quotedMinimumCodec.toString());
     } else {
       const [authoritativeClaim] = await this.claimable([request.marketId]);

@@ -7,6 +7,7 @@ import {
   makeBitcoinTransfer,
   normalizeRecipient,
   prepareBitcoinTransferForTest,
+  quoteBitcoinTransfer,
   resolveBitcoinTransferSource,
   satsToBitcoinString,
 } from '@extension-base/api/bitcoin/transfer';
@@ -15,6 +16,7 @@ import type { BitcoinEsploraUtxo } from '@extension-base/services/bitcoin-indexe
 import type { NetworkJson } from '@extension-base/types';
 import type State from '@extension-base/background/handlers/State';
 import * as bitcoinTransaction from '@/util/bitcoinTransaction';
+import * as recovery from '@/util/bitcoinRecovery';
 import { WalletEcosystem } from '@/interfaces';
 import { deriveBitcoinReceiveAddress, getBitcoinReceivePath } from '@/util/bitcoinKeyring';
 
@@ -211,6 +213,55 @@ describe('background Bitcoin transfer adapter', () => {
     );
     expect(() => normalizeRecipient(testnetAddress, 'mainnet')).toThrow('invalid_bitcoin_recipient');
   });
+
+  it('checks the first native address against the actual secret before sending any addresses to the indexer', async () => {
+    const client = { getAddress: vi.fn(), getFeeEstimates: vi.fn(), getUtxos: vi.fn() };
+    const state = createState({ sourceMainnet: recipient });
+    await expect(quoteBitcoinTransfer({
+      amount: '0.0005', from: 'stored-substrate-account', networkKey: 'Bitcoin', state, to: mainnetAddress,
+    }, client)).rejects.toThrow('bitcoin_discovery_source_mismatch');
+    expect(client.getAddress).not.toHaveBeenCalled();
+  });
+
+  it.each(['native scan', 'account change', 'coin selection', 'pending save'])(
+    'stops an obsolete recovery send during %s', async (boundary) => {
+      const state = createState();
+      const sign = vi.spyOn(bitcoinTransaction, 'buildBitcoinP2wpkhTransaction');
+      const enabled = vi.spyOn(recovery, 'includesWrappedBitcoin').mockResolvedValue(true);
+      const revoke = () => enabled.mockResolvedValue(false);
+      const client = {
+        broadcastTransaction: vi.fn(),
+        getAddress: vi.fn(async (address: string) => {
+          if (boundary === 'native scan') revoke();
+          if (boundary === 'account change') Object.assign(state.keyringService, { currentAccountRevision: 1 });
+          return addressStats(address);
+        }),
+        getFeeEstimates: vi.fn(async () => ({ 1: 2 })),
+        getUtxos: vi.fn(async () => {
+          if (boundary === 'coin selection') revoke();
+          return [confirmedUtxo(100_000)];
+        }),
+      };
+      const pending = memoryPendingStore();
+      if (boundary === 'pending save') pending.save.mockImplementation(async () => { revoke(); });
+      try {
+        await expect(makeBitcoinTransfer({
+          amount: '0.0005', approvedMaxFee: '1', bitcoinIncludeWrapped: true, from: 'stored-substrate-account',
+          networkKey: 'Bitcoin', state, to: recipient,
+        }, client, { gapLimit: 2 }, pending)).rejects.toThrow(
+          boundary === 'account change' ? 'Wallet changed during transfer' : 'transfer_fee_approval_required'
+        );
+        expect(client.broadcastTransaction).not.toHaveBeenCalled();
+        if (boundary !== 'pending save') expect(sign).not.toHaveBeenCalled();
+        if (boundary === 'native scan' || boundary === 'account change') {
+          expect(client.getAddress.mock.calls.every(([address]) => address.startsWith('bc1'))).toBe(true);
+        }
+      } finally {
+        sign.mockRestore();
+        enabled.mockRestore();
+      }
+    }
+  );
 
   it('estimates fees from the actual multi-input spend without signing or broadcasting', async () => {
     const client = {

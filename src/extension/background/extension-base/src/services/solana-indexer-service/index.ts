@@ -289,6 +289,7 @@ function isExpectedSolanaIndexerServiceInfo(value: SolanaIndexerServiceInfo): bo
     value.serviceId === 'si.soramitsu.io' &&
     value.ecosystem === 'solana' &&
     value.chainId === 'solana:mainnet' &&
+    value.network === 'mainnet' &&
     value.publicBaseUrl === 'https://si.soramitsu.io' &&
     value.readOnly
   );

@@ -6,28 +6,18 @@
     :showAcceptButton="true"
     :showRejectButton="true"
     :closeByBackground="false"
-    :headers="headers"
+    :headers="{ text: 'common.areYouSure', subtext: message }"
+    :acceptDisabled="acceptDisabled"
     @handlerClose="handlerClose"
     @handlerAccept="handlerAccept"
   />
 </template>
 
 <script lang="ts" setup>
-type Props = {
+defineProps<{
   handlerAccept: () => void;
-  handlerClose?: () => void;
-};
-
-const headers = {
-  text: 'common.areYouSure',
-  subtext: 'staking.rewardLess',
-};
-
-const props = withDefaults(defineProps<Props>(), {
-  handlerAccept: () => null,
-  handlerClose: () => null,
-});
-
-const handlerAccept = props.handlerAccept;
-const handlerClose = props.handlerClose;
+  handlerClose: () => void;
+  message: string;
+  acceptDisabled: boolean;
+}>();
 </script>

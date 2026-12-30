@@ -83,55 +83,116 @@ and result payloads that do not match their status and method.
 
 ## IrohaConnect Wallet Relay
 
-The browser wallet exposes a wallet-side IrohaConnect flow under **Settings →
-IrohaConnect** for SORA Nexus and Taira. It accepts the deployed
-Uranai-compatible v1 wallet URI in either `iroha://connect` or
-`irohaconnect://connect` form. The URI must contain exactly `sid`, `chain_id`,
-`node`, `v`, `role`, and `token`; the chain id and Torii root must match one of
-the canonical profiles below.
+The browser wallet is the wallet side of the current Iroha Connect v1 protocol,
+the one Torii relays and that `@iroha/iroha-js/connect-browser` and
+`@iroha/connect-widget` speak on the app side. The network's data model fixes the
+key agreement: X25519 on data model 4, which Taira and SORA Minamoto run today,
+and ML-KEM-768 on data model 5. It lives under **Settings →
+IrohaConnect** and ships enabled; a build with
+`VUE_APP_ENABLE_IROHA_CONNECT=false` compiles it off as a kill switch.
 
-| Network | Chain id                               | Torii root                  |
-| ------- | -------------------------------------- | --------------------------- |
-| Taira   | `fc56984b-2be7-431d-840e-21514d1883f0` | `https://taira.sora.org`    |
-| Nexus   | `sora:nexus:global`                    | `https://minamoto.sora.org` |
+### Links
 
-The background service owns the authenticated WebSocket so closing the popup
-does not approve, sign, or silently discard a live request. The visible UI and
-private extension messages receive only a bounded public snapshot: app name and
-HTTPS origin, canonical network, public account descriptors, and a summarized
-contract request. Relay tokens, ephemeral private keys, mnemonic material, and
-raw signing bytes never enter the UI snapshot.
+The dApp registers its session with Torii (`POST /v1/connect/session`) and shows
+the returned wallet link, as `iroha://connect` or `irohaconnect://connect`. The
+link must carry exactly `sid`, `network_id`, `app_pk`, `nonce`, `node`, `v=1`,
+`role=wallet`, `token` and `relay`. The wallet accepts it only when:
 
-An incoming contract signature request opens or focuses the dedicated
-IrohaConnect review route, contributes to the shared approval badge, and keeps
-that route as the post-unlock destination when the keyring is locked. Stale
-notification windows are discarded and recreated at the review route; a popup
-failure does not alter or implicitly approve the protocol request.
+- `network_id` is the exact checksummed NetworkId pinned for a supported network
+  and `node` is that network's own Torii root;
+- `app_pk` is a usable public key of the network's key agreement: 1,184 bytes of
+  ML-KEM-768 in its canonical encoding, or 32 bytes of X25519;
+- `sid` equals blake2b-256(prefix || NetworkId || `app_pk` || `nonce`) with the
+  prefix `iroha-connect|sid|ml-kem-768|` or `iroha-connect|sid|`, so the session
+  is bound to the key agreement, the network and the app key;
+- every token and key is canonical unpadded base64url.
 
-During session review and approved sessions, the background sends the text
-frame `keepalive` every 20 seconds for Chrome 116+ extension-service-worker
-liveness. Torii ignores text frames, so this does not create an IrohaConnect
-message, consume a protocol sequence number, or require the dApp to answer a
-Ping. Protocol Ping controls received from the dApp are still answered with a
-matching Pong.
+| Network | NetworkId                                                                   | Torii root                  |
+| ------- | --------------------------------------------------------------------------- | --------------------------- |
+| Taira   | `hash:4978D0BD15FC32B834672B27BBD8A03653B1DF060A1EEE7E9374D29AF3886D91#6774` | `https://taira.sora.org`    |
+| Minamoto | `hash:92BA5E1F9D6327C0CF8591C9F879D9F2F2A87C2B43EFEC86B3717138B6719BD3#FE85` | `https://minamoto.sora.org` |
 
-Connection approval signs the IrohaConnect approval preimage with the selected
-Iroha Ed25519 key. A connection does not authorize unattended signing. Each
-`uranai.irohaconnect.contract-call-signature.v1` request is checked against the
-approved I105 account, capped, held for at most 90 seconds, and shown for a
-separate user decision with the exact byte length and SHA-256 digest. Approval
-signs the exact decoded bytes; rejection, expiry, account mismatch, concurrent
-requests, replayed sequence numbers, and socket teardown fail closed. Key
-material is derived only inside the background keyring boundary and temporary
-byte arrays are cleared after use.
-Sessions and pending approvals are intentionally not persisted; a background
-restart requires a fresh dApp pairing and never restores a signing grant.
+The retired Uranai link (`chain_id` instead of `network_id`, no `relay`, a
+plaintext "ciphertext" slot) is refused with its own message: Torii no longer
+relays it.
 
-Uranai's optional private-trade-proof extension is not a generic signature and
-requires a dedicated proof system. This wallet responds with the protocol-level
-`unsupported_private_proof` rejection instead of fabricating or auto-signing a
-proof. Public Uranai contract calls use the supported per-request signature
-flow.
+### Session
+
+The background service owns the WebSocket
+(`wss://<torii>/v1/connect/ws?sid=…&role=wallet`, token in the
+`iroha-connect.token.v1.*` subprotocol), so closing the popup never approves,
+signs or silently drops a request. It waits for the dApp's Open frame, checks
+that its app key and NetworkId match the link, and shows the app name and HTTPS
+origin, network, relay and requested permissions next to the account choice.
+
+Approval signs the tagged approval preimage (domain, NetworkId, constraints
+hash, sid, app key, wallet share, account, permissions hash when present, relay
+auth hash) with the account's Ed25519 key. The wallet share is its ML-KEM-768
+ciphertext on data model 5 and its X25519 key on data model 4. On data model 5
+the preimage also names the key agreement and the approval carries the account's
+public key: the I105 account commits to that key but does not contain it. The app
+SDK checks the key against the account and the signature against the key before
+it derives keys. Both sides then derive direction keys from the shared secret
+(HKDF-SHA256, sid-salted); every session has a fresh exchange. Every later request and
+answer is a ChaCha20-Poly1305 envelope in a Norito `EnvelopeV1` frame, bound to
+the sid, direction and sequence number. Frames must arrive in strict sequence.
+Replays, gaps, foreign sids and frames that do not authenticate close the
+session.
+
+During review and approved sessions the background sends a sequenced Connect
+Ping every 20 seconds, which the dApp SDK answers with a Pong. That traffic keeps
+the Chrome 116+ extension worker alive. Torii closes a Connect socket on any
+text frame, so the wallet never sends one. Pings from the dApp get a matching
+Pong.
+
+### Transactions
+
+A `SignRequestTx` carries an unsigned transaction payload. Before anything is
+shown, the wallet decodes every signature-bound field: NetworkId, authority,
+creation time, TTL, nonce, fee payer and charge limits, gas limit, metadata, and
+the executable. It then rebuilds the payload with the vendored SDK builders and
+requires the identical bytes. The authority must be the connected account and
+the NetworkId the session's network. The review shows:
+
+- an asset transfer: amount and asset, destination, maximum fee and payer;
+- contract calls: entrypoint, contract address, argument size and SHA-256, and
+  code hash;
+- a bridge transfer from Taira to TON Testnet, as test.tonswap.org sends it
+  (`iroha.instruction.v1::sccp::RecordSccpMessage`): amount and asset, the whole
+  TON recipient, the network and the route revision;
+- the TTL, any metadata, and (under technical details) the payload hash to sign.
+
+Payloads the browser codec cannot rebuild are refused with
+`UNSUPPORTED_TRANSACTION` and never signed. That covers instructions that need
+the SDK's native decoder, proof attachments, multi-instruction lists and every
+other bridge route. The SDK has no builder for the bridge instruction, so
+`bridgeTransfer.ts` writes it and the same identical-bytes rule applies. A bridge
+transfer must also have a TTL of at most one hour and be current, and its
+recipient must be an account in TON's basechain. Wrong
+accounts, wrong networks and malformed payloads get `WRONG_ACCOUNT`,
+`WRONG_NETWORK` or `INVALID_TRANSACTION`. Approval signs the marked Blake2b-256
+payload hash with the account key, exactly as the wallet's own transfers do.
+Each request is held for at most 120 seconds, and a bridge transfer no longer
+than its own TTL. Rejection (`USER_REJECTED`),
+expiry (`REQUEST_EXPIRED`), a second request while one is open
+(`REQUEST_IN_FLIGHT`) and an Open that did not ask for `sign_transaction`
+(`PERMISSION_DENIED`) all fail closed. The wallet tells the person when it
+declined a request on its own.
+
+### Raw requests
+
+`SignRequestRaw` is signed only by an account's registered off-chain signing
+key, inside the off-chain envelope (`specs/account_signing_keys.md` upstream), so
+a dApp can never obtain a transaction signature through a raw request. No SDK
+can register such a key yet. Fearless therefore answers every raw request with
+`SIGNING_KEY_REQUIRED` and never signs raw bytes with the account key.
+
+The UI and private extension messages receive only a bounded public snapshot.
+Relay tokens, session keys, ephemeral private keys, mnemonic material and payload
+bytes never enter it. Sessions and pending approvals are not persisted; a
+background restart needs a fresh pairing and never restores a signing grant.
+`tests/smoke/iroha-connect-taira.spec.ts` (`FEARLESS_IROHA_CONNECT_LIVE=1`)
+pairs with the live Taira relay through the upstream app SDK.
 
 ## Legacy upgrade continuity
 
@@ -200,7 +261,7 @@ Redux/Pinia state, logs, or test fixtures.
 | Bitcoin testnet  | BIP84 account path `m/84'/1'/0'`; first receive path `m/84'/1'/0'/0/0`. |
 | Solana           | `m/44'/501'/0'/0'`                                                      |
 | TON              | `m/44'/607'/0'/0'/0'`, Wallet V4 R2, workchain `0`.                     |
-| SORA Nexus/Iroha | `m/44'/617'/0'/0'`, Ed25519 I105 account address.                       |
+| SORA Nexus/Iroha | `m/44'/617'/0'/0'`, I105 address with [Ed25519 by default](#choosing-a-sora-nexus-signing-key). |
 
 Solana import compatibility may support common existing Solana paths, but new
 Universal Wallet V2 accounts must use `m/44'/501'/0'/0'`.
@@ -229,7 +290,7 @@ password is repaired from the typed one. Fixtures:
 
 ### Wallet password
 
-A wallet created or imported with a password (`///password` in its Substrate
+A browser wallet created or imported with a password (`///password` in its Substrate
 derivation path, or, when that path has none, in its Ethereum path) derives
 Bitcoin, Solana, TON and Taira/Nexus from the words with that password as the
 BIP39 passphrase (NFKD-normalised, as BIP39 specifies). Paths, curves and address
@@ -240,7 +301,9 @@ earlier version derived. Owner decision of 2026-10-31 (design A):
 - An import checks, read-only, whether each address the words alone open holds
   funds, as the TON chooser does. A funded address, or one that could not be
   checked, stays the wallet's account for that network; the others are protected.
-  Networks a password wallet gains later follow the same rule.
+  Networks a password wallet gains later follow the same rule. For Nexus this
+  legacy check applies only to Ed25519. Choosing another key never activates
+  an old Ed25519 address instead.
 - An address a wallet already shows is never replaced automatically. Signing
   follows the stored address: the password opens protected accounts and the words
   alone open the rest.
@@ -301,8 +364,7 @@ chain entry contains `id`, lowercase `ecosystem`, `chainId`, `displayName`,
 `slip44CoinType`, and `endpoints`.
 
 Enabled-by-default chains must include at least one endpoint. Disabled or gated
-chains, including Nexus before its production Torii/TLS endpoint is confirmed,
-may omit endpoints. Chain ids and endpoint ids must be unique, display names
+chains may omit endpoints. Chain ids and endpoint ids must be unique, display names
 must be non-empty human-readable strings without control characters, native asset
 symbols must be uppercase, decimals must be in `0...255`, and derivation paths
 must be rooted at `m`.
@@ -345,21 +407,22 @@ endpoints, never a public indexer endpoint.
   `fc56984b-2be7-431d-840e-21514d1883f0`. Transfers are signed for the pinned
   Taira network ID (the genesis block hash) and refused after a Taira reset
   until the wallet is updated.
-- Nexus mainnet uses I105 chain discriminant `753` and chain id
-  `sora:nexus:global`, but remains registry-gated until the
-  production Torii/TLS endpoint is confirmed.
-- Iroha `features: ['transfer']` is capability metadata. Browser sends are
-  enabled only while `config/iroha-production-send-readiness.json` is ready
-  with live Taira evidence; see `docs/iroha-production-send-readiness.md`.
-  Nexus sends stay disabled.
-
-### Nexus wallet-smoke transaction metadata
-
-The operator-only Nexus wallet-smoke seam was removed with the earlier NexusApp
-transfer codec. It required a Nexus chain identity the current data model no
-longer signs against. It returns with Nexus enablement, once Nexus has an
-approved Torii endpoint and a pinned network ID. Ordinary wallet transfers omit
-transaction metadata.
+- SORA Minamoto mainnet keeps the stored chain ID `sora:nexus:global` and
+  I105 prefix `753`. The address uses the wallet’s existing Iroha public key.
+  Its Torii origin is `https://minamoto.sora.org`.
+- Both networks run data model 4, whose account IDs contain the key (`testu…` on
+  Taira and `sorau…` on Minamoto for Ed25519). On data model 5 an account ID is a
+  50-byte commitment to the key (`testQ…` on Taira). The wallet supports both and
+  shows a saved address in the network's present format. See
+  `docs/iroha-production-send-readiness.md`.
+- Both networks support receive, balances and transfer history for admitted keys. Before reading
+  an account, the wallet checks the server's genesis, prefix and data model. Each network
+  uses its own nine-decimal XOR definition, `6TEAJqbb8oEPmLncoNiMRbLEK6tw`
+  on Taira and `6QkzMtaz7jvBUWnMcuqmR59X4JU2` on Minamoto.
+- Iroha `features: ['transfer']` describes the protocol. The production
+  transfer gate covers Taira only and requires current live evidence from the
+  release commit. See `docs/iroha-production-send-readiness.md`. Enabling
+  Minamoto account reads does not enable direct sends.
 
 ## Normalized Indexer Contract
 
@@ -401,7 +464,9 @@ repo must keep an equivalent fixture and test that:
 - rejects wrong Bitcoin purpose paths;
 - rejects wrong Solana paths;
 - rejects TON testnet-only addresses for mainnet receive flows;
-- rejects Taira and Nexus I105 discriminants when used interchangeably.
+- rejects Taira and Nexus I105 discriminants when used interchangeably;
+- recognizes the same key's address in the format of the other data model, and
+  never accepts it as a current address.
 
 The fixture intentionally contains a 12-word import vector and a non-zero
 24-word default-wallet vector so test suites catch both compatibility and new
@@ -410,3 +475,48 @@ wallet creation regressions.
 `docs/universal-wallet-v2-passphrase-vectors.json` adds the same phrases with a
 password (one that NFKD rewrites) and the derivation paths that do and do not
 carry one; every repo derives its expected addresses with the passphrase.
+
+## Choosing a SORA Nexus signing key
+
+A phrase wallet has one active Nexus key. Taira and Minamoto use the same
+public key with different I105 network prefixes. Changing algorithms derives
+different addresses. Funds stay with the original key. Write the algorithm
+name down with the recovery instructions and choose it again on import.
+Earlier Fearless phrase wallets use Ed25519.
+
+**Moving between clients.** For the same phrase and algorithm, all four
+clients produce the same addresses without an optional derivation password.
+The browser and Mac apply the password in a derivation path to new Nexus
+keys. Android and iOS use the phrase alone for Nexus. Check both addresses
+against the original wallet before receiving funds. A vault unlock password
+is separate from this derivation password.
+
+Choose the key during phrase setup or recovery on the web, iOS and macOS.
+On Android, open **Wallet details → SORA Nexus keys** after Taira enrollment.
+Switching back to Ed25519 restores the original account view. Native clients
+can view secp256k1 accounts but cannot sign with them. ML-DSA requires
+iOS 26 or macOS 26 on Apple devices.
+
+| Algorithm | Public key | Signature | When to choose it |
+| --- | ---: | ---: | --- |
+| Ed25519 | 32 bytes | 64 bytes | Default for everyday use, older accounts and IrohaConnect. No quantum resistance. |
+| secp256k1 | 33 bytes | 64 bytes | Compact ECDSA for compatible tools. No quantum resistance. IrohaConnect v1 requires Ed25519. |
+| ML-DSA-65 | 1,952 bytes | 3,309 bytes | Post-quantum, NIST category 3. Smaller of the two ML-DSA options. |
+| ML-DSA-87 | 2,592 bytes | 4,627 bytes | Post-quantum, NIST category 5. Largest signatures and longest addresses. |
+
+**Keep ML-DSA keys offline.** As of 12 December 2026, neither
+[Taira](https://taira.sora.org/v1/node/capabilities) nor
+[Minamoto](https://minamoto.sora.org/v1/node/capabilities) advertises
+ML-DSA signing. Do not send funds to these addresses. A valid address alone
+does not establish that the network will accept a spend. Account reads,
+receiving, direct transfers and IrohaConnect have separate restrictions.
+The browser checks both the signing suite and address curve before signing,
+alongside the existing deployment, fee and release checks.
+
+All four suites use the same hardened path shown in the defaults table.
+Ed25519 uses SLIP-0010, and secp256k1 uses BIP32 with compressed public keys.
+For ML-DSA, the Iroha SDK expands the SLIP-0010 child seed with HKDF-SHA512
+and suite-specific domain separation before [FIPS 204](https://doi.org/10.6028/NIST.FIPS.204)
+key generation. The wire names are <code>ml-dsa</code> for ML-DSA-65 and
+<code>ml-dsa-87</code> for ML-DSA-87. The browser checks public-key hashes
+against independent derivation vectors in <code>tests/unit/iroha-key-algorithms.spec.ts</code>.

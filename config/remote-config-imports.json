@@ -96,7 +96,7 @@
       "commit": "f2ed4ccf1d3a6376b60ebd69d823a3f7748ddc4b",
       "sourcePath": "chains/v13/chains_dev.json",
       "upstreamSha256": "5726b01a5364d955e250939c71082c03f97da0dc9512ac9d120c6a2085173d05",
-      "ownedSha256": "d404503519fa03257659ba0cbaef68d18af1fb822b51db2790f223f7e3dffb77"
+      "ownedSha256": "e4816e1ab4df9c1112dcdeb01a1a3bc1d20f7a8dab58d255391a23e105cb1f16"
     },
     {
       "path": "development/fiat/fiats.json",
@@ -3264,7 +3264,7 @@
       "commit": "ca1c2655ff541ae5942d820423962d34fd29d7f9",
       "sourcePath": "chains/v13/chains.json",
       "upstreamSha256": "79a583f08f71139a31e00c825c746891cef50c04aa81318aaa492807757b9cec",
-      "ownedSha256": "7676aab9b30174e44a18542e4ad8bacf844b945a4150978a79e82c2d1fa7deb6"
+      "ownedSha256": "cc8fe557202a4c9ff2b03ba5517a38f00db151d510ca3574e48c9e6628ace5a0"
     },
     {
       "path": "production/fiat/fiats.json",
@@ -7469,6 +7469,15 @@
       ],
       "changes": [
         "Update Ethereum mainnet XOR to the ERC-20 registered by the SORA v2 Hashi bridge in Ethereum transaction 0xe6f241e0ef2355c5c6906e54d6e71f6e0215bbb0d6115d8b223f71ad94ebe2fd."
+      ]
+    },
+    {
+      "files": [
+        "remote-config/production/chains/v13/chains.json",
+        "remote-config/development/chains/v13/chains_dev.json"
+      ],
+      "changes": [
+        "Put Dwellir's keyed hosts first for Basilisk (wss://api-basilisk.n.dwellir.com) and UNIQUE (wss://api-unique.n.dwellir.com), and keep the projects' own nodes as fallbacks. On 2026-12-30 every public node of both networks was down (HTTP 502 and 521) while both chains kept producing blocks. Both Dwellir hosts returned the network's genesis hash, metadata and a finalized block less than 20 seconds old, and accepted a finalized-head subscription. The 2026-11-19 check removed these hosts by mistake: it requested //<key> instead of /<key> and got HTTP 403. Unique Network has announced that its chain shuts down on 2027-01-26; disable UNIQUE after that date."
       ]
     }
   ]

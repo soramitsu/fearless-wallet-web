@@ -36,7 +36,9 @@
             :currency2="currency2"
             :fee="fee"
             :extrinsicType="extrinsicType"
+            :withdrawalPercent="withdrawalPercent"
             :isExchangeB="isExchangeB"
+            @update:withdrawalPercent="withdrawalPercent = $event"
             @update:amount1="updateAmount1"
             @update:amount2="updateAmount2"
             @update:isExchangeB="updateIsExchangeB"
@@ -53,6 +55,7 @@
             :slippage="slippage"
             :showAdditionalInfo="step === 2 || step === 4"
             :fee="fee"
+            :withdrawalPercent="withdrawalPercent"
             :isExchangeB="isExchangeB"
           />
 
@@ -73,6 +76,8 @@
                 :amount1="amount1"
                 :amount2="amount2"
                 :showAdditionalInfo="true"
+                :withdrawalPercent="withdrawalPercent"
+                :isExchangeB="isExchangeB"
                 :slippage="slippage"
                 :fee="fee"
                 :extrinsicType="extrinsicType"
@@ -133,7 +138,7 @@
       :feeValue="feeValue"
       :firstIcon="icon1"
       :secondIcon="icon2"
-      :tx="tx"
+      :tx="review?.tx ?? tx"
       :extrinsicType="extrinsicType"
       @close="confirmationPasswordPopupClose"
     />
@@ -143,12 +148,15 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
+import type { TokenGroup } from '@extension-base/background/types/types';
 import PoolDescription from '@/screens/pools/PoolDescription.vue';
 import PoolHeader from '@/screens/pools/PoolHeader.vue';
 import InputsForm from '@/screens/pools/InputsForm.vue';
 import { type RequestPool } from '@/extension/background/extension-base/src/services/pools-service/types';
 import { getCostOfAssets } from '@/helpers/transfers';
-import { getTransferAssetPrice, getUtilityAsset, getXORCurrency, isValidAmountAsset } from '@/helpers/currencies';
+import { getTransferAssetPrice, getUtilityAsset } from '@/helpers/currencies';
+import { formatTransferAmount } from '@/helpers/numbers';
+import { FPNumber } from '@/sora/number';
 import PolkaswapSettingsHeader from '@/screens/polkaswap/PolkaswapSettingsHeader.vue';
 import PolkaswapSettings from '@/screens/polkaswap/PolkaswapSettings.vue';
 import PolkaswapAlert from '@/screens/polkaswap/PolkaswapAlert.vue';
@@ -158,6 +166,13 @@ import { usePoolsStore } from '@/stores/pools';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { useWalletRecovery } from '@/util/useWalletRecovery';
+
+function positiveAmount(value: string | undefined, precision: number): FPNumber | undefined {
+  if (!value || !/^\d*(?:\.\d*)?$/u.test(value) ||
+      !Number.isInteger(precision) || precision < 0 || precision > 255) return;
+  const amount = new FPNumber(value, precision);
+  if (amount.isFinity() && amount.gt(0) && amount.eq(value)) return amount;
+}
 
 export default defineComponent({ name: 'PoolDetails',
   setup: () => ({ recoveryOnly: useWalletRecovery() }),
@@ -176,6 +191,7 @@ export default defineComponent({ name: 'PoolDetails',
       networksStore: useNetworksStore(),
       poolsStore: usePoolsStore(),
       step: 1,
+      review: undefined as { tx: RequestPool; key: string } | undefined,
       amount1: '',
       amount2: '',
       extrinsicType: '',
@@ -184,6 +200,7 @@ export default defineComponent({ name: 'PoolDetails',
       showSettings: false,
       showConfirmationPasswordPopup: false,
       isExchangeB: false,
+      withdrawalPercent: undefined as number | undefined,
     };
   },
   computed: {
@@ -228,10 +245,12 @@ export default defineComponent({ name: 'PoolDetails',
       return this.poolParams?.network ?? '';
     },
     asset1MyAmount() {
-      return this.$n(+(this.poolParams?.asset1.tokenBalance ?? 0), 'decimal');
+      const asset = this.poolParams?.asset1;
+      return formatTransferAmount(asset?.pooledBalance ?? asset?.tokenBalance ?? '0', this.$i18n?.locale);
     },
     asset2MyAmount() {
-      return this.$n(+(this.poolParams?.asset2.tokenBalance ?? 0), 'decimal');
+      const asset = this.poolParams?.asset2;
+      return formatTransferAmount(asset?.pooledBalance ?? asset?.tokenBalance ?? '0', this.$i18n?.locale);
     },
     asset1PooledStr() {
       return this.$t('pools.yourPooled', { asset: this.asset1.toUpperCase() });
@@ -285,61 +304,35 @@ export default defineComponent({ name: 'PoolDetails',
 
       return getCostOfAssets(this.amount2, this.amount2AssetPrice).toString();
     },
-    currencyXOR() {
-      return getXORCurrency(this.accountsStore.balances);
+    selectionKey(): string {
+      const pool = this.poolParams;
+      return JSON.stringify([this.accountsStore.selectedWallet?.address, this.network,
+        pool?.asset1.assetKey, pool?.asset2.assetKey, pool?.asset1.id, pool?.asset2.id]);
     },
-    isValidAsset1() {
-      // для remove транзакции баланс, это баланс пула
-          const poolCurrency =
-            this.extrinsicType === 'removeLiquidity'
-              ? {
-                  ...this.currency1!,
-                  balances: this.currency1!.balances.map((item) => ({
-                    ...item,
-                    transferable: this.poolParams?.asset1.tokenBalance,
-                  })),
-                }
-              : this.currency1;
-
-          const isValid = isValidAmountAsset(poolCurrency, this.network, '0', this.amount1);
-
-          if (!isValid) return false;
-
-          return isValidAmountAsset(this.currencyXOR, this.network, this.fee, '0');
+    reviewKey(): string {
+      return JSON.stringify([this.selectionKey, this.extrinsicType, this.amount1, this.amount2, this.fee,
+        this.slippage, this.isExchangeB, this.withdrawalPercent, this.tx.assetId1, this.tx.assetId2]);
     },
-    isValidAsset2() {
-      // для remove транзакции баланс, это баланс пула
-          const poolCurrency =
-            this.extrinsicType === 'removeLiquidity'
-              ? {
-                  ...this.currency2!,
-                  balances: this.currency2!.balances.map((item) => ({
-                    ...item,
-                    transferable: this.poolParams?.asset2.tokenBalance,
-                  })),
-                }
-              : this.currency2;
+    canReview(): boolean {
+      const pool = this.poolParams;
+      if (!pool || pool.loading || !this.accountsStore.selectedWallet?.address ||
+          !Number.isFinite(this.slippage) || this.slippage < 0 || this.slippage >= 100) return false;
+      if (this.extrinsicType === 'removeLiquidity') {
+        if (!pool.isMyPool || !pool.position) return false;
+      } else if (this.extrinsicType !== 'addLiquidity' || this.recoveryOnly) return false;
 
-          const isValid = isValidAmountAsset(poolCurrency, this.network, '0', this.amount2);
+      const xor = this.utilityCurrency?.balances?.find(item => item.isUtility && isSameString(item.name, this.network));
+      if (!xor) return false;
+      const fee = positiveAmount(this.fee, xor.precision);
+      if (!fee || !new FPNumber(xor.transferable, xor.precision).gte(fee)) return false;
 
-          if (!isValid) return false;
-
-          return isValidAmountAsset(this.currencyXOR, this.network, this.fee, '0');
+      return this.canSpend(this.currency1, this.amount1, pool.asset1.tokenBalance, fee) &&
+        this.canSpend(this.currency2, this.amount2, pool.asset2.tokenBalance, fee);
     },
-    confirmBtnDisabled() {
+    confirmBtnDisabled(): boolean {
       if (this.showSettings) return false;
-
-          if (this.step === 1 || this.step === 4) return false;
-
-          if (this.step === 2) {
-            if (+this.amount1 === 0 && +this.amount2 === 0) return true;
-
-            if (!this.isValidAsset1 || !this.isValidAsset2) return true;
-
-            return this.fee === '';
-          }
-
-          return false;
+      if (this.step === 1 || this.step === 4) return !this.poolParams || !!this.poolParams.loading;
+      return !this.canReview || (this.step === 3 && this.review?.key !== this.reviewKey);
     },
     btnSecondText() {
       if (this.showSettings) return 'assets.resetToDefault';
@@ -398,27 +391,35 @@ export default defineComponent({ name: 'PoolDetails',
 
           return '';
     },
-    tx() {
+    tx(): RequestPool {
       return {
+            walletAddress: this.accountsStore.selectedWallet?.address,
+            position: this.extrinsicType === 'removeLiquidity' && this.poolParams?.position
+              ? { ...this.poolParams.position } : undefined,
             amount1: this.amount1,
             amount2: this.amount2,
-            assetId1: this.poolParams?.asset1.id,
-            assetId2: this.poolParams?.asset2.id,
+            assetId1: this.poolParams?.asset1.registryId ?? this.poolParams?.asset1.id,
+            assetId2: this.poolParams?.asset2.registryId ?? this.poolParams?.asset2.id,
             networkName: this.network,
             slippage: this.slippage,
             isExchangeB: this.isExchangeB,
+            withdrawalPercent: this.withdrawalPercent,
             expectedFee: this.fee,
           } as RequestPool;
     },
   },
   watch: {
+    selectionKey() {
+      this.resetSelection();
+    },
     recoveryOnly(restricted) {
-      if (restricted && this.extrinsicType !== 'removeLiquidity') {
+      if (restricted && this.extrinsicType !== 'removeLiquidity') this.resetSelection();
+    },
+    reviewKey() {
+      if (this.step === 3 && this.review && this.review.key !== this.reviewKey) {
         this.showConfirmationPasswordPopup = false;
-        this.showSettings = false;
-        this.step = this.poolParams?.isMyPool ? 4 : 1;
-        this.amount1 = '';
-        this.amount2 = '';
+        this.review = undefined;
+        this.step = 2;
       }
     },
   },
@@ -429,6 +430,27 @@ export default defineComponent({ name: 'PoolDetails',
         if (this.poolParams?.isMyPool) this.step = 4;
   },
   methods: {
+    canSpend(group: TokenGroup | undefined, value: string, pooled: string, fee: FPNumber): boolean {
+      const balance = group?.balances.find(item => isSameString(item.name, this.network));
+      if (!balance) return false;
+      const amount = positiveAmount(value, balance.precision);
+      if (!amount) return false;
+      const removing = this.extrinsicType === 'removeLiquidity';
+      const available = new FPNumber(removing ? pooled : balance.transferable, balance.precision);
+      const required = !removing && balance.isUtility ? amount.add(fee) : amount;
+      return available.isFinity() && available.gte(required);
+    },
+    resetSelection() {
+      this.showConfirmationPasswordPopup = false;
+      this.showSettings = false;
+      this.step = this.poolParams?.isMyPool ? 4 : 1;
+      this.amount1 = '';
+      this.amount2 = '';
+      this.isExchangeB = false;
+      this.withdrawalPercent = undefined;
+      this.extrinsicType = '';
+      this.review = undefined;
+    },
     toggleSettingsVisibility() {
       if (this.step !== 2) this.closeForm();
           else if (this.step === 2) {
@@ -439,11 +461,11 @@ export default defineComponent({ name: 'PoolDetails',
     handlerBack() {
       if (this.showSettings || this.step === 1) return;
 
-          if (this.step === 2 && this.poolParams?.isMyPool) {
-            this.step = 4;
-            this.amount1 = '';
-            this.amount2 = '';
-          } else this.step -= 1;
+      if (this.step === 2) this.resetSelection();
+      else {
+        this.review = undefined;
+        this.step -= 1;
+      }
     },
     closeForm() {
       if (this.showSettings) {
@@ -475,7 +497,7 @@ export default defineComponent({ name: 'PoolDetails',
       this.amount2 = value;
     },
     supply() {
-      if (this.recoveryOnly && !this.showPrimaryBtn) return;
+      if (this.confirmBtnDisabled || (this.recoveryOnly && !this.showPrimaryBtn)) return;
       if (this.showSettings) {
             this.slippage = this.temporarySlippage;
             this.showSettings = false;
@@ -490,8 +512,15 @@ export default defineComponent({ name: 'PoolDetails',
             return;
           }
 
-          if (this.step === 3) this.showConfirmationPasswordPopup = true;
-          else this.step += 1;
+      if (this.step === 3) {
+        this.showConfirmationPasswordPopup = true;
+      } else {
+        // Fields accept intermediate text such as .5 and 01. Sign only canonical decimals.
+        this.amount1 = new FPNumber(this.amount1, 255).toString();
+        this.amount2 = new FPNumber(this.amount2, 255).toString();
+        this.review = { tx: this.tx, key: this.reviewKey };
+        this.step = 3;
+      }
     },
     confirmationPasswordPopupClose(closeForm: boolean) {
       this.showConfirmationPasswordPopup = false;

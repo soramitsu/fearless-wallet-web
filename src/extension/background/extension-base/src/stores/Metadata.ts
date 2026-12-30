@@ -21,6 +21,11 @@ export default class MetadataStore extends (IS_EXTENSION ? BaseExtensionStore : 
     super.remove(key, update);
   }
 
+  /** Writes `entries`, then removes `keys`, in one queued operation; a failed write removes nothing. */
+  public replaceAndWait(entries: Record<string, MetadataDef>, keys: string[]): Promise<void> {
+    return super.replaceAndWait(entries, keys);
+  }
+
   public all(update: (key: string, value: MetadataDef) => void): Promise<void> {
     return super.all(update);
   }

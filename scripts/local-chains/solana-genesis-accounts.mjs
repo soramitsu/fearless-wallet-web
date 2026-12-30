@@ -13,6 +13,7 @@ import { base58 } from '@scure/base';
 
 export const SYSTEM_PROGRAM = '11111111111111111111111111111111';
 export const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
 export const ASSOCIATED_TOKEN_PROGRAM = 'ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL';
 
 const MINT_BYTES = 82;
@@ -76,36 +77,43 @@ const accountJson = (pubkey, { data = Buffer.alloc(0), lamports, owner }) => ({
  * addresses the tests need.
  */
 export async function writeSolanaGenesisAccounts({ directory, wallet, walletLamports, tokenDecimals = 6, tokenAmount }) {
-  const mint = randomSolanaAddress();
-  const mintAuthority = randomSolanaAddress();
+  const accounts = [[wallet, accountJson(wallet, { lamports: walletLamports, owner: SYSTEM_PROGRAM })]];
+  const createMint = (program, amounts, associated = false) => {
+    const mint = randomSolanaAddress();
+    const mintData = Buffer.concat([
+      Buffer.from([1, 0, 0, 0]),
+      Buffer.from(base58.decode(randomSolanaAddress())),
+      u64(amounts.reduce((sum, value) => sum + value, 0n)),
+      Buffer.from([tokenDecimals, 1]),
+      Buffer.alloc(36),
+    ]);
+    if (mintData.length !== MINT_BYTES) throw new Error('unexpected mint layout');
+    accounts.push([mint, accountJson(mint, { data: mintData, lamports: MINT_RENT_LAMPORTS, owner: program })]);
+
+    for (const amount of amounts) {
+      const address = associated ? findAssociatedTokenAddress(wallet, mint) : randomSolanaAddress();
+      const data = Buffer.concat([
+        Buffer.from(base58.decode(mint)),
+        Buffer.from(base58.decode(wallet)),
+        u64(amount),
+        Buffer.alloc(36),
+        Buffer.from([1]),
+        Buffer.alloc(12),
+        u64(0),
+        Buffer.alloc(36),
+      ]);
+
+      if (data.length !== TOKEN_ACCOUNT_BYTES) throw new Error('unexpected token account layout');
+      accounts.push([address, accountJson(address, { data, lamports: TOKEN_ACCOUNT_RENT_LAMPORTS, owner: program })]);
+    }
+    return mint;
+  };
+
+  const mint = createMint(TOKEN_PROGRAM, [tokenAmount], true);
   const walletTokenAccount = findAssociatedTokenAddress(wallet, mint);
-  const mintData = Buffer.concat([
-    Buffer.from([1, 0, 0, 0]),
-    Buffer.from(base58.decode(mintAuthority)),
-    u64(tokenAmount),
-    Buffer.from([tokenDecimals, 1]),
-    Buffer.alloc(36),
-  ]);
-  const tokenAccountData = Buffer.concat([
-    Buffer.from(base58.decode(mint)),
-    Buffer.from(base58.decode(wallet)),
-    u64(tokenAmount),
-    Buffer.alloc(36),
-    Buffer.from([1]),
-    Buffer.alloc(12),
-    u64(0),
-    Buffer.alloc(36),
-  ]);
-
-  if (mintData.length !== MINT_BYTES || tokenAccountData.length !== TOKEN_ACCOUNT_BYTES) {
-    throw new Error('unexpected SPL account layout');
-  }
-
-  const accounts = [
-    [wallet, accountJson(wallet, { lamports: walletLamports, owner: SYSTEM_PROGRAM })],
-    [mint, accountJson(mint, { data: mintData, lamports: MINT_RENT_LAMPORTS, owner: TOKEN_PROGRAM })],
-    [walletTokenAccount, accountJson(walletTokenAccount, { data: tokenAccountData, lamports: TOKEN_ACCOUNT_RENT_LAMPORTS, owner: TOKEN_PROGRAM })],
-  ];
+  const amounts = [8_000_000n, 5_500_000n, 4_000_000n];
+  const splitMint = createMint(TOKEN_PROGRAM, amounts);
+  const splitMint2022 = createMint(TOKEN_2022_PROGRAM, amounts);
   const args = [];
 
   await fs.mkdir(directory, { recursive: true });
@@ -117,5 +125,5 @@ export async function writeSolanaGenesisAccounts({ directory, wallet, walletLamp
     args.push('--account', pubkey, file);
   }
 
-  return { args, mint, walletTokenAccount };
+  return { args, mint, splitMint, splitMint2022, walletTokenAccount };
 }

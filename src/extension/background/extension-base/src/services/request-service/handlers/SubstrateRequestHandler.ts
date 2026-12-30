@@ -4,13 +4,13 @@ import {
   type PolkadotSigningContext,
 } from '@extension-base/services/wallet-connect-service/polkadotSigningContext';
 import { BehaviorSubject } from 'rxjs';
-import { logger as createLogger } from '@polkadot/util/logger';
 import { createSigningRequestId } from '@extension-base/services/request-service/signingRequestId';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import RequestBytesSign from '@extension-base/signers/RequestBytesSign';
 import RequestExtrinsicSign from '@extension-base/signers/RequestExtrinsicSign';
+import { DOTSAMA_API_TIMEOUT } from '@extension-base/const/intervals';
 import { captureSubstrateSigningContext, validateSubstrateSigningContext } from './substrateSigningContext';
 import { captureSubstrateSigningAccount, validateSubstrateSigningAccount } from './substrateSigningAccount';
-import type { Logger } from '@polkadot/util/types';
 import type {
   SignRequest,
   ResponseSigning,
@@ -20,18 +20,16 @@ import type {
 } from '@extension-base/background/types/types';
 import type { RequestService } from '@extension-base/services';
 import type State from '@extension-base/background/handlers/State';
+import { withDeadline } from '@/bootstrap/boundedAttempts';
 
 export class SubstrateRequestHandler {
-  readonly logger: Logger;
   private readonly substrateRequests: Record<string, SignRequest> = {};
   public readonly signSubject = new BehaviorSubject<SigningRequest[]>([]);
 
   constructor(
     private readonly requestService: RequestService,
     public readonly state: State
-  ) {
-    this.logger = createLogger('SubstrateRequestHandler');
-  }
+  ) {}
 
   public getSignRequest(id: string): SignRequest | undefined {
     return this.substrateRequests[id];
@@ -65,17 +63,18 @@ export class SubstrateRequestHandler {
     const payload = polkadotSigningPayload(snapshot.event);
     const signer = 'data' in payload ? new RequestBytesSign(payload) : new RequestExtrinsicSign(payload);
     const id = `wallet-connect.${crypto.randomUUID()}`;
-    // Session admission captures and queues synchronously; only ordinary site
-    // admission waits for its permission store. Retain the exact private record
-    // so every captured context can be checked at the eventual remote response.
+    // Admission can wait for the runtime. Retain the exact private record when
+    // queued so delivery can still validate it after removal from the queue.
+    let queued: SignRequest | undefined;
     const result = this.sign(
       snapshot.origin,
       signer,
       { address: payload.address, name: '', ethereumAddress: '' },
       id,
-      snapshot
+      snapshot,
+      undefined,
+      (record) => { queued = record; }
     );
-    const queued = this.substrateRequests[id];
     return {
       result,
       validate: () => {
@@ -87,13 +86,38 @@ export class SubstrateRequestHandler {
     };
   }
 
+  private async waitForRuntime(genesis: string, signal?: AbortSignal): Promise<void> {
+    const matches = Object.values(this.state.networkService.networkMap).filter(
+      (network) => network.genesisHash.toLowerCase() === genesis.toLowerCase()
+    );
+    const network = matches[0];
+    if (matches.length !== 1 || network.disabled || !['substrate', 'ethereumBased'].includes(network.ecosystem)) return;
+    const key = network.name.toLowerCase();
+    const deadline = Date.now() + DOTSAMA_API_TIMEOUT;
+    const message = 'Refresh the network runtime before signing this transaction';
+    // The worker can wake up between a site's quote and its signing request.
+    // SORA publishes the API only after connecting, before metadata is ready.
+    if (!this.state.getSubstrateApiMap[key]) await this.state.activateDappNetwork(network.name);
+    while (Date.now() < deadline) {
+      if (signal?.aborted) throw new Error('Cancelled');
+      const api = this.state.getSubstrateApiMap[key]?.api;
+      if (api) {
+        await withDeadline(api.isReadyOrError, deadline - Date.now(), message);
+        return;
+      }
+      await new Promise((resolve) => setTimeout(resolve, 100));
+    }
+    throw new Error(message);
+  }
+
   public async sign(
     url: string,
     request: RequestSign,
     account: AccountJson,
     _id?: string,
     walletConnectContext?: PolkadotSigningContext,
-    signal?: AbortSignal
+    signal?: AbortSignal,
+    onQueued?: (record: SignRequest) => void
   ): Promise<ResponseSigning> {
     const resetRevision = this.state.keyringService.walletResetRevision;
     if (this.state.keyringService.isResetting) throw new Error('Wallet reset is in progress');
@@ -110,6 +134,17 @@ export class SubstrateRequestHandler {
         'substrate',
         snapshot.account.address
       );
+    }
+    const payload = signer.payload;
+    if ('genesisHash' in payload && Array.isArray(payload.signedExtensions) && payload.signedExtensions.includes('AuthorizeCall')) {
+      await this.waitForRuntime(payload.genesisHash, signal);
+      if (snapshot.walletConnectContext) {
+        validatePolkadotSigningContext(this.state, snapshot.walletConnectContext, payload, snapshot.url);
+      } else {
+        this.requestService.authRequestHandler.assertSigningAuthorization(
+          snapshot.url, 'substrate', snapshot.account.address, authorizationRevision
+        );
+      }
     }
     if (this.state.keyringService.isResetting || this.state.keyringService.walletResetRevision !== resetRevision)
       throw new Error('Wallet changed during signing admission');
@@ -132,7 +167,7 @@ export class SubstrateRequestHandler {
         settled = true;
         signal?.removeEventListener('abort', cancel);
         delete this.substrateRequests[id];
-        this.updateIconSign(true);
+        publishRemoval(() => this.updateIconSign(true));
         return true;
       };
       const queued: SignRequest = {
@@ -149,16 +184,21 @@ export class SubstrateRequestHandler {
         },
         reject: (error) => {
           if (complete()) {
-            this.logger.log(error);
             reject(error);
           }
         },
       };
       this.substrateRequests[id] = queued;
+      onQueued?.(queued);
       signal?.addEventListener('abort', cancel, { once: true });
 
-      this.updateIconSign();
-      this.requestService.popupOpen();
+      try {
+        this.updateIconSign();
+        this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing it could still approve may stay queued.
+        queued.reject(error as Error);
+      }
     });
   }
 
@@ -169,6 +209,6 @@ export class SubstrateRequestHandler {
   public cancelPending(error: Error): void {
     for (const request of Object.values(this.substrateRequests)) request.reject(error);
 
-    this.signSubject.next([]);
+    publishRemoval(() => this.signSubject.next([]));
   }
 }

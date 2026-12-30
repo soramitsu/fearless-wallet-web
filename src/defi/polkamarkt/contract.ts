@@ -103,7 +103,20 @@ export function toCodecAmount(value: string, precision = 18): string {
   const [whole, fraction = ''] = normalized.split('.');
   if (fraction.length > precision) throw new Error(`Amount supports at most ${precision} decimal places.`);
   const result = `${whole}${fraction.padEnd(precision, '0')}`.replace(/^0+(?=\d)/, '');
-  return result || '0';
+  if (!isBalance(result)) throw new Error('Amount exceeds the SORA balance limit.');
+  return result;
+}
+
+export function isBalance(value: string | undefined): value is string {
+  return typeof value === 'string' && value.length <= 39 && INTEGER.test(value) && BigInt(value) < (1n << 128n);
+}
+
+export function validTradeAmount(value: string): boolean {
+  try {
+    return toCodecAmount(value) !== '0';
+  } catch {
+    return false;
+  }
 }
 
 export function fromCodecAmount(value: string, precision = 18): string {
@@ -112,6 +125,30 @@ export function fromCodecAmount(value: string, precision = 18): string {
   const whole = digits.slice(0, -precision).replace(/^0+(?=\d)/, '') || '0';
   const fraction = digits.slice(-precision).replace(/0+$/, '');
   return fraction ? `${whole}.${fraction}` : whole;
+}
+
+// Indexer and runtime account balances use 18-decimal base units. Payout fields
+// are aliases on different runtime versions, so take the larger one only once.
+export function maxCodecAmount(...values: (string | undefined)[]): string {
+  let max = 0n;
+  for (const value of values) {
+    const amount = BigInt(integerString(value) ?? '0');
+    if (amount > max) max = amount;
+  }
+  return max.toString();
+}
+
+export function positionShares(position: PolkamarktPosition | PolkamarktClaimable) {
+  const shares: { outcome?: PolkamarktPosition['outcome']; amount: string }[] = [];
+  const yes = integerString(position.yesShares) ?? '0';
+  const no = integerString(position.noShares) ?? '0';
+  if (yes !== '0') shares.push({ outcome: 'YES', amount: yes });
+  if (no !== '0') shares.push({ outcome: 'NO', amount: no });
+  if ('shares' in position && !shares.some(({ outcome }) => !position.outcome || outcome === position.outcome)) {
+    const amount = integerString(position.shares) ?? '0';
+    if (amount !== '0') shares.push({ outcome: position.outcome, amount });
+  }
+  return shares;
 }
 
 export function minimumAfterSlippage(codecAmount: string, slippageBps = 100): string {
@@ -198,8 +235,8 @@ export async function parseRuntimeMarket(
   const closeBlock = integerString(recordValue(market, 'closeBlock'));
   const oracle = decodeText(recordValue(condition, 'oracle'));
   const resolutionSource = decodeText(recordValue(condition, 'resolutionSource'));
-  const collateral = decimalString(recordValue(state, 'dpmCollateral'));
-  const volume = decimalString(codecValue(await call('marketVolume', marketId)));
+  const collateral = fromCodecAmount(integerString(recordValue(state, 'dpmCollateral')) ?? '0');
+  const volume = fromCodecAmount(integerString(await call('marketVolume', marketId)) ?? '0');
   const impliedYesBps = integerString(recordValue(state, 'impliedYesProbabilityBps'));
   return {
     id: marketId,
@@ -310,10 +347,10 @@ export function parseActivity(payload: unknown): { positions: PolkamarktPosition
       marketId,
       side: side === 'buy' || side === 'sell' || side === 'claim' ? side : undefined,
       outcome: outcome === 'YES' || outcome === 'NO' ? outcome : undefined,
-      collateral: decimalString(recordValue(trade, 'collateral', 'collateralUsd', 'collateralAmountUsd'), '') || undefined,
+      collateral: decimalString(recordValue(trade, 'collateral', 'collateralAmount', 'collateralUsd', 'collateralAmountUsd'), '') || undefined,
       sharesIn: decimalString(recordValue(trade, 'sharesIn'), '') || undefined,
       sharesOut: decimalString(recordValue(trade, 'sharesOut'), '') || undefined,
-      fee: decimalString(recordValue(trade, 'fee', 'feeUsd', 'feeAmountUsd'), '') || undefined,
+      fee: decimalString(recordValue(trade, 'fee', 'feeAmount', 'feeUsd', 'feeAmountUsd'), '') || undefined,
       timestamp: text(trade.timestamp),
       blockNumber: integerString(recordValue(trade, 'blockNumber', 'blockHeight')),
       extrinsicHash: text(recordValue(trade, 'extrinsicHash', 'txHash')),

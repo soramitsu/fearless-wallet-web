@@ -23,6 +23,7 @@ import KeyringStore from '@extension-base/stores/KeyringStore';
 import KeyringStoreWeb from '@extension-base/stores/KeyringStoreWeb';
 import { WEB_PASSWORD_RECORD_KEY } from '@extension-base/stores/WebPasswordRecord';
 import { TonKeyringService } from './TonKeyring';
+import { isEthereumAddressRemembered as isAccountEthereumAddress } from './EthereumAddressCheck';
 import { commitMasterEncryptedCopy, upgradeLegacyAccountPassword } from './LegacyPasswordUpgrade';
 import { alreadyPersistedAccountStore, isCurrentAccountPair, updateAccountMetadata } from './AccountMetadata';
 import { removePublicAddress, updatePublicAddress, type PublicAddressUpdateOptions } from './AddressMetadata';
@@ -130,22 +131,29 @@ export type WordCount = 12 | 15 | 18 | 21 | 24;
 
 const WORD_COUNTS: readonly number[] = [12, 15, 18, 21, 24];
 
-/** Compares the typed password with the session's in time that does not depend on where they differ. An empty
- * session password (locked) never matches. */
+/** Compare the exact JS strings without stopping at a mismatch. UTF-8 encoding
+ * would replace different unpaired surrogates with the same character. */
 function sameSessionPassword(typed: string, session: string): boolean {
   if (!session) return false;
-  const left = new TextEncoder().encode(typed);
-  const right = new TextEncoder().encode(session);
-  let difference = left.length ^ right.length;
+  let difference = typed.length === session.length ? 0 : 1;
 
-  for (let index = 0; index < Math.max(left.length, right.length); index += 1) {
-    difference |= (left[index] ?? 0) ^ (right[index] ?? 0);
+  for (let index = 0; index < Math.max(typed.length, session.length); index += 1) {
+    const left = index < typed.length ? typed.charCodeAt(index) : 0;
+    const right = index < session.length ? session.charCodeAt(index) : 0;
+    difference |= left ^ right;
   }
 
   return difference === 0;
 }
 
 type LegacyMigrationResult = 'migrated' | 'wrong_password' | 'not_found' | 'storage_failed';
+
+// Polkadot's decodePair returns views into the decrypted plaintext, which after the public key also holds the
+// recovery-phrase entropy that it does not return. The plaintext runs from the secret key to the end of a buffer of
+// its own (naclSecretboxOpen allocates it), so this zeroes all of it, the entropy included.
+function zeroDecodedPair({ secretKey }: { secretKey: Uint8Array }) {
+  new Uint8Array(secretKey.buffer, secretKey.byteOffset).fill(0);
+}
 
 // Resolves once every wallet write queued so far has landed, and rejects if one of them failed.
 async function flushWalletWrites(): Promise<void> {
@@ -161,6 +169,17 @@ export class KeyringService {
   readonly authenticatedSubject = new Subject<void>();
   clearProtocolSession?: () => Promise<void>;
   private sessionExpiryCheck?: () => void;
+
+  // Runs only after storage has committed a password change or a reset. A throw or rejection here must not stop
+  // memory from following that commit or turn it into a reported failure, so this never throws or rejects. It
+  // resolves false when the clear failed.
+  private startProtocolSessionClear(): Promise<boolean> {
+    try {
+      return Promise.resolve(this.clearProtocolSession?.()).then(() => true, () => false);
+    } catch {
+      return Promise.resolve(false);
+    }
+  }
 
   setSessionExpiryCheck(check: () => void): void {
     this.sessionExpiryCheck = check;
@@ -190,6 +209,8 @@ export class KeyringService {
     return this.securityProvenance.accountMetadata(suri, meta, requireFreshGeneration);
   }
   private authenticationRevision = 0;
+  // Counts locks only. An unlock or a password change keeps it.
+  private lockRevision = 0;
   private selectionRevision = 0;
   private selectionRequestRevision = 0;
   private enrollmentEpoch = 0;
@@ -289,7 +310,7 @@ export class KeyringService {
 
   constructor(eventService: EventService) {
     this.currentAccountReady = eventService.waitCryptoReady.then(() => this.restoreCurrentAccount());
-    void this.currentAccountReady.catch(console.error);
+    void this.currentAccountReady.catch(() => console.error('Could not restore the selected account'));
   }
 
   // A failed read rejects instead of leaving start-up waiting; start-up calls this again.
@@ -304,10 +325,10 @@ export class KeyringService {
         // A cancelled mobile selection whose compensation failed cannot regain
         // authority after worker restart, even if the SDK retains its old session.
         retired = !sessionIsApproved(await new WalletConnectRetiredSessions().readPolicy(), currentAccount.wcTopic);
-      } catch (error) {
+      } catch {
         // A retirement record that cannot be read or parsed leaves this mobile wallet unselected,
         // without writing, instead of keeping every start from opening the wallet.
-        console.error(error);
+        console.error('Could not read the WalletConnect retirement record');
         unconfirmed = true;
       }
     }
@@ -343,13 +364,26 @@ export class KeyringService {
 
   get keyringIsLocked() {
     this.sessionExpiryCheck?.();
-    // isLocked - we check only for the state when the password is set
-    return this.hasMasterPassword && keyring.keyring.isLocked;
+    // A failed SDK lock can leave its own flag clear after local revocation.
+    return this.hasMasterPassword && (!this.password || keyring.keyring.isLocked);
   }
 
   getPassword(): string {
     this.sessionExpiryCheck?.();
     return this.password;
+  }
+
+  // The master password for a recovery that starts now. It reads empty once the wallet has locked since, also after an
+  // unlock with the same password, and it enforces an overdue auto-lock. A password change keeps the session open, so a
+  // recovery waiting behind one reads the new password.
+  private sessionPasswordReader(): () => string {
+    const revision = this.lockRevision ?? 0;
+
+    return () => {
+      const password = this.getPassword();
+
+      return (this.lockRevision ?? 0) === revision ? password : '';
+    };
   }
 
   /**
@@ -490,7 +524,7 @@ export class KeyringService {
   getAllSubstrateAccounts() {
     return this.getAllAccounts().filter(
       ({ address, meta }) =>
-        !isEthereumAddress(address) &&
+        !isAccountEthereumAddress(address) &&
         meta.walletEcosystem !== WalletEcosystem.Bitcoin &&
         meta.walletEcosystem !== WalletEcosystem.Solana &&
         meta.walletEcosystem !== WalletEcosystem.Iroha
@@ -498,7 +532,7 @@ export class KeyringService {
   }
 
   getAllEthereumAccounts() {
-    return this.getAllAccounts().filter(({ address }) => isEthereumAddress(address));
+    return this.getAllAccounts().filter(({ address }) => isAccountEthereumAddress(address));
   }
 
   // A linked EVM child is displayed with its parent. An independently imported
@@ -506,12 +540,12 @@ export class KeyringService {
   getAllMainAccounts() {
     const accounts = this.getAllAccounts();
     const linkedEthereumAddresses = new Set(accounts
-      .filter(({ address }) => !isEthereumAddress(address))
+      .filter(({ address }) => !isAccountEthereumAddress(address))
       .map(({ meta }) => (meta.ethereumAddress as string | undefined)?.toLowerCase())
       .filter(Boolean));
     const mainAccounts = accounts
-      .filter(({ address }) => !isEthereumAddress(address) || !linkedEthereumAddresses.has(address.toLowerCase()))
-      .map((account) => isEthereumAddress(account.address) ? {
+      .filter(({ address }) => !isAccountEthereumAddress(address) || !linkedEthereumAddresses.has(address.toLowerCase()))
+      .map((account) => isAccountEthereumAddress(account.address) ? {
         ...account,
         meta: { ...account.meta, walletEcosystem: WalletEcosystem.Evm, ethereumAddress: account.address },
       } : account);
@@ -587,13 +621,14 @@ export class KeyringService {
 
   // The seal key comes from this account's own secret, which its password derived.
   private sealUniversalWalletPassphrase(pair: KeyringPair, passphrase: string) {
-    const json = pair.toJson(this.password);
+    // toJson decrypts a locked key to encrypt it again.
+    const json = this.withKeyOpenedOnce(pair, () => pair.toJson(this.password));
     const decoded = decodePair(this.password, base64Decode(json.encoded), json.encoding.type);
 
     try {
       return sealUniversalWalletPassphrase(passphrase, decoded.secretKey, decoded.publicKey);
     } finally {
-      decoded.secretKey.fill(0);
+      zeroDecodedPair(decoded);
     }
   }
 
@@ -622,13 +657,15 @@ export class KeyringService {
 
       return passphrase;
     } finally {
-      decoded.secretKey.fill(0);
+      zeroDecodedPair(decoded);
     }
   }
 
   // A wallet's Substrate account and its EVM child are created from the same words; either may hold the
   // password (rule: Substrate first). Signing still follows the stored address, so a wrong candidate only fails.
   universalWalletPassphraseCandidates(address: string): string[] {
+    // Every read below may expire the session. Passwords opened before that must not outlive it.
+    const revision = this.authenticationRevision ?? 0;
     const pair = this.getPair(address);
 
     if (!pair) return [];
@@ -640,14 +677,15 @@ export class KeyringService {
           isSameString((meta as FWKeyringMeta).ethereumAddress ?? '', pair.address)))
       .map(({ address: other }) => other);
     const ordered = isEthereumAddress(pair.address) ? [...linked, pair.address] : [pair.address, ...linked];
-
-    return [...new Set(ordered.map((candidate) => {
+    const candidates = [...new Set(ordered.map((candidate) => {
       try {
         return this.universalWalletPassphraseOf(candidate);
       } catch {
         return '';
       }
     }).filter(Boolean))];
+
+    return this.getPassword() && (this.authenticationRevision ?? 0) === revision ? candidates : [];
   }
 
   /** Which Universal Wallet accounts of a wallet still open with its recovery words alone. */
@@ -705,7 +743,8 @@ export class KeyringService {
       let standard: KeyringPair | undefined;
 
       try {
-        standard = this.pairFromPhrase(pair, keyring.getPair(pair.address).exportMnemonic(this.password));
+        standard = this.pairFromPhrase(pair,
+          this.withKeyOpenedOnce(pair, () => keyring.getPair(pair.address).exportMnemonic(this.password)));
       } catch {
         // Words this password cannot read are asked about like any others.
       }
@@ -926,19 +965,49 @@ export class KeyringService {
   }
 
   backupAccount(address: string, password: string) {
+    // getPair can expire the session after its password was passed here.
+    // Read-only recovery uses the supplied password independently of the session.
+    const revision = this.authenticationRevision;
+    const sessionBackup = (IS_EXTENSION || !KeyringStoreWeb.readOnly) && password === this.password;
     const pair = this.getPair(address);
 
     if (!pair) return;
 
-    try {
-      return keyring.backupAccount(pair, password);
-    } catch (error) {
-      // backupAccount locks the pair before decoding it. A failure after it
-      // opened (for example, encoding the backup) is a separate export error.
-      if (pair.isLocked && this.flagIfPreviousMasterPassword(pair, password)) {
-        throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+    if (sessionBackup && (!password || this.authenticationRevision !== revision || this.password !== password)) {
+      // Expiry may have failed to lock this pair. Retry only while the
+      // session is still revoked, without decoding or exposing SDK errors.
+      try {
+        if (!pair.isLocked && this.password === '') pair.lock();
+      } catch {
+        // A failed cleanup still denies the backup.
       }
-      throw error;
+      return;
+    }
+
+    return this.withKeyOpenedOnce(pair, () => {
+      try {
+        return keyring.backupAccount(pair, password);
+      } catch (error) {
+        // backupAccount locks the pair before decoding it. A failure after it
+        // opened (for example, encoding the backup) is a separate export error.
+        if (pair.isLocked && this.flagIfPreviousMasterPassword(pair, password)) {
+          throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+        }
+        throw error;
+      }
+    });
+  }
+
+  // An export, a backup or a check may decrypt a key that is not open: in a locked wallet, with a typed password.
+  // Unless the key was already open in an unlocked session, it is wiped again before this returns, as a lock wipes
+  // it, whether the use succeeded or not. A locked wallet may not lock again for a long time.
+  private withKeyOpenedOnce<T>(pair: KeyringPair | null | undefined, use: () => T): T {
+    const wasOpen = !!pair && !pair.isLocked;
+
+    try {
+      return use();
+    } finally {
+      if (pair && (!wasOpen || !this.password || keyring.keyring.isLocked)) pair.lock();
     }
   }
 
@@ -1080,8 +1149,8 @@ export class KeyringService {
     return this.tonKeyring.vault.exclusive(async () => {
       try {
         return await this.writeBackDeletedWallet(id);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('Could not restore the deleted wallet');
         return { ok: false, code: 'storage_failed' };
       }
     });
@@ -1118,7 +1187,9 @@ export class KeyringService {
       throw new Error('Recovery copy has no primary wallet key.');
     }
     if (wallet.ton) {
-      if (!/^[0-9a-f]{64}$/i.test(wallet.ton.publicKeyHex) || !wallet.ton.cipherSeed) {
+      // The row goes back under `ton:<address>` exactly as archived, and startup loads it only when its own address
+      // is that key. A row that names another address would be restored, lose its recovery copy, then be skipped.
+      if (!/^[0-9a-f]{64}$/i.test(wallet.ton.publicKeyHex) || !wallet.ton.cipherSeed || wallet.ton.address !== wallet.address) {
         throw new Error('Recovery copy has an invalid TON key.');
       }
       const contract = this.tonKeyring.createContractV4(hexToU8a(`0x${wallet.ton.publicKeyHex}`));
@@ -1223,6 +1294,15 @@ export class KeyringService {
     const linkedPairs = [...new Set([substratePair, ethereumPair])].filter(
       (linkedPair): linkedPair is KeyringPair => !!linkedPair && !needsLegacyPasswordMigration(linkedPair)
     );
+
+    // Keys open only in an unlocked session. A lock clears the session password first; should the keyring's own lock
+    // then fail, the SDK would still hold its master password and open any key it is asked to, and keys it did not
+    // lock would stay open. Like a key that does not open, these are locked.
+    if (!this.password) {
+      linkedPairs.forEach((linkedPair) => linkedPair.lock());
+
+      return false;
+    }
     let unlocked = true;
 
     for (const linkedPair of linkedPairs) {
@@ -1302,7 +1382,7 @@ export class KeyringService {
   }
 
   getSubstrateAddress(address: string) {
-    if (!isEthereumAddress(address)) return address;
+    if (!isAccountEthereumAddress(address)) return address;
 
     const accounts = this.getAllSubstrateAccounts();
 
@@ -1312,7 +1392,7 @@ export class KeyringService {
   }
 
   getEthereumAddress(address: string) {
-    if (isEthereumAddress(address)) return address;
+    if (isAccountEthereumAddress(address)) return address;
 
     const accounts = this.getAllAccounts();
     const addresses = this.getAddresses();
@@ -1345,7 +1425,7 @@ export class KeyringService {
     return this.tonKeyring.vault.exclusive(async () => {
       // The form enforces the same rule; this refuses a weak password however the request was sent.
       if (!newPassword || !isAcceptableNewMasterPassword(newPassword)) return false;
-      let clearing: Promise<void> | undefined;
+      let clearing: Promise<boolean> | undefined;
       try {
         await flushWalletWrites();
         assertCurrent();
@@ -1353,7 +1433,7 @@ export class KeyringService {
           .filter((pair): pair is KeyringPair => !!pair);
         const retained = await commitMasterPasswordChange(pairs, this.tonKeyring, this.hasMasterPassword,
           oldPassword, newPassword, assertCurrent, password => {
-            clearing ??= this.clearProtocolSession?.();
+            clearing ??= this.startProtocolSessionClear();
             if ((this.authenticationRevision ?? 0) !== revision) {
               this.password = '';
               this.lockSubject?.next();
@@ -1363,16 +1443,23 @@ export class KeyringService {
             if (!password) this.lockSubject?.next();
             return true;
           });
+        // Stored, so the change is made. It left the wallet open only if no lock or memory failure followed the write.
+        const open = (this.authenticationRevision ?? 0) === revision && this.password === newPassword;
         this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
-        await clearing;
-        this.authenticatedSubject?.next();
+        // The new password is stored and in force, so a failed clear must not report the change as failed. A
+        // WalletConnect session key the clear left behind came from the old password and salt, and cannot open the
+        // vault this change re-sealed.
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
         retained.forEach(address => this.access.flagPreviousMasterPair(address));
-        this.scheduleLegacyNetworkEnrollment();
-        this.access.scheduleScan(newPassword);
+        if (open) {
+          this.authenticatedSubject?.next();
+          this.scheduleLegacyNetworkEnrollment();
+          this.access.scheduleScan(newPassword);
+        }
         return true;
-      } catch (error) {
-        await clearing?.catch(console.error);
-        console.error(error);
+      } catch {
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
+        console.error('Could not change the wallet password');
         return false;
       }
     });
@@ -1419,8 +1506,18 @@ export class KeyringService {
       return { seed: await this.tonKeyring.vault.decryptVerified(request.address, () => typed) };
     }
 
-    // assertExportPassword checked the typed password is the session's, which opens the phrase.
-    return { seed: await this.tonKeyring.decodeMnemonicVerified(request.address) };
+    // assertExportPassword checked the typed password is the session's, which opens the phrase. Opening and
+    // verifying take a while: a lock, reset or password change meanwhile means the phrase is not released.
+    const revision = this.authenticationRevision ?? 0;
+    const resetRevision = this.resetRevision ?? 0;
+    const seed = await this.tonKeyring.decodeMnemonicVerified(request.address);
+
+    if (!sameSessionPassword(request.password, this.getPassword()) || keyring.keyring.isLocked || this.resetting ||
+      (this.authenticationRevision ?? 0) !== revision || (this.resetRevision ?? 0) !== resetRevision) {
+      throw new TonKeyringError('keyring_locked');
+    }
+
+    return { seed };
   }
 
   // Keyring accounts only; TON phrases are verified asynchronously by exportAccountMnemonic.
@@ -1436,6 +1533,10 @@ export class KeyringService {
 
     if (needsLegacyPasswordMigration(accountPair)) throw new Error(LEGACY_PASSWORD_REQUIRED);
 
+    return this.withKeyOpenedOnce(accountPair, () => this.readMnemonic(address, passphrase, accountPair));
+  }
+
+  private readMnemonic(address: string, passphrase: string, accountPair: KeyringPair | null): ResponseExportSeed {
     try {
       const pair = keyring.getPair(address);
       const seed = pair.exportMnemonic(passphrase);
@@ -1464,32 +1565,46 @@ export class KeyringService {
     }
   }
 
-  public accountExportPrivateKey({ address }: RequestExportSeed): ResponseExportPrivateKey {
+  public accountExportPrivateKey({ address, password }: RequestExportSeed): ResponseExportPrivateKey {
+    // Read-only recovery can use the account's previous password. Both the
+    // backup and the decode must use this input even if a session is open.
+    let recoveryPassword: string | undefined;
+    if (!IS_EXTENSION && KeyringStoreWeb.readOnly) {
+      if (typeof password !== 'string' || !password) throw new TonKeyringError('wrong_password');
+      recoveryPassword = password;
+    }
     const pair = this.getPair(address);
 
     if (needsLegacyPasswordMigration(pair)) throw new Error(LEGACY_PASSWORD_REQUIRED);
 
-    let json: KeyringPair$Json | undefined;
+    const restoreLock = recoveryPassword !== undefined && pair?.isLocked;
 
     try {
-      json = this.backupAccount(address, this.password);
-    } catch (error) {
-      if (pair && this.flagIfPreviousMasterPassword(pair)) throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+      let json: KeyringPair$Json | undefined;
 
-      throw error;
+      try {
+        json = this.backupAccount(address, recoveryPassword ?? this.password);
+      } catch (error) {
+        if (pair && this.flagIfPreviousMasterPassword(pair, recoveryPassword)) {
+          throw new Error(PREVIOUS_PASSWORD_REQUIRED, { cause: error });
+        }
+        throw error;
+      }
+
+      if (!json) throw new Error('Json was not exported');
+
+      const decoded = decodePair(recoveryPassword ?? this.password, base64Decode(json.encoded), json.encoding.type);
+      try {
+        const privateKey = u8aToHex(decoded.secretKey);
+        const publicKey = u8aToHex(decoded.publicKey);
+
+        return { privateKey, publicKey };
+      } finally {
+        zeroDecodedPair(decoded);
+      }
+    } finally {
+      if (restoreLock) pair.lock();
     }
-
-    if (!json) throw new Error('Json was not exported');
-
-    const decoded = decodePair(this.password, base64Decode(json.encoded), json.encoding.type);
-
-    const privateKey = u8aToHex(decoded.secretKey);
-    const publicKey = u8aToHex(decoded.publicKey);
-
-    return {
-      privateKey,
-      publicKey,
-    };
   }
 
   // `pri(keyring.export.rowSeed)`.
@@ -1588,10 +1703,10 @@ export class KeyringService {
 
     if (secretKey === null) throw new Error('Secret key is undefined');
 
-    const cosignerBytes = Object.fromEntries(Object.entries(cosigners).map(([key, value]) => [key, hexToU8a(value)]));
-
-    try { return encryptForCosigners(data, cosignerBytes, secretKey); }
-    finally { secretKey.fill(0); }
+    try {
+      const cosignerBytes = Object.fromEntries(Object.entries(cosigners).map(([key, value]) => [key, hexToU8a(value)]));
+      return encryptForCosigners(data, cosignerBytes, secretKey);
+    } finally { secretKey.fill(0); }
   }
 
   unlockKeyring({ password }: RequestUnlockExtension): boolean {
@@ -1605,8 +1720,8 @@ export class KeyringService {
       this.access.scheduleScan(password);
 
       return true;
-    } catch (e) {
-      console.info(e);
+    } catch {
+      console.info('Could not unlock the wallet');
 
       return false;
     }
@@ -1634,23 +1749,31 @@ export class KeyringService {
   }
 
   lockKeyring(): boolean {
+    // Revoke local authority before calling anything that could fail or notify a subscriber.
+    const wasUnlocked = !!this.password;
+    this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
+    this.lockRevision = (this.lockRevision ?? 0) + 1;
+    this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
+    this.password = '';
+    this.universalPassphraseCache?.clear();
+
+    let success = true;
     try {
-      const wasUnlocked = !!this.password;
       keyring.lockAll();
-      this.authenticationRevision = (this.authenticationRevision ?? 0) + 1;
-
-      this.password = '';
-      this.universalPassphraseCache?.clear();
-      this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
-      this.access.cancelScan();
-      if (wasUnlocked) this.lockSubject?.next();
-
-      return true;
-    } catch (e) {
-      console.error(e);
-
-      return false;
+    } catch {
+      success = false;
     }
+    try {
+      this.access.cancelScan();
+    } catch {
+      success = false;
+    }
+    try {
+      if (wasUnlocked) this.lockSubject?.next();
+    } catch {
+      success = false;
+    }
+    return success;
   }
 
   resetWallet(beforeReset?: () => Promise<void>): Promise<boolean> {
@@ -1660,7 +1783,7 @@ export class KeyringService {
       this.resetRevision = (this.resetRevision ?? 0) + 1;
       this.enrollmentEpoch = (this.enrollmentEpoch ?? 0) + 1;
       let committed = false;
-      let clearing: Promise<void> | undefined;
+      let clearing: Promise<boolean> | undefined;
       try {
         await beforeReset?.();
         // The handler clears State/Sora too. Direct callers still acknowledge
@@ -1679,7 +1802,7 @@ export class KeyringService {
           return mutation;
         }, () => {
           committed = true;
-          clearing = this.clearProtocolSession?.();
+          clearing = this.startProtocolSessionClear();
           // Memory changes only after storage acknowledges every archive/removal.
           try {
             for (const pair of pairs) { pair.lock(); keyring.keyring.removePair(pair.address); }
@@ -1696,15 +1819,16 @@ export class KeyringService {
           }
         });
         return true;
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('Could not finish the wallet reset');
         // Once storage has archived and removed the wallet the reset is done, whatever failed in memory after it.
         // Reported with the wallet locked, as in 3.0.6: a retry would find no stored record for the keys still in
         // memory, and a restart reads the stored state.
         return committed;
       } finally {
         this.resetting = false;
-        await clearing;
+        // The wallet is erased whatever happens to the protocol sessions, so a failed clear is only logged.
+        if (clearing && !(await clearing)) console.error('Could not clear the protocol session');
       }
     });
     this.resetWork = work;
@@ -1789,9 +1913,9 @@ export class KeyringService {
 
     try {
       for (const candidate of opened) await upgradeLegacyAccountPassword(candidate, password);
-    } catch (e) {
+    } catch {
       // Each pair commits on its own. One that failed stays pending and can be retried.
-      console.error(e);
+      console.error('Could not move an account to the master password');
     }
 
     if (needsLegacyPasswordMigration(this.getPair(address))) return 'storage_failed';
@@ -1809,7 +1933,9 @@ export class KeyringService {
     walletEcosystem,
     password,
   }: RequestRecoverAccountWithPassword): Promise<ResponseRecoverAccountWithPassword> {
-    if (!this.password) return { ok: false, code: 'locked' };
+    const sessionPassword = this.sessionPasswordReader();
+
+    if (!sessionPassword()) return { ok: false, code: 'locked' };
     if (this.resetWork || this.resetting) return { ok: false, code: 'storage_failed' };
     const resetRevision = this.resetRevision ?? 0;
 
@@ -1817,11 +1943,16 @@ export class KeyringService {
       if (!this.tonKeyring.accountSubject.value[address]) return { ok: false, code: 'not_found' };
 
       try {
-        const result = await this.tonKeyring.vault.recoverWithPassword(address, password, () => this.password);
+        const result = await this.tonKeyring.vault.recoverWithPassword(address, password, sessionPassword);
+
+        // The wallet may lock after the vault's last check. What it stored stays, but is not reported as recovered.
+        if (!sessionPassword()) return { ok: false, code: 'locked' };
 
         return result === 'recovered' ? { ok: true } : { ok: false, code: result };
-      } catch (e) {
-        console.error(e);
+      } catch (error) {
+        // The wallet locked while recovery ran: the person unlocks and retries.
+        if (error instanceof TonKeyringError && error.code === 'keyring_locked') return { ok: false, code: 'locked' };
+        console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };
       }
@@ -1830,7 +1961,7 @@ export class KeyringService {
     // Native recovery shares password/reset ordering with TON and imports. The
     // current master password is read only after earlier changes have committed.
     return this.tonKeyring.vault.exclusive(async () => {
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       if (this.resetting || (this.resetRevision ?? 0) !== resetRevision) return { ok: false, code: 'storage_failed' };
       const pair = this.getPair(address);
 
@@ -1838,6 +1969,8 @@ export class KeyringService {
 
       if (needsLegacyPasswordMigration(pair)) {
         const result = await this.migrateLegacyAccount(address, password);
+
+        if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
 
         return result === 'migrated' ? { ok: true } : { ok: false, code: result };
       }
@@ -1848,13 +1981,13 @@ export class KeyringService {
       try {
         // The same verified copy-and-commit as the legacy upgrade; the record stays a master-password one.
         await upgradeLegacyAccountPassword(pair, password);
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not move the account to the master password');
 
         return { ok: false, code: 'storage_failed' };
       }
 
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       this.access.clearPreviousMasterPair(address);
       this.scheduleLegacyNetworkEnrollment();
 
@@ -1870,7 +2003,9 @@ export class KeyringService {
     phrase,
     derivationPath,
   }: RequestRecoverAccountWithPhrase): Promise<ResponseRecoverAccountWithPhrase> {
-    if (!this.password) return { ok: false, code: 'locked' };
+    const sessionPassword = this.sessionPasswordReader();
+
+    if (!sessionPassword()) return { ok: false, code: 'locked' };
     if (this.resetWork || this.resetting) return { ok: false, code: 'storage_failed' };
     const resetRevision = this.resetRevision ?? 0;
 
@@ -1878,11 +2013,14 @@ export class KeyringService {
       if (!this.tonKeyring.accountSubject.value[address]) return { ok: false, code: 'not_found' };
 
       try {
-        const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, () => this.password);
+        const recovered = await this.tonKeyring.vault.recoverWithPhrase(address, phrase, sessionPassword);
+
+        if (!sessionPassword()) return { ok: false, code: 'locked' };
 
         return recovered ? { ok: true } : { ok: false, code: 'phrase_mismatch' };
-      } catch (e) {
-        console.error(e);
+      } catch (error) {
+        if (error instanceof TonKeyringError && error.code === 'keyring_locked') return { ok: false, code: 'locked' };
+        console.error('Could not recover the TON account');
 
         return { ok: false, code: 'storage_failed' };
       }
@@ -1891,7 +2029,7 @@ export class KeyringService {
     // Native recovery shares password/reset ordering with TON and imports. The
     // current master password is read only after earlier changes have committed.
     return this.tonKeyring.vault.exclusive(async () => {
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       if (this.resetting || (this.resetRevision ?? 0) !== resetRevision) return { ok: false, code: 'storage_failed' };
       const pair = this.getPair(address);
 
@@ -1903,13 +2041,13 @@ export class KeyringService {
 
       try {
         await commitMasterEncryptedCopy(pair, copy);
-      } catch (e) {
-        console.error(e);
+      } catch {
+        console.error('Could not save the account copy from its phrase');
 
         return { ok: false, code: 'storage_failed' };
       }
 
-      if (!this.password || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
+      if (!sessionPassword() || keyring.keyring.isLocked) return { ok: false, code: 'locked' };
       this.access.clearPreviousMasterPair(address);
       this.scheduleLegacyNetworkEnrollment();
 
@@ -1933,9 +2071,14 @@ export class KeyringService {
         // reproduces the stored key.
         for (const { suri, rule } of substratePasswordRecoveryAttempts(typed, pair.type)) {
           const copy = createSubstratePairFromUri(suri, { ...pair.meta }, pair.type, rule);
-          const sameAddress = isEthereum ? isSameString(copy.address, pair.address) : copy.address === pair.address;
-
-          if (sameAddress) return copy;
+          let sameAddress = false;
+          try {
+            sameAddress = isEthereum ? isSameString(copy.address, pair.address) : copy.address === pair.address;
+            if (sameAddress) return copy;
+          } finally {
+            // Only a matching candidate passes to the caller, which locks it after use.
+            if (!sameAddress) copy.lock();
+          }
         }
       } catch {
         // Not a phrase or path for this key type.

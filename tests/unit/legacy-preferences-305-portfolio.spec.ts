@@ -441,7 +441,11 @@ describe('portfolio preferences derived from 3.0.5', () => {
     expect(Object.keys(accountsStore.assetPreferences)).toHaveLength(shown.length);
 
     accountsStore.setSelectedWallet(wallet(SECOND_SUBSTRATE_ADDRESS));
-    accountsStore.setIsBalanceLoading(false);
+    await nextTick();
+    expect(manageRows('manageShown')).toEqual([]);
+    expect(manageRows('manageHidden')).toEqual([]);
+    // The second wallet owns its own balances, even when both wallets hold the same assets.
+    accountsStore.setBalance({ accountAddress: SECOND_SUBSTRATE_ADDRESS, details: fundedSubstrateBalances() });
     await nextTick();
 
     expect(manageRows('manageShown')).toEqual(expect.arrayContaining(['Kusama:KSM', 'Ethereum:USDT']));

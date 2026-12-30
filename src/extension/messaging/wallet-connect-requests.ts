@@ -11,7 +11,7 @@ import type {
   WalletConnectTransactionRequest,
   PairingSubjectType,
 } from '@extension-base/services/wallet-connect-service/types';
-import type { NotificationResponse } from '@extension-base/background/types/types';
+import type { BasicTxResponse, NotificationResponse } from '@extension-base/background/types/types';
 
 export function newConnection(request: RequestConnectWalletConnect): Promise<Record<string, string> | boolean> {
   return sendMessage('pri(walletConnect.connect)', request);
@@ -63,7 +63,7 @@ export function subscribeWalletConnectRequest(
   return sendMessage('pri(walletConnect.signing.requests.subscribe)', null, cb);
 }
 
-export function walletConnectRequestApprove(address: string, approvalId: string): Promise<boolean> {
+export function walletConnectRequestApprove(address: string, approvalId: string): Promise<boolean | BasicTxResponse> {
   return sendMessage('pri(walletConnect.request.approve)', { address, approvalId });
 }
 

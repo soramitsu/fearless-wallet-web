@@ -1,4 +1,3 @@
-import type { NftSettings } from '@extension-base/services/nft-service/types';
 import type { Node, NetworkName, WalletAddress } from '@/interfaces';
 import type { HiddenAssets } from '@/stores/accounts/types';
 import type { AssetPreference } from '@/portfolio/assetIdentity';
@@ -55,7 +54,6 @@ class AccountController {
   private readonly agreeSwapDisclaimer = 'agree-swap-disclaimer';
   private readonly hidingPoolsBanner = 'hiding-pools-banner';
   private readonly hiddenWarningNetworks = 'hidden-warning-networks';
-  private readonly nftSettings = 'nftSettings';
 
   public setAssetTipData(count: number, time: number) {
     this.lsAccount.set(this.assetTipData, { count, time });
@@ -110,14 +108,6 @@ class AccountController {
 
   public setLang(lang: Lang): void {
     this.lsAccount.set(this.langStorageName, lang);
-  }
-
-  public setNftSettings(settings: NftSettings) {
-    this.lsAccount.set(this.nftSettings, settings);
-  }
-
-  public getNftSettings(): Partial<NftSettings> {
-    return this.lsAccount.get<Partial<NftSettings>>(this.nftSettings).value ?? {};
   }
 
   /**

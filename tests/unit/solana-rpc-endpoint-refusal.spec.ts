@@ -27,7 +27,11 @@ const WALLET = 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk';
 const USDC_MINT = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
 const SPL_TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const SIGNATURE = '5NfHnqDyzT9qyfxZDq2sSskAMGuFZ3VRqW4EQxghKqrKYdKq6cZNW1J34w7qE6nGx1eDQe5s2eKxB2ZtE1xU9qgN';
-const [MAINNET_BETA, PUBLICNODE, VIBE_STATION, DRPC] = UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet;
+const [PUBLICNODE, VIBE_STATION] = UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS.mainnet;
+// Restored or custom node lists can still include these two retired defaults.
+const MAINNET_BETA = 'https://api.mainnet-beta.solana.com';
+const DRPC = 'https://solana.drpc.org';
+const historicalNodes = [MAINNET_BETA, PUBLICNODE, VIBE_STATION, DRPC];
 const noWait = { sleep: async () => undefined };
 
 const jsonResponse = (body: unknown, status = 200) =>
@@ -91,7 +95,7 @@ function endpoints(answers: Record<string, Answer>, { clusterBound = false } = {
 
     return answers[url](body);
   });
-  const options = { fetchFn, network: 'mainnet' as const, failover: noWait };
+  const options = { fetchFn, network: 'mainnet' as const, failover: noWait, rpcUrls: historicalNodes };
 
   return { client: clusterBound ? createClusterBoundSolanaRpcClient(options) : new SolanaRpcClient(options), posts };
 }
@@ -172,18 +176,19 @@ describe('Solana JSON-RPC endpoints that refuse the extension', () => {
     await expect(client.sendRawTransaction(signed)).resolves.toBe(SIGNATURE);
     expect(posts.map(({ url }) => url)).toEqual([MAINNET_BETA, PUBLICNODE]);
 
+    // As in the wallet: an endpoint is asked for its cluster first, so one that refuses every call never gets the send.
     const refusedEverywhere = endpoints({
       [MAINNET_BETA]: PRODUCTION_FROM_AN_EXTENSION[MAINNET_BETA],
       [PUBLICNODE]: () => new Response('Request blocked', { status: 403 }),
       [VIBE_STATION]: () => new Response('Request blocked', { status: 403 }),
       [DRPC]: PRODUCTION_FROM_AN_EXTENSION[DRPC],
-    });
+    }, { clusterBound: true });
 
     await expect(refusedEverywhere.client.sendRawTransaction(signed)).rejects.toMatchObject({
       ambiguous: false,
       message: 'solana_broadcast_rejected',
     });
-    expect(refusedEverywhere.posts).toHaveLength(4);
+    expect(refusedEverywhere.posts.map(({ method }) => method)).toEqual(Array(4).fill('getGenesisHash'));
   });
 
   it('reads the token accounts from the node that serves them when PublicNode refuses', async () => {
@@ -391,7 +396,9 @@ describe('Solana token rows when the token accounts cannot be read', () => {
     Object.assign(state, { balanceService });
     balanceService.balanceMap[ADDRESS] = getMockAssets(networkMap, WalletEcosystem.Solana);
     const getBalances = vi.fn(async () => answers.shift()!);
-    const solana = new SolanaBalanceService(state, { getBalances });
+    // A left-out token's accounts are read again before it is zeroed; here they are closed.
+    const getTokenAccounts = vi.fn(async (addresses: string[]) => addresses.map(() => null));
+    const solana = new SolanaBalanceService(state, { getBalances, getTokenAccounts });
     const fetch = () => solana.fetchBalance({ address: ADDRESS, solanaAddress: WALLET, networks: ['solana'] });
     const balanceOf = (id: string) =>
       balanceService.balanceMap[ADDRESS].flatMap(({ balances }) => balances).find((balance) => balance.id === id && balance.name === 'Solana');
@@ -420,7 +427,7 @@ describe('Solana token rows when the token accounts cannot be read', () => {
     warn.mockRestore();
   });
 
-  it('still zeroes a token that a complete read no longer lists', async () => {
+  it('still zeroes a token that a complete read no longer lists and whose account is closed', async () => {
     const { fetch, balanceOf } = startBackground([response('2.5', [usdc]), response('2.5', [])]);
 
     await fetch();

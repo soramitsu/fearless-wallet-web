@@ -118,6 +118,7 @@ import {
   getSummaryTransferableBalanceFilteredByActiveNetworks,
 } from '@/helpers/currencies';
 import { isNetworkGroup } from '@/helpers/common';
+import { mobileChainMatches } from '@/helpers/mobileChain';
 import { FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
 import BaseApi from '@/util/BaseApi';
 import { useNetworksStore } from '@/stores/networks';
@@ -163,12 +164,7 @@ export default defineComponent({ name: 'CurrencyItem' ,
               const network = this.networksStore.getNetwork(name);
 
               if (account && account.chains) {
-                return account.chains.some((halfChainId) => {
-                  if (network && network.chainId)
-                    return network.chainId.includes(halfChainId) && state === APIItemState.READY;
-
-                  return false;
-                });
+                return state === APIItemState.READY && mobileChainMatches(network, account.chains);
               }
             }
 
@@ -230,9 +226,7 @@ export default defineComponent({ name: 'CurrencyItem' ,
               );
               const network = this.networksStore.getNetwork(balance.name);
 
-              if (account && account.chains) {
-                if (!account.chains.some((el) => network?.chainId?.includes(el))) return false;
-              }
+              if (account?.chains && !mobileChainMatches(network, account.chains)) return false;
 
               return filterBalanceItemsByNetwork(balance, this.selectedNetwork);
             });

@@ -1,0 +1,328 @@
+{
+  "schemaVersion": 1,
+  "baseCommit": "08b800c40e88ff27f8801c9ff1c511aadea3c377",
+  "sourceTreeBeforeReview": "27c2f94f094c3f27a6301c54095a7160906d302b",
+  "sourceManifestSha256": "a5606585e19a8eb1c5ab5295c8750b72ddb972cf4316a1b36c503ddddda5a816",
+  "reviewedAt": "2026-12-13T00:32:05.539501+09:00",
+  "node": "24.19.0",
+  "webExt": "10.6.0",
+  "builds": {
+    "keyless": {
+      "baseline": "firefox-webext-warning-baseline-ci.json",
+      "priorBaseline": "ae3aad3be178b6876a47a78afe0105328d1ad788e9d4d7bd5e94672ce4662666",
+      "newBaseline": "63a486383fc93addb32f1d973d6ad5d09af98bfdf3eddcae964f9b96d9384168",
+      "packageSha256": "1c09e046114c7cd87da8cef0bdd6448d27535376d23145c0af7f4f0a1c65d978",
+      "lintSha256": "1c187c62fe095522c4ed53cd92472a80eb79a82066d586b2305e585946f2b05e"
+    },
+    "provider": {
+      "baseline": "firefox-webext-warning-baseline.json",
+      "priorBaseline": "de765b29c20e5229baa9eb6af36183e387dbaa06f04b30652cd955bde4fd4a48",
+      "newBaseline": "bb350a77d89ce289a28061b3bbd80ca4a65206b5ac94f8130e9bd1ddc4990f9d",
+      "packageSha256": "87c85d412e102a0bc21ad14b90578658cbadfcc1547222bf6b6f3398e0e3b748",
+      "lintSha256": "64fcb215336c8525c3bf1d28bed4b3d942c6871c79d6fdbdd21263a04046b640"
+    }
+  },
+  "priorWarningSet": "6239481f195fc50e9564167552f9aa9d442b4526e973765a15eefcfcb70bc1d8",
+  "newWarningSet": "823b153e8396fc50c329717f6f006a10a55fa4a5754122b61b2aa582583c3e81",
+  "errors": 0,
+  "notices": 0,
+  "warnings": 36,
+  "warningCodes": {
+    "DANGEROUS_EVAL": 35,
+    "UNSAFE_VAR_ASSIGNMENT": 1
+  },
+  "identicalExpressions": 36,
+  "matchingTrees": 36,
+  "verification": "The two builds have identical warning locations and expressions. Each warning matched its predecessor by logical file, code, message and description. All 36 expressions were byte-identical and had the same syntax tree. Each variant retains its own exact package file hashes.",
+  "scope": "The review covers changes to these warnings only. The pre-existing warnings remain. Any change to the warning set or a reviewed file requires another check.",
+  "sites": [
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:3787",
+      "current": "1:3787",
+      "expressionSha256": "e9c0ee86ebeb3751e5d36878a8ed65018879811f6341a39dfa843f94b6ea3e4c",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:4545",
+      "current": "1:4545",
+      "expressionSha256": "e9c0ee86ebeb3751e5d36878a8ed65018879811f6341a39dfa843f94b6ea3e4c",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:6140",
+      "current": "1:6140",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:13972",
+      "current": "1:13972",
+      "expressionSha256": "7031c5471a3a5be5803332c389c0d4b533b42e12da077d523b064b7e20265fd8",
+      "syntaxSha256": "948d836cc8646f114ee9a82d3c46d6af84a8a8a58ed570564c738f1a9fb416e9"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:16971",
+      "current": "1:16971",
+      "expressionSha256": "e9c0ee86ebeb3751e5d36878a8ed65018879811f6341a39dfa843f94b6ea3e4c",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:18482",
+      "current": "1:18482",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "56:3740",
+      "current": "56:3740",
+      "expressionSha256": "e9c0ee86ebeb3751e5d36878a8ed65018879811f6341a39dfa843f94b6ea3e4c",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/assert-CYQ49uO2.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "56:5251",
+      "current": "56:5251",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:55272",
+      "current": "2:55272",
+      "expressionSha256": "3efd13ccfa875e72beab60747d08272c2a23781e9a1d79a56678a439da5fc285",
+      "syntaxSha256": "1c0693fbf1ecb0a864d840a5e9305877a36e7c6dcd2dcfd9a513da62720b23a7"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:57841",
+      "current": "2:57841",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:66797",
+      "current": "2:66797",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:74636",
+      "current": "2:74636",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:81802",
+      "current": "2:81802",
+      "expressionSha256": "3be2db37220626c886d353f63d087054f2853e5eb6767e258ba47870f2ff6596",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:83317",
+      "current": "2:83317",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:92612",
+      "current": "2:92612",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:99961",
+      "current": "2:99961",
+      "expressionSha256": "3be2db37220626c886d353f63d087054f2853e5eb6767e258ba47870f2ff6596",
+      "syntaxSha256": "5895566b1e0494fa738c96e240b2d9132c1688de7b460d9f8dbe4551970f282f"
+    },
+    {
+      "file": "chunks/background-vendor/bcryptjs-R9iWXEb1.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:101476",
+      "current": "2:101476",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/background-vendor/core-js-pure-CPQEBsNf.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "1:389",
+      "current": "1:389",
+      "expressionSha256": "39e60488af709d7dd0bdbd65a270ff9d0fecb0a39591ae20c4601d18bc8589b0",
+      "syntaxSha256": "99dd81eae2b061b8f19e8d961c3db56f782073ab3e2b7d6038b3a64fa7ed8cda"
+    },
+    {
+      "file": "chunks/background-vendor/subwallet-keyring-BzfqDvBo.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:66086",
+      "current": "2:66086",
+      "expressionSha256": "9a6789977918c457702c485e0944cf08cd683307fc5bc4bfe1df1881050c1fcb",
+      "syntaxSha256": "ec5561719b1b3967932bedbaaed3f80c33c4a76a51801749afc01dfa53aba8cd"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:8460",
+      "current": "2:8460",
+      "expressionSha256": "27d6418732a3a1a84db0d0f77eda24d59c1ae67c54b5c5777ef4b75a55167939",
+      "syntaxSha256": "7be3e527b9b2f9e53056ac1a11d46b246540aab0ff520bbad34a9f144169ea47"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:9218",
+      "current": "2:9218",
+      "expressionSha256": "27d6418732a3a1a84db0d0f77eda24d59c1ae67c54b5c5777ef4b75a55167939",
+      "syntaxSha256": "7be3e527b9b2f9e53056ac1a11d46b246540aab0ff520bbad34a9f144169ea47"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:10810",
+      "current": "2:10810",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:18634",
+      "current": "2:18634",
+      "expressionSha256": "26e157fa09ad9fa1e994ea6cb3715e51aa8469fe213c6c72b1753069133c7d0f",
+      "syntaxSha256": "8b5b763c9a708d3654d777838b4f5f3f78e41f5bb3dde08c9c88320ae02e59b8"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:21631",
+      "current": "2:21631",
+      "expressionSha256": "27d6418732a3a1a84db0d0f77eda24d59c1ae67c54b5c5777ef4b75a55167939",
+      "syntaxSha256": "7be3e527b9b2f9e53056ac1a11d46b246540aab0ff520bbad34a9f144169ea47"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:23139",
+      "current": "2:23139",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:51522",
+      "current": "11:51522",
+      "expressionSha256": "f56b9d83d7e9c6231446e5a80a72497fb54efc06794a546b029d14c15c23e019",
+      "syntaxSha256": "ebaceee40d2cd62373871a27ca26716e9e308c890e0e686259a460c8237d78f4"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:54222",
+      "current": "11:54222",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:63466",
+      "current": "11:63466",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:71286",
+      "current": "11:71286",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:78436",
+      "current": "11:78436",
+      "expressionSha256": "27d6418732a3a1a84db0d0f77eda24d59c1ae67c54b5c5777ef4b75a55167939",
+      "syntaxSha256": "7be3e527b9b2f9e53056ac1a11d46b246540aab0ff520bbad34a9f144169ea47"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:79944",
+      "current": "11:79944",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:89192",
+      "current": "11:89192",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:96525",
+      "current": "11:96525",
+      "expressionSha256": "27d6418732a3a1a84db0d0f77eda24d59c1ae67c54b5c5777ef4b75a55167939",
+      "syntaxSha256": "7be3e527b9b2f9e53056ac1a11d46b246540aab0ff520bbad34a9f144169ea47"
+    },
+    {
+      "file": "chunks/dist.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "11:98033",
+      "current": "11:98033",
+      "expressionSha256": "a7a640e79e325e4d41e57f2d194c0c9ff1588319df0613a2d820320e2d4db89a",
+      "syntaxSha256": "28faa123052b947a1b85bcb3ec6189042a9c247f00abc0b2e4fa9758a203d4d0"
+    },
+    {
+      "file": "chunks/mountApp.js",
+      "code": "DANGEROUS_EVAL",
+      "previous": "2:229738",
+      "current": "2:231450",
+      "expressionSha256": "fa111551f5b386d007e5ce2a10c866b9eb74bd43967c8b59a8d9485d99c0bdbc",
+      "syntaxSha256": "5c0cd7338780aca359649955070d8417e0d18fab741516c3ee4a84dd9eb3702c"
+    },
+    {
+      "file": "chunks/nfts.js",
+      "code": "UNSAFE_VAR_ASSIGNMENT",
+      "previous": "1:1780",
+      "current": "1:1780",
+      "expressionSha256": "2225a00c9b68c3f2a01ccdfedf8404c2eab3cedd05bfaf22f1c4db299ffc6c7b",
+      "syntaxSha256": "af783c9e0ebcc5cf4a40b7da57cdd89add7bf398e8c62df102dd1381b968bcd8"
+    }
+  ]
+}

@@ -1,6 +1,6 @@
 import { UNIVERSAL_WALLET_DERIVATION_PATHS, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
-import { encodeIrohaI105Address, type IrohaNetworkInput } from '@/util/iroha';
+import { encodeIrohaI105Address, resolveIrohaAddress as resolvePresentIrohaAddress, type IrohaNetworkInput } from '@/util/iroha';
 import {
   UNIVERSAL_WALLET_IDENTITY_SCHEMA_VERSION,
   UNIVERSAL_WALLET_IDENTITY_SOURCES,
@@ -283,7 +283,9 @@ function resolveIrohaAddress(
   primaryEcosystem: WalletEcosystem,
   network: IrohaNetworkInput
 ): string | undefined {
-  const tairaFallback = primaryEcosystem === WalletEcosystem.Iroha ? primaryAddress : meta.irohaAddress;
+  const stored = primaryEcosystem === WalletEcosystem.Iroha ? primaryAddress : meta.irohaAddress;
+  // Without a stored key, a stored address in the earlier format still names its key.
+  const tairaFallback = resolvePresentIrohaAddress({ addresses: [stored] }, 'taira') ?? stored;
   const publicKeyHex = normalizeHex(meta.irohaPublicKeyHex);
   if (publicKeyHex) {
     try {

@@ -19,7 +19,7 @@ const haveSignRequests = (extensionStore: ExtensionStore): number =>
   Object.keys(extensionStore.signSolanaRequests).length ||
   Object.keys(extensionStore.signTonRequests ?? {}).length;
 const haveMetaRequests = (extensionStore: ExtensionStore): number => extensionStore.metaRequests.length;
-const getStakingNetwork = async (stakingStore: StakingStore, network: NetworkName): Promise<NetworkParams> =>
+const getStakingNetwork = async (stakingStore: StakingStore, network: NetworkName): Promise<NetworkParams | undefined> =>
   await new Promise((res) => setTimeout(() => res(stakingStore.getStakingNetwork(network)), 100));
 
 const routeParam = (value: string | string[] | undefined): string => (Array.isArray(value) ? value[0] ?? '' : value ?? '');

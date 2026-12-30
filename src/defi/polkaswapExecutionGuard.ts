@@ -10,10 +10,15 @@ type RuntimeAccountAsset = {
   balance: { transferable: string };
 };
 
-const decimal = (value: unknown): FPNumber | null => {
+// Parses at the asset's own precision. Flooring a balance only makes the check stricter. An amount to spend or a fee
+// must be exact (`exact`): parsing every asset at 18 places floored the amount of an asset with more decimals, so the
+// balance check covered fewer units than the reviewed amount.
+const decimal = (value: unknown, precision = FPNumber.DEFAULT_PRECISION, exact = false): FPNumber | null => {
   try {
-    const amount = new FPNumber(String(value ?? ''));
-    return amount.isFinity() && amount.isGteZero() ? amount : null;
+    const text = String(value ?? '');
+    const amount = new FPNumber(text, precision);
+    if (!amount.isFinity() || !amount.isGteZero()) return null;
+    return exact && !amount.value.isEqualTo(text) ? null : amount;
   } catch {
     return null;
   }
@@ -43,9 +48,9 @@ export function validatePolkaswapExecution({
     return { code: BasicTxErrorCode.INVALID_PARAM, message: 'The selected SORA asset is no longer available.' };
   }
 
-  const sourceAmount = decimal(request.amountA);
-  const sourceAvailable = decimal(source.transferable);
-  const fee = decimal(networkFee);
+  const sourceAmount = decimal(request.amountA, source.precision, true);
+  const sourceAvailable = decimal(source.transferable, source.precision);
+  const fee = decimal(networkFee, FPNumber.DEFAULT_PRECISION, true);
   if (!sourceAmount?.isGreaterThan(FPNumber.ZERO) || !sourceAvailable || !fee?.isGreaterThan(FPNumber.ZERO)) {
     return { code: BasicTxErrorCode.INVALID_PARAM, message: 'Refresh the SORA quote and current network fee.' };
   }
@@ -56,7 +61,7 @@ export function validatePolkaswapExecution({
       ({ id, name }) =>
         id.toLowerCase() === SORA_XOR_ASSET_ID.toLowerCase() && name.toLowerCase() === SORA_NETWORK_NAME
     );
-  const xorAvailable = decimal(xor?.transferable);
+  const xorAvailable = decimal(xor?.transferable, xor?.precision);
   if (!xorAvailable || xorAvailable.lt(fee)) {
     return { code: BasicTxErrorCode.BALANCE_TO_LOW, message: 'Add enough XOR to pay the current SORA network fee.' };
   }
@@ -100,8 +105,8 @@ export function validateAuthoritativePolkaswapExecution({
   }
 
   try {
-    const amount = decimal(sourceAmount);
-    const fee = decimal(networkFee);
+    const amount = decimal(sourceAmount, source.decimals, true);
+    const fee = decimal(networkFee, xor.decimals, true);
     const sourceAvailable = FPNumber.fromCodecValue(source.balance.transferable, source.decimals);
     const xorAvailable = FPNumber.fromCodecValue(xor.balance.transferable, xor.decimals);
 

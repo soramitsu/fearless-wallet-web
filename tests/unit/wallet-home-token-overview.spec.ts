@@ -65,6 +65,19 @@ describe("a token's own page", () => {
     vi.unstubAllGlobals();
   });
 
+  it('does not advertise one network’s price on a group with conflicting quotes', async () => {
+    const { networksStore } = openWallet(balances([['Polkadot', 'dot', '10'], ['Polkadot AssetHub', 'dot', '2']]));
+    networksStore.allNetworks = networksStore.allNetworks.map((network) => network.name === 'Polkadot AssetHub'
+      ? { ...network, assets: network.assets.map((asset) => ({ ...asset, priceId: 'hub' })) }
+      : network);
+    networksStore.setPrices({ tokenPriceMap: { polkadot: 5, hub: 6 }, tokenPriceChange: {} });
+    const wrapper = mountPage('group:dot');
+    await flushPromises();
+
+    expect(wrapper.get('[data-testid="tokenValue"]').text()).toContain('$62.00');
+    expect(wrapper.find('[data-testid="tokenUnitPrice"]').exists()).toBe(false);
+  });
+
   it('adds up the token across its networks and lists where it is, largest first', async () => {
     openWallet(balances([['Polkadot', 'dot', '12.5', '4.2'], ['Polkadot AssetHub', 'dot', '2'], ['Ethereum', 'eth', '0.75']]));
     const wrapper = mountPage('group:dot');

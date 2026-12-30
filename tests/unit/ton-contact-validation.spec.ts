@@ -4,6 +4,7 @@ import { Address } from '@ton/core';
 import EditAddressBook from '@/screens/wallet&asset/EditAddressBook.vue';
 
 const state = vi.hoisted(() => ({ isTon: true, set: vi.fn(), validate: vi.fn(() => false) }));
+vi.mock('@/stores/networks', () => ({ useNetworksStore: () => ({ getNetwork: () => ({ ecosystem: 'substrate' }) }) }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => ({ selectedWallet: { isTon: state.isTon } }) }));
 vi.mock('@extension-base/stores/Storage', () => ({ storage: { get: async () => ({ addressBook: {} }), set: state.set } }));
 vi.mock('@/util/BaseApi', () => ({ default: { validateAddress: state.validate, encodeAddress: (address: string) => address } }));

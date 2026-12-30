@@ -38,23 +38,52 @@ export function buildNftCollectionKey(ecosystem: string, chainId: string, contra
   return `${ecosystem.toLowerCase()}:${chainId}:${normalizeNftContract(ecosystem, contract)}`;
 }
 
-export function buildAvailableNftKey(chainId: string, contract: string): string {
-  return `${chainId}:${contract.trim().toLowerCase()}`;
+export function buildAvailableNftKey(chainId: string, contract: string, owner?: string): string {
+  const key = `${chainId}:${contract.trim().toLowerCase()}`;
+  return owner === undefined ? key : `${owner.toLowerCase()}:${key}`;
+}
+
+function collectOwnedNfts(state: ChainNftState[string], chainId: string, ecosystem: string, owner?: string) {
+  const collections = new Map<string, PortfolioNftCollection>();
+
+  Object.values(state ?? {}).forEach((collection) => {
+    if (!collection?.address || !collection.ownedNfts?.length) return;
+
+    const ownedNfts = collection.ownedNfts.filter(
+      (token) => token.isOwned && (owner === undefined || (!!owner && isSameString(token.ownedBy, owner)))
+    );
+    if (!ownedNfts.length) return;
+
+    const key = buildNftCollectionKey(ecosystem, chainId, collection.address);
+    const existing = collections.get(key);
+
+    if (!existing) {
+      collections.set(key, { ...collection, ownedNfts, key, chainId, ecosystem });
+      return;
+    }
+
+    const tokens = new Map(existing.ownedNfts.map((nft) => [nft.id, nft]));
+    ownedNfts.forEach((nft) => tokens.set(nft.id, nft));
+    existing.ownedNfts = [...tokens.values()];
+    existing.lastSyncedAt = Math.max(existing.lastSyncedAt ?? 0, collection.lastSyncedAt ?? 0) || undefined;
+    existing.isSpam = existing.isSpam || collection.isSpam;
+    existing.syncStale = existing.syncStale || collection.syncStale;
+  });
+
+  return collections;
 }
 
 export function findNftCollection(
   nfts: ChainNftState,
   networks: NetworkJson[],
   chainId: string,
-  contract: string
+  contract: string,
+  owner?: string
 ): NftCollection | undefined {
   const network = networks.find((item) => isSameString(String(item.chainId), chainId));
   const ecosystem = String(network?.ecosystem ?? 'evm');
-  const expected = normalizeNftContract(ecosystem, contract);
-
-  return Object.values(nfts[chainId] ?? {}).find(
-    (collection) => normalizeNftContract(ecosystem, collection.address) === expected
-  );
+  const key = buildNftCollectionKey(ecosystem, chainId, contract);
+  return collectOwnedNfts(nfts[chainId], chainId, ecosystem, owner).get(key);
 }
 
 export function buildNftNetworkSections({
@@ -67,26 +96,7 @@ export function buildNftNetworkSections({
   Object.entries(nfts).forEach(([chainId, state]) => {
     const network = networks.find((item) => isSameString(String(item.chainId), chainId));
     const ecosystem = String(network?.ecosystem ?? 'evm');
-    const collections = new Map<string, PortfolioNftCollection>();
-
-    Object.values(state ?? {}).forEach((collection) => {
-      if (!collection?.address || !collection.ownedNfts?.length) return;
-
-      const key = buildNftCollectionKey(ecosystem, chainId, collection.address);
-      const existing = collections.get(key);
-
-      if (!existing) {
-        collections.set(key, { ...collection, key, chainId, ecosystem });
-        return;
-      }
-
-      const tokens = new Map(existing.ownedNfts.map((nft) => [nft.id, nft]));
-      collection.ownedNfts.forEach((nft) => tokens.set(nft.id, nft));
-      existing.ownedNfts = [...tokens.values()];
-      existing.lastSyncedAt = Math.max(existing.lastSyncedAt ?? 0, collection.lastSyncedAt ?? 0) || undefined;
-      existing.syncStale = existing.syncStale || collection.syncStale;
-    });
-
+    const collections = collectOwnedNfts(state, chainId, ecosystem, address);
     if (!collections.size) return;
 
     const values = [...collections.values()].sort((left, right) =>

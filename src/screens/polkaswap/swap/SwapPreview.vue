@@ -39,7 +39,7 @@ export default defineComponent({ name: 'SwapPreview',
   components: { SwapInfo },
   props: {
     marketType: { default: '' },
-    slippage: { default: '' },
+    slippage: { type: Number, default: 0 },
     sendAmount: { default: '' },
     receiveAmount: { default: '' },
     sendValue: { default: '' },

@@ -34,6 +34,18 @@
           @click="$emit('manage')"
         />
       </div>
+      <CircleButton
+        v-else-if="nftTabActive"
+        backgroundColor="none"
+        tooltipText="nft.hideNfts"
+        placement="left"
+        :ariaLabel="$t('nft.hideNfts')"
+        target=".nft-filter-btn button"
+        iconName="filter"
+        data-testid="nftFilterBtn"
+        class="nft-filter-btn"
+        @click="$emit('manageNfts')"
+      />
     </div>
   </div>
 </template>
@@ -58,8 +70,9 @@ export default defineComponent({ name: 'ContentSettings' ,
     showPortfolioTab: Boolean,
     /** All wallets lists what every wallet holds: it has no NFTs or Manage of its own. */
     allWallets: Boolean,
+    hasNftOwner: Boolean,
   },
-  emits: ['update:activeTabName', 'manage'],
+  emits: ['update:activeTabName', 'manage', 'manageNfts'],
   computed: {
     tabsOptions(): TabsOptions[] {
       return [
@@ -67,6 +80,9 @@ export default defineComponent({ name: 'ContentSettings' ,
         ...(this.showPortfolioTab ? [{ label: 'walletHome.tabs.portfolio', tabName: Components.PortfolioAllocation }] : []),
         ...(this.allWallets ? [] : [{ label: 'walletHome.tabs.nfts', tabName: Components.Nfts }]),
       ] as TabsOptions[];
+    },
+    nftTabActive(): boolean {
+      return this.syncedActiveTabName === Components.Nfts && !this.allWallets && this.hasNftOwner;
     },
     listTabActive(): boolean {
       return this.syncedActiveTabName === Components.Currencies && !this.allWallets;

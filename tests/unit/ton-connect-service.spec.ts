@@ -1,14 +1,22 @@
+import { NOTHING_TO_TELL, type Shown } from '@extension-base/utils/onceShown';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const phishing = vi.hoisted(() => ({ denied: vi.fn(async () => false) }));
 
 vi.mock('@polkadot/phishing', () => ({ checkIfDenied: phishing.denied }));
 
-import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRelaxed, loadStateInit } from '@ton/core';
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
+
+import { Address, Cell, beginCell, contractAddress, loadMessage, loadMessageRelaxed, loadStateInit, storeMessage } from '@ton/core';
 import { keyPairFromSeed, signVerify } from '@ton/crypto';
 import { WalletContractV4 } from '@ton/ton';
 import { TonConnectService, type TonConnectEvent } from '@extension-base/services/ton-connect-service';
+import { sendTonConnectTransaction, signTonData, signTonProof } from '@extension-base/services/ton-connect-service/signer';
 import TonRequestHandler from '@extension-base/services/request-service/handlers/TonRequestHandler';
+import { createStorageTonPendingSendStore, TonTransactionStatusUnknownError } from '@extension-base/api/ton/pendingSends';
+import { TonProviderError } from '@extension-base/services/ton-provider';
+import { memoryStorageBackend } from './helpers/tonPendingSends';
 import type { TonConnectSessionsRecord } from '@extension-base/services/ton-connect-service/store';
 import { DappSigningPausedError } from '@/util/dappSigningKillSwitch';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -88,9 +96,10 @@ function setup(options: { signingAllowed?: boolean; deployed?: boolean } = {}) {
 
   requestService.tonRequestHandler = new TonRequestHandler(requestService as never);
 
-  const service = new TonConnectService(state as never, async () => manifest, () => NOW, memoryStore());
+  const store = memoryStore();
+  const service = new TonConnectService(state as never, async () => manifest, () => NOW, store);
 
-  return { service, state, provider, sent, tonAccounts, handler: requestService.tonRequestHandler as TonRequestHandler };
+  return { service, state, provider, sent, tonAccounts, store, handler: requestService.tonRequestHandler as TonRequestHandler };
 }
 
 async function connectWithProof(service: TonConnectService, origin = ORIGIN) {
@@ -227,6 +236,106 @@ describe('TON Connect service: connect', () => {
     expect(await flaggedConnect.event).toMatchObject({ event: 'connect_error' });
     expect(await flagged.service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
   });
+
+  it('signs one proof when the same prompt is approved twice at once', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+    const results = await Promise.allSettled([service.approveConnect(request.id, ADDRESS), service.approveConnect(request.id, ADDRESS)]);
+
+    expect(results.map(({ status }) => status)).toEqual(['fulfilled', 'rejected']);
+    expect(state.keyringService.tonKeyring.decodeMnemonicVerified).toHaveBeenCalledOnce();
+    expect((await event).event).toBe('connect');
+  });
+
+  it('declines all prompts on lock even if the updated queue cannot be published', async () => {
+    const { service } = setup();
+    const pending = [ORIGIN, 'https://other.example'].map((origin) =>
+      service.connect(origin, 2, { manifestUrl: manifest.url, items: [{ name: 'ton_addr' }] })
+    );
+    await vi.waitFor(() => expect(service.numConnectRequests).toBe(2));
+    const errors = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    vi.spyOn(service.connectRequestsSubject, 'next').mockImplementationOnce(() => {
+      throw new Error('private queue details');
+    });
+    service.cancelPending();
+    expect(service.numConnectRequests).toBe(0);
+    for (const event of await Promise.all(pending))
+      expect(event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
+    errors.mockRestore();
+  });
+
+  it('answers the page and keeps no prompt when the prompt cannot be shown', async () => {
+    const { service, state } = setup();
+    vi.spyOn(state.requestService as { popupOpen: () => void }, 'popupOpen').mockImplementationOnce(() => {
+      throw new Error('popup failed');
+    });
+    expect(await service.connect(ORIGIN, 2, { manifestUrl: manifest.url, items: [{ name: 'ton_addr' }] })).toMatchObject({
+      event: 'connect_error', payload: { code: 0 },
+    });
+    expect(service.numConnectRequests).toBe(0);
+    expect(service.connectRequestsSubject.value).toHaveLength(0);
+  });
+
+  it('signs nothing and connects nothing when the prompt is cancelled while its approval checks the site', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+
+    phishing.denied.mockImplementationOnce(async () => {
+      service.cancelPending();
+
+      return false;
+    });
+    expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
+    expect(state.keyringService.tonKeyring.decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
+    expect(await service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
+  });
+
+  it('leaves no session behind when the wallet is reset while a proof is being signed', async () => {
+    const { service, state } = setup();
+    const { event, request } = await connectWithProof(service);
+    let reset: Promise<void> | undefined;
+    const sign = state.keyringService.tonKeyring.mnemonicToKeyPair.getMockImplementation()!;
+
+    state.keyringService.tonKeyring.mnemonicToKeyPair.mockImplementationOnce(async (...args: Parameters<typeof sign>) => {
+      reset = service.resetWallet();
+
+      return sign(...args);
+    });
+    expect(await service.approveConnect(request.id, ADDRESS)).toBe(false);
+    await reset;
+    expect(await event).toMatchObject({ event: 'connect_error', payload: { code: 300, message: 'The user declined the connection' } });
+    expect(await service.listSessions()).toEqual([]);
+  });
+
+  it('does not bring back a session the person disconnected while the page was reconnecting', async () => {
+    const { service, store } = setup();
+    const first = await connectWithProof(service);
+
+    await service.approveConnect(first.request.id, ADDRESS);
+    await first.event;
+
+    const read = store.readSessions;
+
+    // The disconnect lands after the reconnect read the session and before it saves it.
+    store.readSessions = async () => {
+      const record = await read();
+
+      store.readSessions = read;
+      await service.disconnectSession(ORIGIN);
+
+      return record;
+    };
+
+    const reply = service.connect(ORIGIN, 2, { manifestUrl: `${ORIGIN}/m.json`, items: [{ name: 'ton_addr' }] });
+
+    // Not reconnected silently: the page is asked about as a new one.
+    await vi.waitFor(() => expect(service.connectRequestsSubject.value).toHaveLength(1));
+    expect((await read()).sessions).toEqual({});
+    service.rejectConnect(service.connectRequestsSubject.value[0].id);
+    expect(await reply).toMatchObject({ event: 'connect_error', payload: { code: 300 } });
+    expect(await service.restoreConnection(ORIGIN)).toMatchObject({ event: 'connect_error', payload: { code: 100 } });
+  });
 });
 
 describe('TON Connect service: requests', () => {
@@ -249,12 +358,12 @@ describe('TON Connect service: requests', () => {
     const [id] = Object.keys(context.handler.signTonSubject.value);
     const queued = context.handler.getTonSignRequest(id)!;
 
-    queued.resolve(await context.service.approveSigning(queued, () => undefined));
+    queued.resolve(await context.service.approveSigning(queued, () => undefined, () => NOTHING_TO_TELL));
 
     return context.handler.signTonSubject;
   }
 
-  it('signs and sends a reviewed transaction with send mode 3, expiring at valid_until', async () => {
+  it('signs and sends a reviewed transaction with send mode 3, expiring at its valid_until', async () => {
     const context = await connected();
     const destination = RECIPIENT.toString({ bounceable: false, urlSafe: true });
     const comment = beginCell().storeUint(0, 32).storeStringTail('gm').endCell().toBoc().toString('base64');
@@ -309,6 +418,36 @@ describe('TON Connect service: requests', () => {
     expect(internal.info.bounce).toBe(false);
   });
 
+  // The dApp has the signed message, and a deleted account counts its messages from 0 again: one that is still valid pays twice.
+  it.each([
+    ['a far future', NOW + 20 * 365 * 86_400, NOW + 300],
+    ['a day', NOW + 86_400, NOW + 300],
+    ['a second too long', NOW + 301, NOW + 300],
+    ['milliseconds', (NOW + 86_400) * 1_000, NOW + 300],
+    ['nothing', undefined, NOW + 300],
+    ['five minutes', NOW + 300, NOW + 300],
+    ['a shorter time', NOW + 299, NOW + 299],
+    ['one second', NOW + 1, NOW + 1],
+  ])('signs a message that is valid for five minutes at most: the dApp asks for %s', async (_name, asked, signed) => {
+    for (const seqno of [0, 7]) {
+      const context = await connected();
+      context.provider.getWalletState.mockResolvedValue({ seqno, deployed: seqno > 0 });
+      const response = context.service.send(ORIGIN, {
+        id: '1',
+        method: 'sendTransaction',
+        params: [JSON.stringify({ valid_until: asked, messages: [{ address: RECIPIENT.toString(), amount: '1' }] })],
+      });
+
+      await approveQueued(context);
+      expect(await response).toHaveProperty('result');
+      const body = loadMessage(context.sent[0].beginParse()).body.beginParse();
+
+      body.skip(512 + 32); // signature, wallet id
+      expect(body.loadUint(32)).toBe(signed);
+      expect(body.loadUint(32)).toBe(seqno);
+    }
+  });
+
   it('sends no state init from a deployed wallet', async () => {
     const context = await connected({ deployed: true });
     const response = context.service.send(ORIGIN, {
@@ -361,6 +500,46 @@ describe('TON Connect service: requests', () => {
     expect(await context.service.send(ORIGIN, { id: '6', method: 'signMessage', params: ['{}'] })).toMatchObject({ id: '6', error: { code: 400 } });
   });
 
+  it.each([
+    ['a provider’s error', new TonProviderError('ton_provider_request_failed', 'https://node.example/fixture-key answered 403', 403), 'ton_provider_request_failed'],
+    ['an error with the node’s URL', new Error('fetch https://node.example/fixture-key failed'), 'Internal JSON-RPC error'],
+    ['a payment that may have gone out', new Error('ton_previous_send_pending'), 'ton_previous_send_pending'],
+  ])('tells the page only the wallet’s own words about %s', async (_label, error, message) => {
+    const context = await connected();
+    const response = context.service.send(ORIGIN, { id: '5', method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    context.handler.getTonSignRequest(Object.keys(context.handler.signTonSubject.value)[0])!.reject(error);
+    expect(await response).toEqual({ id: '5', error: { code: 0, message } });
+  });
+
+  it('answers a request the lock ended as a rejection', async () => {
+    const context = await connected();
+    const response = context.service.send(ORIGIN, { id: '5', method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    context.handler.cancelPending(new Error('Wallet locked. Request approval again after unlocking.'));
+    expect(await response).toEqual({ id: '5', error: { code: 300, message: 'The user declined the request' } });
+  });
+
+  it.each([
+    ['the same id', '5'],
+    ['an older id', '4'],
+  ])('lets one of two concurrent requests reach the review when the second carries %s', async (_, secondId) => {
+    const context = await connected();
+    const request = (id: string) => ({ id, method: 'signData', params: [JSON.stringify({ type: 'text', text: 'x' })] });
+    const first = context.service.send(ORIGIN, request('5'));
+    const second = context.service.send(ORIGIN, request(secondId));
+
+    await vi.waitFor(() => expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1));
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(1);
+    expect(await second).toMatchObject({ id: secondId, error: { code: 1 } });
+    context.handler.getTonSignRequest(Object.keys(context.handler.signTonSubject.value)[0])!.reject(new Error('Cancelled'));
+    expect(await first).toMatchObject({ id: '5', error: { code: 300 } });
+    expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(0);
+  });
+
   it('answers a page that is not connected with code 100', async () => {
     const { service } = setup();
 
@@ -403,6 +582,35 @@ describe('TON Connect service: requests', () => {
     await vi.waitFor(() => expect(events.map(({ event }) => event)).toEqual(['disconnect']));
   });
 
+  it('restores the approved testnet, rejects mainnet requests and broadcasts only on testnet', async () => {
+    const context = setup();
+    const { state, service, provider, handler } = context;
+    const testnet = vi.fn(async () => provider);
+    const mainnet = vi.spyOn(state.getTonApiMap['ton mainnet'].api, 'broadcaster');
+    state.networkService.networkValues.push({ name: 'TON Testnet' });
+    Object.assign(state.getTonApiMap, { 'ton testnet': { api: { broadcaster: testnet } } });
+    const { event, request } = await connectWithProof(service);
+    await service.approveConnect(request.id, ADDRESS, '-3');
+    expect(items(await event)[0]).toMatchObject({ network: '-3' });
+    expect(items(await service.restoreConnection(ORIGIN))[0]).toMatchObject({ network: '-3' });
+    expect((await service.listSessions())[0].network).toBe('-3');
+    expect(await service.send(ORIGIN, {
+      id: '1', method: 'signData', params: [JSON.stringify({ network: '-239', type: 'text', text: 'example' })],
+    })).toMatchObject({ error: { code: 1 } });
+    const messages = [{ address: RECIPIENT.toString({ testOnly: true }), amount: '100' }];
+    expect(await service.send(ORIGIN, {
+      id: '2', method: 'sendTransaction', params: [JSON.stringify({ network: '-239', messages })],
+    })).toMatchObject({ error: { code: 1 } });
+    const result = service.send(ORIGIN, {
+      id: '3', method: 'sendTransaction', params: [JSON.stringify({ messages })],
+    });
+    await vi.waitFor(() => expect(Object.values(handler.signTonSubject.value)[0]).toMatchObject({ network: '-3' }));
+    await approveQueued(context);
+    expect(await result).toHaveProperty('result');
+    expect(testnet).toHaveBeenCalledOnce();
+    expect(mainnet).not.toHaveBeenCalled();
+  });
+
   it('refuses a transaction for another network before it reaches the review', async () => {
     const context = await connected();
 
@@ -414,5 +622,210 @@ describe('TON Connect service: requests', () => {
       })
     ).toMatchObject({ error: { code: 1 } });
     expect(Object.keys(context.handler.signTonSubject.value)).toHaveLength(0);
+  });
+});
+
+describe('TON Connect key cleanup', () => {
+  function signing() {
+    const ctx = setup();
+    const raw = Buffer.from(keyPair.secretKey);
+    const ring = ctx.state.keyringService.tonKeyring;
+    ring.mnemonicToKeyPair.mockResolvedValueOnce({ publicKey: keyPair.publicKey, secretKey: raw });
+    const beforeSend = vi.fn();
+    const tx = { validUntil: NOW + 60, messages: [
+      { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
+    ] };
+    const send = () => sendTonConnectTransaction(ctx.state as never, ADDRESS, tx, beforeSend, () => NOTHING_TO_TELL, () => NOTHING_TO_TELL, () => NOW);
+    return { ...ctx, raw, ring, send, beforeSend };
+  }
+
+  it('clears both key views before the handoff hook and provider call', async () => {
+    const { send, beforeSend, provider, raw } = signing();
+    const create = vi.spyOn(wallet, 'createTransfer');
+    const observations: boolean[] = [];
+    const check = () => {
+      const copy = (create.mock.calls[0][0] as { secretKey: Buffer }).secretKey;
+      observations.push(raw.every(x => x === 0), copy.every(x => x === 0));
+    };
+    try {
+      beforeSend.mockImplementationOnce(check);
+      provider.sendMessage.mockImplementationOnce(async () => { check(); });
+      await send();
+      expect(observations).toEqual([true, true, true, true]);
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('clears the original even if wiping the signing copy throws', async () => {
+    const { send, beforeSend, provider, raw } = signing();
+    const create = vi.spyOn(wallet, 'createTransfer').mockImplementationOnce((options) => {
+      const { secretKey } = options as { secretKey: Buffer };
+      Object.defineProperty(secretKey, 'fill', { value() { throw new Error('wipe failed'); } });
+      return beginCell().endCell();
+    });
+    try {
+      await expect(send()).rejects.toThrow('wipe failed');
+      expect(raw.every(x => x === 0)).toBe(true);
+      expect(beforeSend).not.toHaveBeenCalled();
+      expect(provider.sendMessage).not.toHaveBeenCalled();
+    } finally {
+      create.mockRestore();
+    }
+  });
+
+  it('rejects a different login during broadcaster selection before reading wallet state', async () => {
+    const { state, send, provider, ring } = signing();
+    state.getTonApiMap['ton mainnet'].api.broadcaster = async () => {
+      state.keyringService.walletAuthenticationRevision++;
+      return provider;
+    };
+    await expect(send()).rejects.toThrow('Wallet changed');
+    expect(provider.getWalletState).not.toHaveBeenCalled();
+    expect(ring.decodeMnemonicVerified).not.toHaveBeenCalled();
+  });
+
+  it('stops on a reset revision change during lookup before opening the vault', async () => {
+    const { state, send, provider, ring } = signing();
+    provider.getWalletState.mockImplementationOnce(async () => {
+      state.keyringService.walletResetRevision++;
+      return { seqno: 7, deployed: false };
+    });
+    await expect(send()).rejects.toThrow('Wallet changed');
+    expect(ring.decodeMnemonicVerified).not.toHaveBeenCalled();
+    expect(provider.sendMessage).not.toHaveBeenCalled();
+  });
+
+  it.each(['proof', 'data', 'transaction'])('rejects a changed sender after phrase verification for %s', async (kind) => {
+    const { state, send, tonAccounts, ring } = signing();
+    ring.decodeMnemonicVerified.mockImplementationOnce(async () => {
+      tonAccounts[ADDRESS] = { publicKey: Buffer.alloc(32, 1), walletContract: wallet };
+      return 'fixture';
+    });
+    const input = { address: ADDRESS, timestamp: NOW, domain: 'app.example' };
+    const pending = kind === 'proof' ? signTonProof(state as never, { ...input, payload: 'test' })
+      : kind === 'data' ? signTonData(state as never, { ...input, data: { type: 'text', text: 'test' } })
+        : send();
+    await expect(pending).rejects.toThrow('TON account changed');
+    expect(ring.mnemonicToKeyPair).not.toHaveBeenCalled();
+  });
+
+  it('clears a key completed after removal of the sender', async () => {
+    const { send, tonAccounts, ring, raw, beforeSend } = signing();
+    ring.mnemonicToKeyPair.mockReset().mockImplementationOnce(async () => {
+      delete tonAccounts[ADDRESS];
+      return { publicKey: keyPair.publicKey, secretKey: raw };
+    });
+    await expect(send()).rejects.toThrow('TON account changed');
+    expect(raw.every(x => x === 0)).toBe(true);
+    expect(beforeSend).not.toHaveBeenCalled();
+  });
+});
+
+describe('TON Connect send whose broadcast may have reached the network', () => {
+  function inDoubt(backend = memoryStorageBackend()) {
+    const ctx = setup({ deployed: true });
+    const store = createStorageTonPendingSendStore(backend as never);
+    let clock = NOW;
+    const send = (validUntil = NOW + 60, reportPrevious: () => Shown = () => NOTHING_TO_TELL, reportSent: () => Shown = () => NOTHING_TO_TELL) =>
+      sendTonConnectTransaction(ctx.state as never, ADDRESS, { validUntil, messages: [
+        { address: RECIPIENT.toString(), destination: RECIPIENT, bounce: true, amount: 1n },
+      ] }, () => undefined, reportPrevious, reportSent, () => clock, '-239', store);
+    const sentHash = (call: number) => {
+      const sent = loadMessage((ctx.provider.sendMessage.mock.calls[call][0] as Cell).beginParse());
+      if (sent.info.type !== 'external-in') throw new Error('Expected an external message');
+      return beginCell().store(storeMessage({ ...sent, info: { ...sent.info, importFee: 0n }, init: null }, { forceRef: true }))
+        .endCell().hash().toString('hex');
+    };
+    const keyOpenings = () => ctx.state.keyringService.tonKeyring.mnemonicToKeyPair.mock.calls.length;
+
+    return { ...ctx, store, send, sentHash, keyOpenings, at: (seconds: number) => { clock = seconds; },
+      recorded: () => store.get('mainnet', wallet.address.toRawString()) };
+  }
+
+  async function firstInDoubt(ctx: ReturnType<typeof inDoubt>) {
+    ctx.provider.sendMessage.mockRejectedValueOnce(new TonProviderError('ton_provider_request_failed', 'The operation was aborted'));
+    const error = await ctx.send().then(() => undefined, (e: unknown) => e);
+    return { error, hash: ctx.sentHash(0) };
+  }
+
+  it('reports a timed-out broadcast as an unknown outcome with the message hash, recorded until its valid_until', async () => {
+    const ctx = inDoubt();
+    const { error, hash } = await firstInDoubt(ctx);
+    expect(error).toBeInstanceOf(TonTransactionStatusUnknownError);
+    expect(error).toMatchObject({ message: 'ton_broadcast_ambiguous', transactionHash: hash });
+    expect(await ctx.recorded()).toEqual({
+      address: wallet.address.toRawString(), network: 'mainnet', seqno: 7, validUntil: NOW + 60, hash, recordedAt: NOW * 1000,
+    });
+  });
+
+  it('counts the five minutes from the signing, not from the request, and records the signed expiry', async () => {
+    const ctx = inDoubt();
+    ctx.at(NOW + 3_000);
+    ctx.provider.sendMessage.mockRejectedValueOnce(new TonProviderError('ton_provider_request_failed', 'The operation was aborted'));
+    await expect(ctx.send(NOW + 86_400)).rejects.toMatchObject({ message: 'ton_broadcast_ambiguous' });
+    const body = loadMessage((ctx.provider.sendMessage.mock.calls[0][0] as Cell).beginParse()).body.beginParse();
+
+    expect(body.skip(512 + 32).loadUint(32)).toBe(NOW + 3_300);
+    expect(await ctx.recorded()).toMatchObject({ validUntil: NOW + 3_300, recordedAt: (NOW + 3_000) * 1_000 });
+  });
+
+  it('refuses the dApp\'s retry and opens no key while the seqno has not moved and the message has not expired', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.at(NOW + 119);
+    await expect(ctx.send()).rejects.toMatchObject({ message: 'ton_previous_send_pending', transactionHash: hash });
+    expect(ctx.keyOpenings()).toBe(1);
+    expect(ctx.provider.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('reports once that the message in doubt was processed, then lets the next request go', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.provider.getWalletState.mockResolvedValue({ seqno: 8, deployed: true });
+    await expect(ctx.send()).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+    expect(ctx.keyOpenings()).toBe(1);
+    expect(await ctx.recorded()).toBeUndefined();
+    await ctx.send();
+    expect(ctx.provider.sendMessage).toHaveBeenCalledTimes(2);
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('keeps an earlier transfer that went through until the approval window has shown it', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.provider.getWalletState.mockResolvedValue({ seqno: 8, deployed: true });
+    let show!: () => void;
+    // No window, one that closed before it showed anything, and one that shows it.
+    for (const report of [() => undefined, () => ({ onScreen: new Promise<void>(() => {}) }), () => ({ onScreen: new Promise<void>((resolve) => { show = resolve; }) })]) {
+      await expect(ctx.send(NOW + 60, report)).rejects.toMatchObject({ message: 'ton_previous_send_processed', transactionHash: hash });
+      expect(await ctx.recorded()).toMatchObject({ hash });
+    }
+    show();
+    await vi.waitFor(async () => expect(await ctx.recorded()).toBeUndefined());
+    expect(ctx.provider.sendMessage).toHaveBeenCalledOnce();
+  });
+
+  it('says once that a message that seems to have expired may have gone through, then lets a request go', async () => {
+    const ctx = inDoubt();
+    const { hash } = await firstInDoubt(ctx);
+    ctx.at(NOW + 120);
+    for (const report of [() => undefined, () => NOTHING_TO_TELL] as const) {
+      expect(await ctx.recorded()).toMatchObject({ hash });
+      await expect(ctx.send(NOW + 300, report)).rejects.toMatchObject({ message: 'ton_previous_send_unverified', transactionHash: hash });
+    }
+    expect(await ctx.recorded()).toBeUndefined();
+    expect(ctx.keyOpenings()).toBe(1);
+    await ctx.send(NOW + 300);
+    expect(ctx.provider.sendMessage).toHaveBeenCalledTimes(2);
+    expect(await ctx.recorded()).toBeUndefined();
+  });
+
+  it('keeps no record when the provider refused the request outright', async () => {
+    const ctx = inDoubt();
+    const refusal = new TonProviderError('ton_provider_request_failed', 'HTTP 401', 401);
+    ctx.provider.sendMessage.mockRejectedValueOnce(refusal);
+    await expect(ctx.send()).rejects.toBe(refusal);
+    expect(await ctx.recorded()).toBeUndefined();
   });
 });

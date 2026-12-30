@@ -1,3 +1,4 @@
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { TonRequests } from '@extension-base/services/request-service/types';
 import type { TonConnectApprovalRequest, TonConnectSessionView } from '@extension-base/services/ton-connect-service';
 import { sendMessage } from '@/extension/messaging/index';
@@ -12,8 +13,8 @@ export function subscribeTonConnectRequests(
   return sendMessage('pri(tonConnect.requests)', null, cb);
 }
 
-export function approveTonConnectRequest(id: string, address: string): Promise<boolean> {
-  return sendMessage('pri(tonConnect.approve)', { id, address });
+export function approveTonConnectRequest(id: string, address: string, network?: TonConnectNetwork): Promise<boolean> {
+  return sendMessage('pri(tonConnect.approve)', { id, address, network });
 }
 
 export function rejectTonConnectRequest(id: string): Promise<boolean> {

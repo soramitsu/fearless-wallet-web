@@ -16,7 +16,7 @@ import { useExtensionStore } from './stores/extension';
 import { useNetworksStore } from './stores/networks';
 import { useAccountsStore } from './stores/accounts';
 import { Components } from './router/routes';
-import type { AccountJson, BalanceJson, PriceJson } from '@extension-base/background/types/types';
+import type { AccountJson, PriceJson } from '@extension-base/background/types/types';
 import { setTitle } from '@/helpers/only-web';
 import {
   getAccessStatus,
@@ -35,6 +35,16 @@ import { getPopupIds } from '@/extension/messaging/popup';
 import { markAccountsReady } from '@/bootstrap/accountsReady';
 import { watchWalletLock } from '@/bootstrap/walletLock';
 import { clearCopiedSecret } from '@/util/clipboardSecret';
+
+// A subscription update can arrive before its older startup snapshot.
+async function subscribeLatest<T>(subscribe: (update: (value: T) => void) => Promise<T>, apply: (value: T) => void) {
+  let updated = false;
+  const initial = await subscribe((value) => {
+    updated = true;
+    apply(value);
+  });
+  if (!updated) apply(initial);
+}
 
 export default defineComponent({
   name: 'App',
@@ -123,35 +133,19 @@ export default defineComponent({
       }, 20000);
     },
     async setupBalance() {
-      const callback = (balance: BalanceJson) => {
-        this.accountsStore.setIsBalanceLoading(false);
-        this.accountsStore.setBalance(balance);
-      };
-
-      const balance = await subscribeBalance(callback);
-
-      callback(balance);
+      await subscribeLatest(subscribeBalance, (balance) => this.accountsStore.setBalance(balance));
     },
     async setupNfts() {
-      const ownedNfts = await getNftSubscribe((nftUpdates) => this.accountsStore.setNfts(nftUpdates));
-
-      this.accountsStore.setNfts(ownedNfts);
+      await subscribeLatest(getNftSubscribe, (nfts) => this.accountsStore.setNfts(nfts));
     },
     async setupNetworks() {
-      const nets = await subscribeNetworkMap((networksUpdates) =>
-        this.networksStore.setNetworks({ networks: Object.values(networksUpdates) })
+      await subscribeLatest(subscribeNetworkMap, (nets) =>
+        this.networksStore.setNetworks({ networks: Object.values(nets) })
       );
-
-      this.networksStore.setNetworks({ networks: Object.values(nets) });
-
       await subscribeSelectedNetworks((network) => this.accountsStore.seedSelectedNetwork(network));
     },
     async setupPrice() {
-      const prices = await subscribePrice((priceUpdates) => {
-        this.updatePrice(priceUpdates);
-      });
-
-      this.updatePrice(prices);
+      await subscribeLatest(subscribePrice, (prices) => this.updatePrice(prices));
     },
     updatePrice({ fiat, tokenPriceMap, tokenPriceChange }: PriceJson) {
       this.accountsStore.setSelectedFiat(fiat);
@@ -171,17 +165,15 @@ export default defineComponent({
       }
 
       this.accountsStore.setAccounts({ accounts });
+      this.accountsStore.setSelectedWallet(selectedAccount);
 
       if (selectedAccount) {
-        this.accountsStore.setSelectedWallet(selectedAccount);
-        this.accountsStore.seedSelectedNetwork(selectedAccount?.network ?? ALL_NETWORKS);
+        this.accountsStore.seedSelectedNetwork(selectedAccount.network ?? ALL_NETWORKS);
       }
       markAccountsReady();
     },
     async setupWallet() {
-      const accounts = await subscribeAccounts(this.onAccountUpdate);
-
-      this.onAccountUpdate(accounts);
+      await subscribeLatest(subscribeAccounts, (accounts) => this.onAccountUpdate(accounts));
 
       soraFeesSubscribe((fees) => this.networksStore.setSoraFees({ fees }));
     },

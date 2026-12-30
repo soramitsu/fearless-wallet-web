@@ -60,6 +60,7 @@ vi.mock('@/util/BaseApi', () => ({
   default: {
     formatAddress: (_wallet: unknown, network: string) =>
       network === 'Solana' ? 'HAgk14JpMQLgt6rVgv7cBQFJWFto5Dqxi472uT3DKpqk' : 'bc1qcr8te4kr609gcawutmrza0j4xv80jy8z306fyu',
+    isBitcoinAddress: (address: string) => address.startsWith('bc1'),
     isBitcoinNetwork: (network: string) => network === 'Bitcoin',
     isEthereumNetwork: () => false,
     isSameAddress: () => false,
@@ -137,6 +138,76 @@ describe('Send screen Bitcoin quote', () => {
     else process.env.VUE_APP_ENABLE_BITCOIN_TRANSFERS = originalFlag;
   });
 
+  it('only offers wallets with a usable Bitcoin destination and ignores stale choices', async () => {
+    const wrapper = mountForm();
+    const bitcoinAddress = 'bc1qw508d6qejxtdg4y5r3zarvary0c5xw7kv8f3t4';
+    const wallets = [
+      { address: 'first', name: 'First', bitcoinAddress }, { address: 'second', name: 'Second' },
+      { ...wrapper.vm.accountsStore.selectedWallet, active: true },
+    ];
+    Object.assign(wrapper.vm.accountsStore, { accounts: wallets });
+    await wrapper.setData({ showMyWallets: true });
+    expect(wrapper.findAll('.wallet')).toHaveLength(1);
+    const [first, second] = wrapper.vm.accountsStore.accounts;
+    wrapper.vm.setWallet(second);
+    expect(wrapper.emitted('update:recipient')).toBeUndefined();
+    expect(wrapper.vm.showMyWallets).toBe(true);
+    wrapper.vm.setWallet(first);
+    expect(wrapper.emitted('update:recipient')).toEqual([[bitcoinAddress]]);
+    expect(wrapper.vm.showMyWallets).toBe(false);
+    wrapper.vm.toggleMyWalletsVisibility();
+    Object.assign(wrapper.vm.accountsStore, { accounts: [second] });
+    await flushPromises();
+    expect(wrapper.vm.showMyWalletsButton).toBe(false);
+    expect(wrapper.vm.showMyWallets).toBe(false);
+    wrapper.vm.setWallet(first);
+    expect(wrapper.emitted('update:recipient')).toHaveLength(1);
+    wrapper.unmount();
+  });
+
+  describe('pasting a recipient', () => {
+    afterEach(() => { vi.unstubAllGlobals(); });
+
+    it.each(['recipient', 'network', 'review'])('ignores a delayed paste after a %s change', async (change) => {
+      let finish!: (text: string) => void;
+      const readText = () => new Promise<string>((resolve) => { finish = resolve; });
+      vi.stubGlobal('navigator', { clipboard: { readText } });
+      const wrapper = mountForm();
+      const pending = wrapper.vm.paste();
+      if (change === 'recipient') await wrapper.setProps({ recipient: 'another-recipient' });
+      if (change === 'network') await wrapper.setProps({ selectedNetwork: 'Solana' });
+      if (change === 'review') await wrapper.setData({ step: 2 });
+      finish('older-address');
+      await pending;
+      expect(wrapper.emitted('update:recipient')).toBeUndefined();
+      wrapper.unmount();
+    });
+
+    it('applies only the most recent paste even if the earlier read finishes last', async () => {
+      let finish!: (text: string) => void;
+      const readText = vi.fn().mockReturnValueOnce(new Promise<string>((resolve) => { finish = resolve; }))
+        .mockResolvedValueOnce(' new-address\n');
+      vi.stubGlobal('navigator', { clipboard: { readText } });
+      const wrapper = mountForm();
+      const pending = wrapper.vm.paste();
+      await wrapper.vm.paste();
+      finish('older-address');
+      await pending;
+      expect(wrapper.emitted('update:recipient')).toEqual([['new-address']]);
+      wrapper.unmount();
+    });
+
+    it('keeps the entered recipient and explains an empty clipboard', async () => {
+      vi.stubGlobal('navigator', { clipboard: { readText: async () => '  ' } });
+      const wrapper = mountForm();
+      await wrapper.vm.paste();
+      await flushPromises();
+      expect(wrapper.emitted('update:recipient')).toBeUndefined();
+      expect(wrapper.get('[data-testid="pasteFailed"]').text()).toBe('assets.pasteFailed');
+      wrapper.unmount();
+    });
+  });
+
   it('quotes against the entered recipient and shows fee rate, spendable and pending coins', async () => {
     const wrapper = mountForm();
 
@@ -159,6 +230,24 @@ describe('Send screen Bitcoin quote', () => {
 
     expect(wrapper.emitted('update:amount')?.at(-1)).toEqual(['0.49999436']);
     expect((wrapper.vm as unknown as { tx: Record<string, unknown> }).tx).toMatchObject({ bitcoinFeeRateSatPerVbyte: 4 });
+  });
+
+  it('refreshes an active Max for a recipient with a different output size', async () => {
+    const wrapper = mountForm({ assetId: 'BTC', recipient: '', selectedNetwork: 'Bitcoin' });
+    await flushPromises();
+    await (wrapper.vm as unknown as { setMax: () => Promise<void> }).setMax();
+    await wrapper.setProps({ amount: bitcoinQuote.maxSendable });
+    await vi.advanceTimersByTimeAsync(2100);
+    const recipient = 'bc1p5cyxnuxmeuwuvkwfem96lqzszd02n6xdcjrs20cac6yqjjwudpxqkedrcr';
+    const smallerMax = '0.49999388';
+    mocks.checkTransfer.mockResolvedValue({
+      bitcoin: { ...bitcoinQuote, maxSendable: smallerMax }, destEstimateFee: '0', estimateFee: '0',
+    });
+    await wrapper.setProps({ recipient });
+    await vi.advanceTimersByTimeAsync(2100);
+    expect(mocks.checkTransfer).toHaveBeenLastCalledWith(expect.objectContaining({ amount: '0', sendMax: true, to: recipient }));
+    expect(wrapper.emitted('update:amount')?.at(-1)).toEqual([smallerMax]);
+    wrapper.unmount();
   });
 
   it('names an earlier send waiting in the mempool and keeps Continue blocked until it confirms', async () => {
@@ -280,6 +369,27 @@ describe('Send screen Solana quote', () => {
     });
   });
 
+  it('shows the exact source addresses and amounts on both steps and clears them after an edit', async () => {
+    const wrapper = mountForm({ assetId: 'SOL', amount: '12.5', recipient: '', selectedNetwork: 'Solana' });
+    await flushPromises();
+    const debits = [
+      { address: '5N3f1tj9v1vc5TUZ8S7mCAnVmjVKrfnzXWhxLaxyZAgt', amount: '8' },
+      { address: 'GSpMV7g3LwYkMTXbaDKfX7H26kwFGS5qcA9pEGD9TbFa', amount: '4.5' },
+    ];
+    expect(wrapper.find('[data-testid="solanaTokenSources"]').exists()).toBe(false);
+    await wrapper.setData({ solanaQuote: { tokenPlan: { debits } } });
+    for (const step of [1, 2]) {
+      await wrapper.setData({ step });
+      const review = wrapper.get('[data-testid="solanaTokenSources"]');
+      expect(review.get('summary').text()).toContain('assets.solanaSplitPayment');
+      expect(review.findAll('bdi').map(item => item.text())).toEqual(debits.map(item => item.address));
+      for (const [index, item] of review.findAll('strong').entries()) expect(item.text()).toContain(debits[index].amount);
+    }
+    await wrapper.setProps({ amount: '3' });
+    expect(wrapper.find('[data-testid="solanaTokenSources"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('prices the amount Max filled in at the priority fee Max quoted, and any other amount afresh', async () => {
     const wrapper = mountForm({ assetId: 'SOL', recipient: '', selectedNetwork: 'Solana' });
     const vm = wrapper.vm as unknown as { setMax: () => Promise<void>; verifyTx: () => Promise<unknown> };
@@ -388,6 +498,7 @@ describe('Send screen cross-chain quote token', () => {
     crossChainQuoteToken: '',
     feeQuoteRevision: 0,
     feeQuoteRequestKey: methods.feeQuoteRequestKey,
+    resetReview: methods.resetReview,
     ...overrides,
   });
 

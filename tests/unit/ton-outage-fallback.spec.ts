@@ -187,6 +187,46 @@ const createHistoryState = () => {
 };
 
 describe('TON outage fallback behavior', () => {
+  it('returns confirmed balances without printing the wallet address or amount', async () => {
+    const info = vi.spyOn(console, 'info').mockImplementation(() => undefined);
+    try {
+      const { getAccountBalance, getJettonBalances, state } = createTonState();
+      getAccountBalance.mockResolvedValue({ balance: 7_125_000_000n, hasActivity: true });
+      getJettonBalances.mockResolvedValue({ holdings: [], complete: true });
+      await expect(new TonBalance(state).fetchBalance(ADDRESS, [NETWORK_KEY])).resolves.toEqual([
+        { assetId: TON_ID, balance: '7.125', network: NETWORK_NAME },
+      ]);
+      expect(info).not.toHaveBeenCalled();
+    } finally {
+      info.mockRestore();
+    }
+  });
+
+  it('reports the failed operation without handing the console a provider error or its contents', async () => {
+    const error = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { getAccountBalance, getJettonBalances, state } = createTonState();
+      const failure = new Error(`Account ${ADDRESS}, previous balance 7.125`);
+      getAccountBalance.mockRejectedValue(failure);
+      getJettonBalances.mockRejectedValue(failure);
+      await expect(new TonBalance(state).fetchBalance(ADDRESS, [NETWORK_KEY])).resolves.toEqual([]);
+      expect(error.mock.calls).toHaveLength(2);
+      expect(error.mock.calls).toContainEqual(['[TON][fetchUtilityAsset] Error']);
+      expect(error.mock.calls).toContainEqual(['[TON][fetchJettonsAsset] Error']);
+
+      const history = createHistoryState();
+      history.getHistory.mockRejectedValue(failure);
+      await expect(new HistoryService(history.state).fetchTonAssetsHistory({
+        address: ADDRESS, network: NETWORK_KEY,
+      })).resolves.toEqual({});
+      expect(warn.mock.calls).toEqual([['[TON][fetchTonAssetsHistory] Falling back to cached history after fetch error']]);
+    } finally {
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
   it('zeros a cached Jetton only after a successful complete response omits it', async () => {
     const { getAccountBalance, getJettonBalances, state, updateBalanceStore } = createTonState({
       [ADDRESS]: [nativeGroup('1'), jettonGroup('7.25')],
@@ -295,6 +335,145 @@ describe('TON outage fallback behavior', () => {
     expect(setBalanceItem.mock.calls[0][1]).toMatchObject({ id: TON_ID, state: APIItemState.ERROR, total: undefined });
 
     warn.mockRestore();
+  });
+
+  it('does not replace the TON outage fallback with an old in-flight response', async () => {
+    const { getHistory, state } = createHistoryState();
+    const service = new HistoryService(state);
+    const request = { address: ADDRESS, network: NETWORK_KEY };
+    const events = (eventId: string) => [{
+      actions: [{ type: 'ton-transfer', success: true, amount: '10', sender: WALLET_CONTRACT_ADDRESS }],
+      eventId, timestamp: 1_710_000_000,
+    }];
+    let release!: (history: ReturnType<typeof events>) => void;
+    getHistory.mockReturnValueOnce(new Promise((resolve) => { release = resolve; }))
+      .mockResolvedValueOnce(events('current'))
+      .mockRejectedValueOnce(new Error('offline'));
+    const older = service.fetchTonAssetsHistory(request);
+    await service.fetchTonAssetsHistory(request);
+    release(events('old'));
+    await older;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const history = await service.fetchTonAssetsHistory(request);
+      expect(history[TON_ID][0].eventId).toBe('current');
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('distinguishes a first TON outage from a successful empty page', async () => {
+    const { getHistory, state } = createHistoryState();
+    const service = new HistoryService(state);
+    const request = { address: ADDRESS, network: NETWORK_KEY };
+    getHistory.mockRejectedValueOnce(new Error('offline')).mockResolvedValueOnce([]);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({});
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({ [TON_ID]: [] });
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keeps the original fetch time on a cached empty account and still serves legacy callers', async () => {
+    const { getHistory, state } = createHistoryState();
+    const service = new HistoryService(state);
+    const request = { address: ADDRESS, network: NETWORK_KEY, includeStatus: true } as const;
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const now = vi.spyOn(Date, 'now').mockReturnValue(1_710_000_000_000);
+    try {
+      getHistory.mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'));
+      const events = { [TON_ID]: [] };
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({
+        events, stale: false, fetchedAt: 1_710_000_000_000,
+      });
+      now.mockReturnValue(1_710_000_090_000);
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({
+        events, stale: true, fetchedAt: 1_710_000_000_000,
+      });
+      await expect(service.fetchTonAssetsHistory({ network: NETWORK_KEY })).resolves.toEqual(events);
+    } finally {
+      now.mockRestore();
+      warn.mockRestore();
+    }
+  });
+
+  it('does not overwrite a good fallback with a page containing an invalid date', async () => {
+    const { getHistory, state } = createHistoryState();
+    const service = new HistoryService(state);
+    const request = { address: ADDRESS, network: NETWORK_KEY };
+    const actions = [{ type: 'ton-transfer', success: true, amount: '7', sender: WALLET_CONTRACT_ADDRESS }];
+    getHistory.mockResolvedValueOnce([{ eventId: 'good', actions, timestamp: 1710000000 }])
+      .mockResolvedValueOnce([{ eventId: 'bad', actions, timestamp: NaN }]).mockRejectedValueOnce(new Error('offline'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const fresh = await service.fetchTonAssetsHistory(request);
+      expect((await service.fetchTonAssetsHistory(request))[TON_ID][0].eventId).toBe('good');
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual(fresh);
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('never reuses a fallback after the chain or wallet contract behind the same name changes', async () => {
+    const { getHistory, state } = createHistoryState();
+    const service = new HistoryService(state);
+    const network = { chainId: 'ton:mainnet' };
+    Object.assign(state, { networkService: { getNetworkJson: () => network } });
+    getHistory.mockResolvedValueOnce([]).mockRejectedValue(new Error('offline'));
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    const request = { address: ADDRESS, network: NETWORK_KEY };
+    try {
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({ [TON_ID]: [] });
+      network.chainId = 'ton:testnet';
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({});
+      network.chainId = 'ton:mainnet';
+      Object.assign(state.keyringService.tonKeyring.accountSubject.value[ADDRESS], {
+        walletContract: { address: { toString: () => 'another-contract' } },
+      });
+      await expect(service.fetchTonAssetsHistory(request)).resolves.toEqual({});
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('returns the cache before the screen deadline and ignores a timed-out provider result', async () => {
+    vi.useFakeTimers();
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+    try {
+      const { state, getHistory } = createHistoryState();
+      const service = new HistoryService(state);
+      const request = { address: ADDRESS, network: NETWORK_KEY, includeStatus: true } as const;
+      const actions = [{ type: 'ton-transfer', success: true, amount: '5', sender: WALLET_CONTRACT_ADDRESS }];
+      let complete!: () => void;
+      const late = new Promise((resolve) => { complete = () => resolve([]); });
+      getHistory.mockResolvedValueOnce([{ eventId: 'original', actions, timestamp: 1710000000 }])
+        .mockReturnValueOnce(late).mockRejectedValueOnce(new Error('offline'));
+      const first = await service.fetchTonAssetsHistory(request);
+      const result = vi.fn();
+      const pending = service.fetchTonAssetsHistory(request).then(result);
+      await vi.advanceTimersByTimeAsync(29_000);
+      const onTime = result.mock.calls.length;
+      complete();
+      await pending;
+      expect(onTime).toBe(1);
+      expect(result).toHaveBeenCalledWith({ ...first, stale: true });
+      expect(await service.fetchTonAssetsHistory(request)).toEqual({ ...first, stale: true });
+      expect(vi.getTimerCount()).toBe(0);
+    } finally {
+      vi.useRealTimers();
+      warn.mockRestore();
+    }
+  });
+
+  it('ignores history returned by a provider that was replaced during the read', async () => {
+    const { state, getHistory } = createHistoryState();
+    const service = new HistoryService(state);
+    getHistory.mockResolvedValueOnce([]);
+    const pending = service.fetchTonAssetsHistory({ address: ADDRESS, network: NETWORK_KEY });
+    Object.assign(state.getTonApiMap[NETWORK_KEY], { api: { getHistory: vi.fn() } });
+    await expect(pending).resolves.toEqual({});
   });
 
   it('returns cached history on outage without exposing cached objects to mutation', async () => {

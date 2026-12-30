@@ -3,7 +3,9 @@ import { sha256 } from '@noble/hashes/sha2';
 import * as ecc from 'tiny-secp256k1';
 
 import {
+  bitcoinAddressKey,
   decodeBitcoinRecipient,
+  isBip49Path,
   getBitcoinDustThresholdSat,
   isBitcoinAddress,
   type BitcoinRecipientType,
@@ -81,7 +83,7 @@ type SigningInput = BitcoinUtxo & {
   privateKey: Uint8Array;
   publicKey: Uint8Array;
   scriptCode: Uint8Array;
-  witnessScript: Uint8Array;
+  scriptSig: Uint8Array;
 };
 
 type SerializedOutput = {
@@ -107,14 +109,19 @@ export const estimateP2wpkhTransactionVSize = (inputCount: number, outputCount: 
   return TX_OVERHEAD_VBYTES + inputCount * P2WPKH_INPUT_VBYTES + outputCount * P2WPKH_OUTPUT_VBYTES;
 };
 
-/** Virtual size of a transaction spending P2WPKH inputs to outputs of the given types. */
-export const estimateBitcoinTransactionVSize = (inputCount: number, outputTypes: BitcoinRecipientType[]): number => {
+// A single push of the 22-byte version-0 witness program adds 23 non-witness bytes.
+export const bitcoinInputVBytes = (input: Pick<BitcoinUtxo, 'derivationPath'>): number =>
+  P2WPKH_INPUT_VBYTES + (isBip49Path(input.derivationPath) ? 23 : 0);
+
+/** Virtual size of a transaction spending native and wrapped P2WPKH inputs to outputs of the given types. */
+export const estimateBitcoinTransactionVSize = (inputs: number | readonly BitcoinUtxo[], outputTypes: BitcoinRecipientType[]): number => {
+  const inputCount = typeof inputs === 'number' ? inputs : inputs.length;
   if (!Number.isInteger(inputCount) || inputCount <= 0) throw new BitcoinTransactionError('invalid_input_count');
   if (!Array.isArray(outputTypes) || outputTypes.length === 0) throw new BitcoinTransactionError('invalid_output_count');
 
   return (
     TX_OVERHEAD_VBYTES +
-    inputCount * P2WPKH_INPUT_VBYTES +
+    (typeof inputs === 'number' ? inputs * P2WPKH_INPUT_VBYTES : inputs.reduce((sum, input) => sum + bitcoinInputVBytes(input), 0)) +
     outputTypes.reduce((total, type) => total + OUTPUT_VALUE_AND_LENGTH_BYTES + OUTPUT_SCRIPT_BYTES[type], 0)
   );
 };
@@ -136,7 +143,7 @@ export const buildBitcoinP2wpkhTransaction = ({
   const fee = normalizeFee({
     feeRateSatPerVbyte,
     feeSat,
-    inputCount: normalizedInputs.length,
+    inputs: normalizedInputs,
     outputTypes: [...normalizedOutputs.map(({ type }) => type), ...(changeAddress ? (['p2wpkh'] as const) : [])],
   });
   const change = inputTotal - paymentOutputTotal - fee;
@@ -150,47 +157,59 @@ export const buildBitcoinP2wpkhTransaction = ({
     finalOutputs.push(normalizeChangeOutput({ address: changeAddress, value: change }, network));
   }
 
-  const signingInputs = normalizedInputs.map<SigningInput>((input) => {
-    const key = deriveBitcoinKey({
-      mnemonicOrSeed,
-      network,
-      passphrase,
-      path: input.derivationPath,
-    });
-    const witnessScript = getP2wpkhOutputScript(key.publicKey);
+  // Track each key immediately. A later input can throw before map returns.
+  const signingKeys: Uint8Array[] = [];
+  try {
+    const signingInputs = normalizedInputs.map<SigningInput>((input) => {
+      const key = deriveBitcoinKey({
+        mnemonicOrSeed,
+        network,
+        passphrase,
+        path: input.derivationPath,
+      });
+      signingKeys.push(key.privateKey);
+      const witnessScript = getP2wpkhOutputScript(key.publicKey);
 
-    if (input.address && input.address.toLowerCase() !== key.address.toLowerCase()) {
-      throw new BitcoinTransactionError('utxo_address_mismatch');
-    }
-    if (input.scriptPubKey && input.scriptPubKey.toLowerCase() !== bytesToHex(witnessScript)) {
-      throw new BitcoinTransactionError('utxo_script_mismatch');
-    }
+      const wrapped = isBip49Path(input.derivationPath, network);
+      const expectedScript = wrapped
+        ? concatBytes([Uint8Array.of(0xa9, 20), ripemd160(sha256(witnessScript)), Uint8Array.of(0x87)])
+        : witnessScript;
+      if ((wrapped && !input.address && !input.scriptPubKey) ||
+          (input.address && bitcoinAddressKey(input.address) !== key.address)) {
+        throw new BitcoinTransactionError('utxo_address_mismatch');
+      }
+      if (input.scriptPubKey && input.scriptPubKey.toLowerCase() !== bytesToHex(expectedScript)) {
+        throw new BitcoinTransactionError('utxo_script_mismatch');
+      }
+
+      return {
+        ...input,
+        privateKey: key.privateKey,
+        publicKey: key.publicKey,
+        scriptCode: getP2wpkhScriptCode(key.publicKey),
+        scriptSig: wrapped ? varSlice(witnessScript) : new Uint8Array(),
+      };
+    });
+    const serializedOutputs = finalOutputs.map<SerializedOutput>((output) => ({
+      script: output.script,
+      value: output.value,
+    }));
+    const witnesses = signingInputs.map((input) => signP2wpkhInput(signingInputs, serializedOutputs, input));
+    const baseTx = serializeTransaction(signingInputs, serializedOutputs);
+    const witnessTx = serializeTransaction(signingInputs, serializedOutputs, witnesses);
 
     return {
-      ...input,
-      privateKey: key.privateKey,
-      publicKey: key.publicKey,
-      scriptCode: getP2wpkhScriptCode(key.publicKey),
-      witnessScript,
+      change,
+      fee,
+      inputTotal,
+      outputTotal: paymentOutputTotal,
+      txHex: bytesToHex(witnessTx),
+      txid: bytesToHex(reverseBytes(doubleSha256(baseTx))),
+      vsize: Math.ceil((baseTx.length * 3 + witnessTx.length) / 4),
     };
-  });
-  const serializedOutputs = finalOutputs.map<SerializedOutput>((output) => ({
-    script: output.script,
-    value: output.value,
-  }));
-  const witnesses = signingInputs.map((input) => signP2wpkhInput(signingInputs, serializedOutputs, input));
-  const baseTx = serializeTransaction(signingInputs, serializedOutputs);
-  const witnessTx = serializeTransaction(signingInputs, serializedOutputs, witnesses);
-
-  return {
-    change,
-    fee,
-    inputTotal,
-    outputTotal: paymentOutputTotal,
-    txHex: bytesToHex(witnessTx),
-    txid: bytesToHex(reverseBytes(doubleSha256(baseTx))),
-    vsize: Math.ceil((baseTx.length * 3 + witnessTx.length) / 4),
-  };
+  } finally {
+    for (const key of signingKeys) key.fill(0);
+  }
 };
 
 const normalizeInputs = (inputs: BitcoinUtxo[]): BitcoinUtxo[] => {
@@ -253,12 +272,12 @@ const normalizeChangeOutput = (output: BitcoinPaymentOutput, network: BitcoinDer
 const normalizeFee = ({
   feeRateSatPerVbyte,
   feeSat,
-  inputCount,
+  inputs,
   outputTypes,
 }: {
   feeRateSatPerVbyte?: number;
   feeSat?: number;
-  inputCount: number;
+  inputs: BitcoinUtxo[];
   outputTypes: BitcoinRecipientType[];
 }): number => {
   if (feeSat !== undefined) {
@@ -277,7 +296,7 @@ const normalizeFee = ({
     throw new BitcoinTransactionError('invalid_fee_rate');
   }
 
-  return Math.ceil(estimateBitcoinTransactionVSize(inputCount, outputTypes) * feeRateSatPerVbyte);
+  return Math.ceil(estimateBitcoinTransactionVSize(inputs, outputTypes) * feeRateSatPerVbyte);
 };
 
 const signP2wpkhInput = (
@@ -328,7 +347,7 @@ const serializeTransaction = (
   ]);
 
 const serializeInput = (input: SigningInput): Uint8Array =>
-  concatBytes([serializeOutpoint(input), varSlice(new Uint8Array()), uint32LE(RBF_SEQUENCE)]);
+  concatBytes([serializeOutpoint(input), varSlice(input.scriptSig), uint32LE(RBF_SEQUENCE)]);
 
 const serializeOutpoint = ({ txid, vout }: Pick<BitcoinUtxo, 'txid' | 'vout'>): Uint8Array =>
   concatBytes([reverseBytes(hexToBytes(txid)), uint32LE(vout)]);

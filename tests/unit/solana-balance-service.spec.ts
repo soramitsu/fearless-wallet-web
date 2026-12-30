@@ -1,5 +1,6 @@
 import { APIItemState } from '@extension-base/api/types/networks';
 import SolanaBalanceService from '@extension-base/services/balance-service/SolanaBalanceService';
+import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
 import type {
   SolanaTokenBalance,
   SolanaTokenMetadata,
@@ -332,9 +333,10 @@ describe('SolanaBalanceService', () => {
   it('aggregates multiple token accounts by canonical mint without losing precision', async () => {
     const { state } = createState();
     const first = {
-      ...tokenBalance(SPL_MINT, '9007199254740993.000001', 6, 'spl-token'),
+      // Beyond 2^53 raw units, within u64.
+      ...tokenBalance(SPL_MINT, '9007199254740.993001', 6, 'spl-token'),
       accountAddress: 'FirstTokenAccount111111111111111111111111111',
-      amount: '9007199254740993000001',
+      amount: '9007199254740993001',
     };
     const second = {
       ...tokenBalance(SPL_MINT, '0.999999', 6, 'spl-token'),
@@ -359,7 +361,7 @@ describe('SolanaBalanceService', () => {
       })
     ).resolves.toEqual([
       { assetId: 'SOL', balance: '0', network: 'Solana' },
-      { assetId: SPL_MINT, balance: '9007199254740994', network: 'Solana' },
+      { assetId: SPL_MINT, balance: '9007199254741.993', network: 'Solana' },
     ]);
 
     const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)
@@ -370,9 +372,44 @@ describe('SolanaBalanceService', () => {
       solanaTokenAccountAddress: first.accountAddress,
       solanaTokenAccountAddresses: [first.accountAddress, second.accountAddress],
       solanaTokenSourceAmount: first.amount,
-      total: '9007199254740994',
+      total: '9007199254741.993',
     });
     expect(client.getTokenMetadataBatch).toHaveBeenCalledWith([SPL_MINT]);
+  });
+
+  it('refuses a mint total beyond u64 instead of showing an amount no transfer can carry', async () => {
+    const { state } = createState();
+    const max = ((1n << 64n) - 1n).toString();
+    const first = { ...tokenBalance(SPL_MINT, '1', 0, 'spl-token'), accountAddress: 'FirstTokenAccount111111111111111111111111111', amount: max, uiAmountString: max };
+    const second = { ...first, accountAddress: 'SecondTokenAccount11111111111111111111111111' };
+    const service = new SolanaBalanceService(state, { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [first, second])) });
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] })).resolves.toEqual([]);
+    warn.mockRestore();
+    expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)).toBeUndefined();
+  });
+
+  it('holds tokens in a frozen account without counting them as transferable', async () => {
+    const { state } = createState();
+    const open = { ...tokenBalance(SPL_MINT, '2', 6, 'spl-token'), accountAddress: 'OpenTokenAccount1111111111111111111111111111' };
+    const frozen = { ...tokenBalance(SPL_MINT, '5', 6, 'spl-token'), accountAddress: 'FrozenTokenAccount11111111111111111111111111', state: 'frozen' };
+    const service = new SolanaBalanceService(state, { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [open, frozen])) });
+
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+
+    const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === SPL_MINT)?.balances[0];
+    expect(token).toMatchObject({ total: '7', free: '7', frozen: '5', transferable: '2' });
+  });
+
+  it('never double-counts a source repeated by the balance provider', async () => {
+    const { state } = createState();
+    const token = tokenBalance(SPL_MINT, '8', 6, 'spl-token');
+    const client = { getBalances: vi.fn().mockResolvedValue(balancesResponse('0', '0', [token, token])) };
+    const service = new SolanaBalanceService(state, client);
+    await expect(service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] }))
+      .resolves.toEqual([]);
+    expect(state.balanceService.balanceMap[SUBSTRATE_ADDRESS]).toHaveLength(1);
   });
 
   it('rejects conflicting program identity for the same mint instead of overwriting it', async () => {
@@ -580,11 +617,14 @@ describe('SolanaBalanceService', () => {
         tokens: [tokenMetadata(SPL_MINT, 'USDC', 'USD Coin', 'spl-token')],
         total: 1,
       }),
+      // The account read again is closed, which confirms the omission.
+      getTokenAccounts: vi.fn(async (addresses: string[]) => addresses.map(() => null)),
     };
     const service = new SolanaBalanceService(state, client);
 
     await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
     await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+    expect(client.getTokenAccounts).toHaveBeenCalledWith([spl.accountAddress]);
 
     const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS]
       .find(({ groupId }) => groupId === SPL_MINT)?.balances[0];
@@ -601,6 +641,102 @@ describe('SolanaBalanceService', () => {
       expect.objectContaining({ id: SPL_MINT, state: APIItemState.READY, total: '0' }),
       SUBSTRATE_ADDRESS
     );
+  });
+});
+
+describe('SolanaBalanceService omitted holdings', () => {
+  const scanTwice = async (getTokenAccounts?: (addresses: string[]) => Promise<Array<SolanaTokenBalance | null>>) => {
+    const { state } = createState();
+    const spl = tokenBalance(SPL_MINT, '12.5', 6, 'spl-token');
+    const client = {
+      getBalances: vi
+        .fn()
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [spl]))
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [])),
+      ...(getTokenAccounts ? { getTokenAccounts: vi.fn(getTokenAccounts) } : {}),
+    };
+    const service = new SolanaBalanceService(state, client);
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+    const result = await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+    warn.mockRestore();
+    const token = state.balanceService.balanceMap[SUBSTRATE_ADDRESS]
+      .find(({ groupId }) => groupId === SPL_MINT)?.balances[0];
+
+    return { client, result, spl, token };
+  };
+
+  it('keeps a token a listing left out while its account still holds it', async () => {
+    const { client, result, spl, token } = await scanTwice(async (addresses) => addresses.map(() => tokenBalance(SPL_MINT, '12.5', 6, 'spl-token')));
+
+    expect(client.getTokenAccounts).toHaveBeenCalledWith([spl.accountAddress]);
+    expect(token).toMatchObject({ state: APIItemState.ERROR, total: '12.5', transferable: '12.5', solanaTokenSourceAmount: spl.amount });
+    expect(result).toContainEqual({ assetId: SPL_MINT, balance: '12.5', network: 'Solana' });
+  });
+
+  it.each([
+    ['cannot be read again', async () => { throw new Error('rpc unavailable'); }],
+    ['cannot be checked by the client', undefined],
+  ])('keeps a left-out token marked as not updated when its account %s', async (_case, getTokenAccounts) => {
+    const { token } = await scanTwice(getTokenAccounts);
+
+    expect(token).toMatchObject({ state: APIItemState.ERROR, total: '12.5' });
+  });
+
+  it('keeps a left-out token marked as not updated when it has no account to read again', async () => {
+    // Not base58, so no associated account can be derived for it.
+    const mint = 'NotAMint0OIl';
+    const { state } = createState();
+    const client = {
+      getBalances: vi
+        .fn()
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [tokenBalance(mint, '3', 0, 'spl-token')]))
+        .mockResolvedValueOnce(balancesResponse('2500000000', '2.5', [])),
+      getTokenAccounts: vi.fn(async (addresses: string[]) => addresses.map(() => null)),
+    };
+    const service = new SolanaBalanceService(state, client);
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+    const find = () => state.balanceService.balanceMap[SUBSTRATE_ADDRESS].find(({ groupId }) => groupId === mint)?.balances[0];
+    // An entry cached before its token accounts were recorded.
+    const cached = find();
+    expect(cached).toMatchObject({ total: '3' });
+    delete cached!.solanaTokenAccountAddress;
+    delete cached!.solanaTokenAccountAddresses;
+
+    await service.fetchBalance({ address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] });
+
+    expect(client.getTokenAccounts).not.toHaveBeenCalled();
+    expect(find()).toMatchObject({ state: APIItemState.ERROR, total: '3' });
+  });
+
+  it('zeros a left-out token whose account now holds none or belongs to someone else', async () => {
+    const elsewhere = { ...tokenBalance(SPL_MINT, '12.5', 6, 'spl-token'), owner: 'AnotherOwner1111111111111111111111111111111' };
+    const { token } = await scanTwice(async (addresses) => addresses.map(() => elsewhere));
+
+    expect(token).toMatchObject({ state: APIItemState.READY, total: '0', transferable: '0' });
+  });
+});
+
+describe('Solana token account reread', () => {
+  it('reads accounts by address in batches of ten and returns only token accounts', async () => {
+    const program = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
+    const account = (owner = program) => ({
+      data: { parsed: { info: { mint: SPL_MINT, owner: WALLET, state: 'frozen', tokenAmount: { amount: '5', decimals: 6, uiAmountString: '0.000005' } }, type: 'account' } },
+      executable: false,
+      lamports: 1,
+      owner,
+    });
+    const getMultipleAccounts = vi.fn(async (addresses: string[]) => addresses.map((address) =>
+      address === 'closed' ? null : address === 'foreign' ? account('11111111111111111111111111111111') : account()));
+    const client = createSolanaRpcBalanceClient({ getBalance: vi.fn(), getMultipleAccounts, getTokenAccountsByOwner: vi.fn() } as never);
+    const addresses = [...Array.from({ length: 10 }, (_, index) => `account${index}`), 'closed', 'foreign'];
+
+    const tokens = await client.getTokenAccounts(addresses);
+
+    expect(getMultipleAccounts.mock.calls.map(([batch]) => batch.length)).toEqual([10, 2]);
+    expect(tokens.slice(10)).toEqual([null, null]);
+    expect(tokens[0]).toMatchObject({ accountAddress: 'account0', amount: '5', mint: SPL_MINT, owner: WALLET, programId: program, state: 'frozen' });
   });
 });
 
@@ -622,5 +758,49 @@ describe('SolanaBalanceService funds probe (Universal Wallet password)', () => {
     await expect(service.probeAddressFunds(WALLET)).resolves.toBe('unknown');
     expect(client.getBalances).toHaveBeenCalledWith(WALLET);
     expect(updateBalanceStore).not.toHaveBeenCalled();
+  });
+
+  // The provider lists no accounts, while the owner's USDC account holds 900 raw units.
+  it('reads known token accounts again before reporting an empty listing as empty', async () => {
+    const USDC = 'EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v';
+    const { state } = createState();
+    solanaNetwork.assets.push({ id: USDC, currencyId: USDC, type: 'solana', symbol: 'USDC', precision: 6 } as never);
+    const held = { ...tokenBalance(USDC, '0.0009', 6, 'spl-token'), owner: WALLET };
+    const cachedAccount = 'CachedTokenAccount1111111111111111111111111';
+    const otherAccount = 'OtherWalletTokenAccount11111111111111111111';
+    const cached = (address: string, account: string) => [{
+      groupId: 'cached-mint', relayChain: 'solana',
+      balances: [{ id: 'cached-mint', name: 'Solana', type: 'solana', isNative: false, isUtility: false, solanaTokenAccountAddresses: [account] }],
+    }];
+    Object.assign(state.balanceService.balanceMap, {
+      'universal-wallet': cached('universal-wallet', cachedAccount),
+      'other-wallet': cached('other-wallet', otherAccount),
+    });
+    Object.assign(state, { keyringService: { getAllMainAccounts: () => [
+      { address: 'universal-wallet', meta: { universalWallet: { publicAccounts: [{ ecosystem: 'solana', address: WALLET }] } } },
+      { address: 'other-wallet', meta: { universalWallet: { publicAccounts: [{ ecosystem: 'solana', address: 'AnotherOwner1111111111111111111111111111111' }] } } },
+    ] } });
+    const getTokenAccounts = vi.fn(async (addresses: string[]) => addresses.map(() => null as SolanaTokenBalance | null));
+    const client = { getBalances: vi.fn(async () => balancesResponse('0', '0')), getTokenAccounts };
+    const service = new SolanaBalanceService(state, client);
+
+    try {
+      getTokenAccounts.mockImplementationOnce(async (addresses) => addresses.map((_, index) => index === 0 ? held : null));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('funded');
+      const read = getTokenAccounts.mock.calls[0][0];
+      expect(read).toContain(cachedAccount);
+      expect(read).not.toContain(otherAccount);
+      // The associated USDC accounts under both token programs.
+      expect(read.length).toBeGreaterThanOrEqual(3);
+
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('empty');
+      getTokenAccounts.mockImplementationOnce(async (addresses) => addresses.map(() => ({ ...held, owner: 'AnotherOwner1111111111111111111111111111111' })));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('empty');
+      getTokenAccounts.mockRejectedValueOnce(new Error('rpc unavailable'));
+      await expect(service.probeAddressFunds(WALLET)).resolves.toBe('unknown');
+      await expect(new SolanaBalanceService(state, { getBalances: client.getBalances }).probeAddressFunds(WALLET)).resolves.toBe('unknown');
+    } finally {
+      solanaNetwork.assets.pop();
+    }
   });
 });

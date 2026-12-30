@@ -126,6 +126,27 @@ describe('a TON wallet from 3.0.5, deleted and restored', () => {
     expect(phrase.split(' ').length).toBeGreaterThanOrEqual(12);
   });
 
+  it('refuses a copy whose TON row names another address, and keeps the copy', PBKDF2_SUITE, async () => {
+    const first = await startWorker();
+    await first.service.forgetAccount(TON_BIP39);
+    await first.settle();
+    const [[entryKey, entry]] = deletedEntries() as [string, { ton: { address: string } }][];
+    // The key and the wallet address still agree; only the row's own address differs.
+    hoisted.storage.set(entryKey, { ...entry, ton: { ...entry.ton, address: TON_NATIVE } });
+    const damaged = structuredClone(hoisted.storage.get(entryKey));
+
+    const second = await startWorker();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await second.service.restoreDeletedWallet(entryKey.slice('fw:deletedWallet:'.length))).toEqual({
+      ok: false,
+      code: 'storage_failed',
+    });
+    await second.settle();
+    expect(stored()[`fw:ton:${TON_BIP39}`]).toBeUndefined();
+    expect(stored()[entryKey]).toEqual(damaged);
+    expect(Object.keys(second.service.tonKeyring.accountSubject.value)).toEqual([TON_NATIVE]);
+  });
+
   it('never writes over a wallet that was imported again, and keeps the copy', PBKDF2_SUITE, async () => {
     const first = await startWorker();
     await first.service.forgetAccount(TON_BIP39);

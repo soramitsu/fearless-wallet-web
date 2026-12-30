@@ -605,33 +605,12 @@ function resolveCurrentReleaseCommit() {
 function evidenceCommitCoversRelease(evidenceCommit, releaseCommit) {
   const commit = String(evidenceCommit || '').toLowerCase();
 
-  if (commit === releaseCommit) return true;
-  if (selftestMode || !Array.isArray(manifest.transferPathFiles) || manifest.transferPathFiles.length === 0) return false;
-  if (!manifest.transferPathFiles.every((file) => typeof file === 'string' && /^[A-Za-z0-9._/-]+$/.test(file))) {
-    fail('transferPathFiles must list repository-relative paths');
-    return false;
-  }
+  // Isolated parser fixtures have no Git checkout. Their outputs can
+  // never be used as production evidence.
+  if (selftestMode) return commit === releaseCommit;
+  const { bitcoinSourceMatches } = require(path.join(rootDir, 'scripts/bitcoin-transfer-source.mjs'));
 
-  const runGit = (args) =>
-    execFileSync(GIT_BIN, ['-C', rootDir, ...args], {
-      encoding: 'utf8',
-      env: sealedToolEnvironment('/'),
-      maxBuffer: 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'pipe'],
-      timeout: 10000
-    }).trim();
-
-  try {
-    runGit(['merge-base', '--is-ancestor', commit, releaseCommit]);
-  } catch {
-    return false;
-  }
-
-  try {
-    return runGit(['diff', '--name-only', commit, releaseCommit, '--', ...manifest.transferPathFiles]) === '';
-  } catch {
-    return false;
-  }
+  return bitcoinSourceMatches(rootDir, commit, manifest.transferPathFiles);
 }
 
 function splitOutpoint(value) {

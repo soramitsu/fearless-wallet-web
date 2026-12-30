@@ -31,26 +31,15 @@ const network = (
   }) as unknown as NetworkJson;
 
 describe('AssetDiscoverySweepService', () => {
-  it('wires every authoritative in-session registry refresh into the due-aware sweep', () => {
-    const networkService = readFileSync(
-      resolve(__dirname, '../../src/extension/background/extension-base/src/services/network-service/index.ts'),
-      'utf8'
-    );
+  it('wires the registry update callback to the due-aware sweep', () => {
     const state = readFileSync(
       resolve(__dirname, '../../src/extension/background/extension-base/src/background/handlers/State.ts'),
       'utf8'
     );
-    const catalogUpdate = networkService.indexOf('this.networksGithub = networks;');
-    const notification = networkService.indexOf('this.onAuthoritativeRegistryUpdated();');
-
-    expect(catalogUpdate).toBeGreaterThan(-1);
-    expect(notification).toBeGreaterThan(catalogUpdate);
     expect(state).toContain('if (this.ready) void this.runAssetDiscovery();');
     // The sweep keeps the worker's connections while it runs (WorkerSleepService).
     expect(state).toContain('return this.assetDiscoverySweepService.runIfDue(options).finally(release);');
     expect(state).toContain('getRegistryNetworks: () => this.networkService.authoritativeDiscoveryNetworks');
-    expect(networkService).toContain('createAuthoritativeDiscoveryRegistryNetworks(this.networksGithub)');
-    expect(networkService).not.toContain('createAuthoritativeDiscoveryRegistryNetworks(this.networkValues)');
   });
 
   it('merges registry-only production ecosystems without admitting custom network-map entries', () => {

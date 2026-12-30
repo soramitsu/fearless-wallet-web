@@ -139,7 +139,7 @@ export default defineComponent({ name: 'ValidatorInfo',
       return this.validator.identity?.info.twitter;
     },
     status() {
-      return this.$t(`staking.${this.validator.status}`);
+      return this.validator.status ? this.$t(`staking.${this.validator.status}`) : '—';
     },
     elementName() {
       return this.validator.identity?.info.description;

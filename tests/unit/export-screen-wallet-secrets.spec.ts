@@ -8,6 +8,7 @@ const io = vi.hoisted(() => ({
   exportMnemonic: vi.fn(),
   exportJSON: vi.fn(),
   validatePassword: vi.fn(async () => true),
+  copySecret: vi.fn(async () => true),
 }));
 
 vi.mock('@/extension/messaging', () => ({
@@ -20,6 +21,7 @@ vi.mock('@/extension/messaging', () => ({
   upsertNetworkMap: vi.fn(),
   sendMessage: vi.fn(),
 }));
+vi.mock('@/util/clipboardSecret', () => ({ copySecretToClipboard: io.copySecret, clearCopiedSecret: vi.fn(async () => undefined) }));
 vi.mock('@/router/routes', () => ({
   Components: {
     AccountSetting: 'AccountSetting', ChainAccounts: 'ChainAccounts', Nodes: 'Nodes', Export: 'Export',
@@ -197,6 +199,28 @@ describe('export screens and the wallet they were opened for', () => {
 
     expect(screen.visible()).not.toContain('word-of-');
     screen.wrapper.unmount();
+  });
+
+  it('never copies the phrase of a wallet that is no longer selected, even before the form is cleared', async () => {
+    io.copySecret.mockClear();
+    const wrapper = mount(ExportForm, {
+      props: { password: 'master password', exportType: 'mnemonic' },
+      global: { stubs, mocks: {
+        $t: (key: string) => key, $i18n: { locale: 'en-EN' }, $route: { params: { network: 'Polkadot' } }, $router: { push: vi.fn() },
+      } },
+    });
+    await flushPromises();
+    expect(wrapper.html()).toContain(phrase(A));
+
+    // The click lands before anything reacts to the new selection.
+    select(B, 'Wallet B');
+    await wrapper.get('[data-text="common.copyToClipboard"]').trigger('click');
+    expect(io.copySecret).not.toHaveBeenCalled();
+
+    select(A, 'Wallet A');
+    await wrapper.get('[data-text="common.copyToClipboard"]').trigger('click');
+    expect(io.copySecret).toHaveBeenCalledExactlyOnceWith(phrase(A));
+    wrapper.unmount();
   });
 
   it('drops an export reply in the export form once its wallet is no longer selected', async () => {

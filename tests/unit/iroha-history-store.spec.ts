@@ -40,7 +40,7 @@ describe('Iroha history account selection', () => {
   it.each(['taira', 'nexus'] as const)('uses the %s address when only the Taira legacy address is stored', async (key) => {
     const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[key];
     const network = useNetworksStore().getNetwork(profile.chainId);
-    const assetId = key === 'taira' ? UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id : 'xor#sora';
+    const assetId = profile.nativeAsset.id;
     useAccountsStore().balances = [{
       groupId: assetId,
       balances: [{ id: assetId, name: network.name, isNative: true, isUtility: true, precision: 9 }],
@@ -51,7 +51,7 @@ describe('Iroha history account selection', () => {
     expect(fetchHistory).toHaveBeenLastCalledWith(
       profile.toriiBaseUrl, addresses[key].i105, 'iroha', network.name, assetId, true, undefined, profile.chainId
     );
-    expect(network.disabled).toBe(key === 'nexus');
+    expect(network.disabled).toBe(false);
   });
 
   it('preserves an explicit Nexus account address', async () => {

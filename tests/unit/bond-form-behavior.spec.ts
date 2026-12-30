@@ -1,3 +1,4 @@
+import { encodeAddress } from '@polkadot/util-crypto';
 import { flushPromises, shallowMount, type VueWrapper } from '@vue/test-utils';
 import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -8,21 +9,24 @@ const boundary = vi.hoisted(() => ({ accounts: null as any, networks: null as an
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => boundary.accounts }));
 vi.mock('@/stores/networks', () => ({ useNetworksStore: () => boundary.networks }));
 vi.mock('@/extension/messaging', () => ({ getBondAndNominateNetworkFee: boundary.fee }));
-vi.mock('@/util/BaseApi', () => ({ default: { validateAddress: (address: string) => address.startsWith('valid-'), formatAddress: ({ address }: { address: string }) => address } }));
-vi.mock('@/helpers', async original => ({ ...await original<any>(), getClipboard: boundary.clipboard }));
-vi.mock('@/screens/wallet&asset/ConfirmationPasswordPopup.vue', () => ({ default: { name: 'ConfirmationPasswordPopup', template: '<div />' } }));
+vi.mock('@/util/BaseApi', () => ({ default: { validateAddress: (address: string) => address.startsWith('valid-') || address === bob, formatAddress: ({ address }: { address: string }) => address } }));
+vi.mock('@/helpers', async original => ({ ...await original<any>(), getClipboard: () => '', readClipboard: boundary.clipboard }));
+vi.mock('@/screens/wallet&asset/ConfirmationPasswordPopup.vue', () => ({
+  default: { name: 'ConfirmationPasswordPopup', props: ['tx', 'amount', 'fee'], template: '<div />' },
+}));
 vi.mock('@/screens/wallet&asset/EditAddressBook.vue', () => ({ default: { name: 'EditAddressBook', template: '<div />' } }));
 vi.mock('@/screens/wallet&asset/HistoryBook.vue', () => ({ default: { name: 'HistoryBook', template: '<div />' } }));
 vi.mock('@/screens/main/WalletInfo.vue', () => ({ default: { name: 'WalletInfo', template: '<div />' } }));
 vi.mock('@/screens/staking/myStake/validators/SelectValidator.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('@/screens/staking/myStake/validators/FiltersPopup.vue', () => ({ default: { template: '<div />' } }));
 vi.mock('@/screens/staking/myStake/validators/SelectionValidatorsForm.vue', () => ({ default: { name: 'SelectionValidatorsForm', template: '<div />' } }));
+const bob = encodeAddress(new Uint8Array(32).fill(3), 69);
 const wrappers: VueWrapper[] = [];
 const deferred = <T,>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done; }); return { promise, resolve }; };
 beforeEach(() => {
-  boundary.fee.mockReset().mockResolvedValue('0.2'); boundary.clipboard.mockReturnValue('valid-pasted');
-  boundary.accounts = reactive({ selectedWallet: { name: 'Alice', address: 'alice' }, fiatSymbol: '$', acountsEcosystem: [{ name: 'Bob', address: 'valid-bob', ethereumAddress: '' }], balances: [{ groupId: SORA_XOR_ASSET_ID, symbol: 'xor', priceId: 'xor', icon: 'xor', color: '#fff', balances: [{ name: SORA_NETWORK_NAME, transferable: '10', precision: 18, isUtility: true, existentialDeposit: '0' }] }] });
-  boundary.networks = reactive({ getAssetPrice: () => ({ price: 2 }) });
+  boundary.fee.mockReset().mockResolvedValue('0.2'); boundary.clipboard.mockReset().mockResolvedValue('valid-pasted');
+  boundary.accounts = reactive({ selectedWallet: { name: 'Alice', address: 'alice' }, fiatSymbol: '$', acountsEcosystem: [{ name: 'Bob', address: bob, ethereumAddress: '' }], balances: [{ groupId: SORA_XOR_ASSET_ID, symbol: 'xor', priceId: 'xor', icon: 'xor', color: '#fff', balances: [{ name: SORA_NETWORK_NAME, transferable: '10', precision: 18, isUtility: true, existentialDeposit: '0' }] }] });
+  boundary.networks = reactive({ getNetwork: () => ({ ecosystem: 'substrate', chainId: 'sora', addressPrefix: 69 }), getAssetPrice: () => ({ price: 2 }) });
 });
 afterEach(() => { wrappers.splice(0).forEach(wrapper => wrapper.unmount()); });
 async function form(overrides = {}) {
@@ -39,6 +43,101 @@ async function amount(wrapper: VueWrapper, value = '2') { await wrapper.get('inp
 async function next(wrapper: VueWrapper) { await wrapper.get('[data-testid="confirmBtn"]').trigger('click'); await flushPromises(); }
 
 describe('bond and nominate user flow', () => {
+  it('keeps the bond receipt intact if a submitted target stops taking nominations', async () => {
+    const { wrapper, vm } = await form();
+    await amount(wrapper);
+    await next(wrapper);
+    vm.openValidatorList(false);
+    vm.updateSelectedValidators(true, 'validator-a');
+    await flushPromises();
+    await next(wrapper);
+    await next(wrapper);
+    const receipt = () => wrapper.getComponent({ name: 'ConfirmationPasswordPopup' });
+    const pending = receipt().element;
+    const network = wrapper.props('stakingNetwork');
+    await wrapper.setProps({ stakingNetwork: { ...network, validators: network.validators.slice(1) } });
+    await flushPromises();
+    expect(vm.selectedValidators).toEqual([]);
+    expect(receipt().element).toBe(pending);
+    expect(receipt().props()).toMatchObject({ tx: { validators: ['validator-a'], from: 'alice' }, fee: '0.2', amount: '2' });
+  });
+
+  it('omits incompatible payout wallets and ignores a removed wallet choice', async () => {
+    const { vm } = await form();
+    vm.setPayoutAddress('valid-existing');
+    const wallets = boundary.accounts.acountsEcosystem;
+    wallets.push({ name: 'Wrong chain', address: bob, isMobile: true, chains: ['1'] },
+      { name: 'No SS58', address: '0x' + 'ab'.repeat(20), walletEcosystem: 'evm' });
+    vm.toggleMyWalletsVisibility();
+    expect(vm.recipientWallets).toHaveLength(1);
+    const [choice] = vm.recipientWallets;
+    wallets.shift();
+    vm.setWallet(choice);
+    await flushPromises();
+    expect(vm.showMyWallets).toBe(false);
+    expect(vm.showMyWalletsButton).toBe(false);
+    expect(vm.payoutAddress).toBe('valid-existing');
+  });
+
+  it('previews a positive maximum and never estimates an empty nomination list', async () => {
+    const { vm } = await form();
+    expect(vm.amount).toBe('');
+    expect(boundary.fee.mock.calls.map(([tx]) => [tx.amount, tx.validators])).toEqual([
+      ['10', ['validator-a', 'validator-b']],
+    ]);
+  });
+
+  it('waits for a pending fee before applying Max and respects newer edits', async () => {
+    const { vm } = await form();
+    const estimate = deferred<string>();
+    boundary.fee.mockReturnValueOnce(estimate.promise);
+    vm.updateAmount('2');
+    await flushPromises();
+    await vm.setMax();
+    expect(vm.amount).toBe('2');
+    estimate.resolve('0.7');
+    await flushPromises();
+    expect(vm.amount).toBe('9.3');
+    const other = deferred<string>();
+    boundary.fee.mockReturnValueOnce(other.promise);
+    vm.updateAmount('3');
+    await flushPromises();
+    await vm.setMax();
+    vm.updateAmount('4');
+    other.resolve('0.6');
+    await flushPromises();
+    expect(vm.amount).toBe('4');
+  });
+
+  it('keeps confirmation blocked until a failed maximum fee lookup is retried', async () => {
+    const { vm, wrapper } = await form();
+    boundary.fee.mockRejectedValue(new Error('offline'));
+    await amount(wrapper);
+    expect(vm.confirmBtnDisabled).toBe(true);
+    expect(wrapper.find('[data-testid="retryBondFee"]').exists()).toBe(true);
+    boundary.fee.mockResolvedValue('0.3');
+    await wrapper.get('[data-testid="retryBondFee"]').trigger('click');
+    await flushPromises();
+    expect(vm.confirmBtnDisabled).toBe(false);
+    expect(vm.feeMax).toBe('0.3');
+  });
+
+  it('shows the exact reward destination on the bond review and handles a missing balance', async () => {
+    const { wrapper, vm } = await form();
+    await amount(wrapper);
+    vm.setPayoutAddress('valid-payee');
+    vm.openValidatorList(true);
+    vm.step = 6;
+    await flushPromises();
+    expect(wrapper.get('[data-testid="reviewPayout"]').text()).toContain('valid-payee');
+    vm.setPayoutAddress();
+    await flushPromises();
+    expect(wrapper.get('[data-testid="reviewPayout"]').text()).toContain('alice');
+    boundary.accounts.balances = [];
+    await flushPromises();
+    expect(vm.confirmBtnDisabled).toBe(true);
+  });
+
   it('shows runtime era timing only when the chain supplied a duration', async () => {
     const { wrapper, vm } = await form({ eraHours: 12 });
     vm.step = 6;
@@ -78,14 +177,39 @@ describe('bond and nominate user flow', () => {
     await next(wrapper); expect(vm.step).toBe(6); vm.handlerBack(); expect(vm.step).toBe(5); vm.handlerBack(); expect(vm.step).toBe(2);
     vm.openValidatorList(true); await flushPromises(); vm.confirm(); vm.confirm(); expect(vm.step).toBe(6); vm.handlerBack(); expect(vm.step).toBe(4);
   });
+  it.each([true, false])('blocks approval while validator details are open (suggested %s)', async (suggested) => {
+    const { wrapper, vm } = await form();
+    await amount(wrapper);
+    await next(wrapper);
+    vm.openValidatorList(suggested);
+    if (!suggested) vm.updateSelectedValidators(true, 'validator-a');
+    await flushPromises();
+    if (suggested) await next(wrapper);
+    const listStep = suggested ? 4 : 5;
+    expect(vm.step).toBe(listStep);
+    expect(vm.confirmBtnDisabled).toBe(false);
+    wrapper.getComponent({ name: 'SelectionValidatorsForm' }).vm.$emit('openValidatorInfo', vm.validators[0]);
+    await flushPromises();
+    expect(wrapper.find('[data-testid="confirmBtn"]').exists()).toBe(false);
+    expect(vm.header).toBe('staking.validatorInfo');
+    vm.confirm();
+    expect(vm.step).toBe(listStep);
+    vm.handlerBack();
+    await flushPromises();
+    expect(vm.selectedValidator).toBeNull();
+    await next(wrapper);
+    expect(vm.step).toBe(6);
+    vm.handlerBack();
+    expect(vm.step).toBe(listStep);
+  });
   it('selects payout accounts through history, clipboard and local wallets', async () => {
     const { vm, wrapper } = await form();
     vm.toggleHistoryBookVisibility(); expect(vm.header).toBe('assets.chooseFromHistory'); expect(vm.showBtn).toBe(false);
     vm.toggleEditBook('valid-contact'); expect(vm.header).toBe('assets.addContact'); expect(vm.newAddress).toBe('valid-contact');
     vm.handlerBack(); expect(vm.showHistoryBook).toBe(true); vm.setPayoutAddress('valid-history'); vm.handlerBack();
-    expect(vm.showHistoryBook).toBe(false); vm.paste(); expect(vm.payoutAddress).toBe('valid-pasted');
+    expect(vm.showHistoryBook).toBe(false); await vm.paste(); expect(vm.payoutAddress).toBe('valid-pasted');
     vm.toggleMyWalletsVisibility(); expect(vm.header).toBe('assets.wallets'); expect(vm.showBackIcon).toBe(true);
-    vm.setWallet('valid-bob', ''); expect(vm.showMyWallets).toBe(false); expect(vm.getStatusWallet('valid-bob', '')).toBe(true);
+    vm.setWallet(vm.recipientWallets[0]); expect(vm.showMyWallets).toBe(false); expect(vm.getStatusWallet(bob)).toBe(true);
     vm.toggleMyWalletsVisibility(); vm.handlerBack(); expect(vm.showMyWallets).toBe(false);
     vm.setPayoutAddress('invalid'); await amount(wrapper); expect(vm.confirmBtnDisabled).toBe(true);
     vm.setPayoutAddress(); expect(vm.isValidPayoutAddress).toBe(true);
@@ -95,6 +219,32 @@ describe('bond and nominate user flow', () => {
     await vm.setMax(); expect(vm.amount).toBe('9.8'); expect(vm.maxNominations).toBe(3);
     vm.openValidatorList(true); expect(vm.selectedValidators).toHaveLength(3);
   });
+  it('does not allow advancing below the payout wallet picker', async () => {
+    const { vm, wrapper } = await form();
+    await amount(wrapper);
+    vm.toggleMyWalletsVisibility();
+    await flushPromises();
+    expect(wrapper.find('[data-testid="confirmBtn"]').exists()).toBe(false);
+    vm.confirm();
+    expect(vm.step).toBe(1);
+  });
+
+  it('keeps the payout after a failed paste and ignores a late paste following a wallet switch', async () => {
+    const { vm, wrapper } = await form();
+    vm.setPayoutAddress('valid-existing');
+    boundary.clipboard.mockResolvedValueOnce('   ');
+    await vm.paste();
+    expect(vm.payoutAddress).toBe('valid-existing');
+    expect(wrapper.get('[role="alert"]').text()).toBe('assets.pasteFailed');
+    const pending = deferred<string>();
+    boundary.clipboard.mockReturnValueOnce(pending.promise);
+    const paste = vm.paste();
+    boundary.accounts.selectedWallet.address = 'other';
+    pending.resolve('valid-stale');
+    await paste;
+    expect(vm.payoutAddress).toBe('valid-existing');
+  });
+
   it.each(['', '0', '-1', '0.5', '11', 'NaN', 'Infinity'])('blocks invalid or below-minimum amount %s even via direct confirmation', async value => {
     const { wrapper, vm } = await form(); await amount(wrapper, value);
     expect(vm.confirmBtnDisabled).toBe(true); vm.confirm(); expect(vm.step).toBe(1);
@@ -114,8 +264,44 @@ describe('bond and nominate user flow', () => {
     for (const validator of ['validator-a', 'validator-b', 'validator-c']) vm.updateSelectedValidators(true, validator);
     await flushPromises(); expect(vm.selectedValidators.length).toBeLessThanOrEqual(2);
   });
+  it('excludes blocked validators from both maximum and custom bond quotes', async () => {
+    const { vm, wrapper } = await form({ validators: [
+      { address: 'blocked', blocked: true }, { address: 'open', blocked: false },
+    ] });
+    expect(vm.maximumQuote.validators).toEqual(['open']);
+    expect(vm.maxNominations).toBe(1);
+    await amount(wrapper);
+    vm.openValidatorList(false);
+    vm.updateSelectedValidators(true, 'blocked');
+    expect(vm.selectedValidators).toEqual([]);
+    vm.updateSelectedValidators(true, 'open');
+    await flushPromises();
+    expect(vm.tx.validators).toEqual(['open']);
+    for (const [tx] of boundary.fee.mock.calls) expect(tx.validators).toEqual(['open']);
+  });
+  it('requires a new selection when a reviewed bond target stops accepting nominations', async () => {
+    const { vm, wrapper } = await form();
+    await amount(wrapper);
+    vm.openValidatorList(false);
+    vm.updateSelectedValidators(true, 'validator-a');
+    await flushPromises();
+    await next(wrapper);
+    expect(vm.step).toBe(6);
+    const network = wrapper.props('stakingNetwork');
+    await wrapper.setProps({ stakingNetwork: { ...network, validators: [
+      { ...network.validators[0], blocked: true }, ...network.validators.slice(1),
+    ] } });
+    await flushPromises();
+    expect(vm.step).toBe(2);
+    expect(vm.selectedValidators).toEqual([]);
+    expect(vm.fee).toBe('');
+    expect(vm.maximumQuote.validators).toEqual(['validator-b', 'validator-c']);
+    vm.confirm();
+    expect(vm.showConfirmationPasswordPopup).toBe(false);
+  });
   it('keeps a newer fee quote when an earlier validator quote resolves late', async () => {
-    const { vm } = await form(); const old = deferred<string>(), current = deferred<string>();
+    const { vm, wrapper } = await form(); await amount(wrapper);
+    const old = deferred<string>(), current = deferred<string>();
     boundary.fee.mockImplementation((tx: { validators: string[] }) => tx.validators.length === 1 ? old.promise : current.promise);
     vm.updateSelectedValidators(true, 'validator-a'); await flushPromises();
     vm.updateSelectedValidators(true, 'validator-b'); await flushPromises();
@@ -135,11 +321,11 @@ describe('bond fee request batching and immediate invalidation', () => {
     address: `validator-${index}`, name: `Validator ${index}`, apy: '10', identityKey: `operator-${index}`,
     isKnownGood: true, isSlashed: false, isOversubscribed: false,
   }));
-  it('mounts a realistic validator catalogue with one actual and one maximum fee request', async () => {
+  it('mounts a realistic validator catalogue with just the maximum fee request until nominations exist', async () => {
     const { vm } = await form({ validators: validators(), maxNominations: 16 });
     expect(vm.validators).toHaveLength(100);
-    expect(boundary.fee).toHaveBeenCalledTimes(2);
-    expect(boundary.fee.mock.calls.map(([tx]) => tx.validators.length).sort((a, b) => a - b)).toEqual([0, 16]);
+    expect(boundary.fee).toHaveBeenCalledTimes(1);
+    expect(boundary.fee.mock.calls[0][0].validators).toHaveLength(16);
     expect(vm.feeMax).toBe('0.2');
   });
   it('coalesces recommended selection while blocking confirmation before the new quotes settle', async () => {
@@ -170,6 +356,7 @@ describe('bond fee request batching and immediate invalidation', () => {
   it('invalidates a completed old promise before the batched replacement RPC starts', async () => {
     const { vm } = await form();
     const old = deferred<string>(), current = deferred<string>();
+    vm.updateSelectedValidators(true, 'validator-a');
     boundary.fee.mockReturnValueOnce(old.promise).mockReturnValueOnce(old.promise).mockReturnValue(current.promise);
     vm.updateAmount('3'); await flushPromises();
     old.resolve('0.9');

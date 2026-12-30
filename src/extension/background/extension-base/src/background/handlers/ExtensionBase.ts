@@ -6,7 +6,7 @@ import { decodeAddress, isEthereumAddress } from '@polkadot/util-crypto';
 import { ethers } from 'ethers';
 import { ecdsaRecordKeys } from '@extension-base/stores/EcdsaAccountRecords';
 import { isSameAddress } from '@extension-base/utils';
-import type { KeyringPair$Json } from '@subwallet/keyring/types';
+import type { KeyringPair, KeyringPair$Json } from '@subwallet/keyring/types';
 import type {
   RequestAccountExport,
   RequestAccountName,
@@ -98,7 +98,7 @@ export default class FWExtensionBase {
 
   validateDerivationPath({ value, keypairType }: DerivationPath): boolean {
     try {
-      this.state.keyringService.createFromUri(`${VALID_MNEMONIC}${value}`, keypairType);
+      this.state.keyringService.createFromUri(`${VALID_MNEMONIC}${value}`, keypairType).lock();
 
       return true;
     } catch {
@@ -152,8 +152,10 @@ export default class FWExtensionBase {
   }
 
   jsonValid({ file, password, isSubstrate }: RequestJsonValidate): ValidateJsonResult {
+    let pair: KeyringPair | undefined;
+
     try {
-      const pair = this.state.keyringService.createFromJson(file);
+      pair = this.state.keyringService.createFromJson(file);
 
       pair.decodePkcs8(password);
 
@@ -166,6 +168,9 @@ export default class FWExtensionBase {
         message === 'Unable to decode using the supplied passphrase' ? 'jsonPassword' : 'jsonInvalid';
 
       if (errorType === 'jsonPassword') return { value: false, errorType };
+    } finally {
+      // Only the answer is needed: the decrypted key is wiped, not left for the garbage collector.
+      pair?.lock();
     }
 
     try {

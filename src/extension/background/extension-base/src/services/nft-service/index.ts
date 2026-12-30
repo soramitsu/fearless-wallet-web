@@ -1,15 +1,19 @@
+import { type UntilShown } from '@extension-base/utils/onceShown';
 import { Subject } from 'rxjs';
+import { type EvmSendConfirmation, evmPreviousSendResponse, signAndSendEvmTransaction } from '@extension-base/api/evm/transfer';
+import { EvmPreviousSendError } from '@extension-base/api/evm/inDoubtSends';
+import { captureWalletResetGuard, WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
 import AlchemyNftController from '@extension-base/services/nft-service/handlers/AlchemyNftSdk';
 import {
   NFT_FILTERS,
   SUPPORTED_NFT_NETWORKS,
-  type AlchemyNetwork,
   type NftFilter,
 } from '@extension-base/services/nft-service/consts';
 import { storage } from '@extension-base/stores/Storage';
-import { formatUnits, isAddress, Wallet, type Contract } from 'ethers';
+import { formatUnits, isAddress, parseEther, ZeroAddress } from 'ethers';
 import {
   BasicTxErrorCode,
+  type EvmProvider,
   type Port,
   type RequestNftTransfer,
   type ResponseNftTransfer,
@@ -24,16 +28,32 @@ import type {
   RequestSettingsChangePayload,
 } from '@extension-base/services/nft-service/types';
 import type State from '@extension-base/background/handlers/State';
+import { publicEvmTransferError } from '@/helpers/transferErrors';
 import { FPNumber } from '@/sora/number';
+import { withTimeout } from '@/util/endpointFailover';
 import { getBalanceItem } from '@/extension/background/extension-base/src/background/handlers/utils';
 import { isNftNetworkScannable, markNftStateStale, stampNftState } from '@/portfolio/nftDiscovery';
 
+const NFT_ESTIMATE_TIMEOUT_MS = 30_000;
+const NFT_RECEIPT_TIMEOUT_MS = 45_000;
+const DEFAULT_FILTERS: NftSettings = { spam: true, airdrop: false };
+
+function failedSend(message: string): ResponseNftTransfer {
+  const code = message === 'insufficientFunds' ? BasicTxErrorCode.BALANCE_TO_LOW : BasicTxErrorCode.INVALID_PARAM;
+  return { status: false, errors: [{ message, code }] };
+}
+
+function filterSpam(holdings: NftState, settings: NftSettings): NftState {
+  if (!settings.spam) return holdings;
+  return Object.fromEntries(Object.entries(holdings).filter(([, collection]) => !collection.isSpam));
+}
+
 export class NftService {
   private refreshTime = 10000;
-  private settingsChanged = new Set<string>();
-  private settingsReady: Promise<void>;
+  private settingsReady?: Promise<void>;
   private settingsWrites = Promise.resolve();
-  private refreshTokens = new Map<string, Map<string, symbol>>();
+  private pendingSends = new Map<string, Promise<ResponseNftTransfer>>();
+  private refreshes = new Map<string, Map<string, Promise<void>>>();
   private sdks: Record<string, AlchemyNftController> = {};
   public nftMap: Record<string, ChainNftState> = {};
   public nftSubject = new Subject<ChainNftState>();
@@ -45,57 +65,51 @@ export class NftService {
       this.sdks[network] = new AlchemyNftController(network, chainId, this, this.state);
     });
 
-    this.settingsReady = this.init().catch((error) => console.info('Unable to load NFT settings', error));
+    void this.loadSettings().catch(() => console.info('Unable to load NFT settings'));
   }
 
-  async init() {
+  private async readSettings() {
     const { nftSettings } = await storage.get(['nftSettings']);
-
-    for (const [address, settings] of Object.entries(nftSettings ?? {})) {
-      if (!this.settingsChanged.has(address)) this.hideSettings[address] = settings;
-    }
+    this.hideSettings = { ...nftSettings };
   }
 
-  isNeedUpdate(address: string) {
-    const networks = Object.keys(this.sdks) as AlchemyNetwork[];
-
-    for (const network of networks) {
-      const timespan = this.sdks[network].timespan;
-
-      if (!timespan[address] || timespan[address] + this.refreshTime < Date.now()) return true;
-    }
-
-    return false;
+  private loadSettings() {
+    // A transient storage failure must not turn into a successful write over an empty map.
+    this.settingsReady ??= this.readSettings().catch((error) => {
+      this.settingsReady = undefined;
+      throw error;
+    });
+    return this.settingsReady;
   }
 
-  resetTime(address: string) {
-    const networks = Object.keys(this.sdks) as AlchemyNetwork[];
+  private settingsKey(address: string) {
+    const owner = address.toLowerCase();
+    return Object.keys(this.hideSettings).find((key) => key.toLowerCase() === owner) ?? address;
+  }
 
-    for (const network of networks) {
-      this.sdks[network].timespan[address] = Number.MAX_VALUE;
-    }
+  private filtersFor(address: string): NftSettings {
+    const settings = this.hideSettings[this.settingsKey(address)];
+    return {
+      spam: typeof settings?.spam === 'boolean' ? settings.spam : DEFAULT_FILTERS.spam,
+      airdrop: typeof settings?.airdrop === 'boolean' ? settings.airdrop : DEFAULT_FILTERS.airdrop,
+    };
+  }
 
-    return false;
+  async getSettings(address: string): Promise<NftSettings> {
+    await this.settingsWrites;
+    await this.loadSettings();
+    return this.filtersFor(address);
   }
 
   async fetchNfts(address?: string) {
-    if (!address) return;
-
-    await this.getNftForActiveNetworks(address);
+    if (address) await this.getNftForActiveNetworks(address);
   }
 
   excludeFilters(address: string) {
     const filters: NftFilter[] = [];
-
-    if (!this.hideSettings[address]) {
-      this.hideSettings[address] = {
-        airdrop: false,
-        spam: true, //it's dummy for now
-      };
-    }
-
-    if (this.hideSettings[address].airdrop) filters.push(NFT_FILTERS.AIRDROPS);
-
+    const settings = this.filtersFor(address);
+    if (settings.spam) filters.push(NFT_FILTERS.SPAM);
+    if (settings.airdrop) filters.push(NFT_FILTERS.AIRDROPS);
     return filters;
   }
 
@@ -112,114 +126,214 @@ export class NftService {
     return this.sdks[key].getCollectionPage(contract, address, pageKey);
   }
 
+  // The same owner can be linked to multiple wallets. Removing the last link
+  // invalidates this map, including work waiting for storage or a receipt.
+  private requestsFor(owner: string) {
+    let requests = this.refreshes.get(owner);
+    if (!requests) {
+      requests = new Map();
+      this.refreshes.set(owner, requests);
+    }
+    return requests;
+  }
+
   async getNftForActiveNetworks(address: string, force = false) {
-    const networks = Object.keys(this.sdks);
+    if (!address) return;
+    const owner = address.toLowerCase();
+    const requests = this.requestsFor(owner);
     const activeChainIds = new Set(
       Object.values(this.state.networkService.networkMap)
         .filter(({ active }) => active)
         .map(({ chainId }) => String(chainId))
     );
 
-    await Promise.all(networks.map(async (network) => {
-      const sdk = this.sdks[network];
-      if (!sdk || !isNftNetworkScannable(sdk.chainId, activeChainIds)) return;
-      const lastFetch = sdk.timespan[address];
-      if (!force && lastFetch && lastFetch + this.refreshTime >= Date.now()) return;
-
-      const requests = this.refreshTokens.get(address) ?? new Map<string, symbol>();
-      const token = Symbol(network);
-      requests.set(network, token);
-      this.refreshTokens.set(address, requests);
-      const isCurrent = () => this.refreshTokens.get(address)?.get(network) === token;
-      sdk.timespan[address] = Date.now();
-      try {
-        const networkNfts = await sdk.fetchNftsForWallet(address);
-        if (!isCurrent()) return;
-        if (!this.nftMap[address]) this.nftMap[address] = {};
-        const syncedNfts = stampNftState(networkNfts, Date.now());
-        this.nftMap[address][sdk.chainId] = JSON.parse(JSON.stringify(syncedNfts)) as NftState;
-        if (this.state.currentAccount?.ethereumAddress === address) this.nftSubject.next(this.nftMap[address]);
-      } catch (error) {
-        if (!isCurrent()) return;
-        const previous = this.nftMap[address]?.[sdk.chainId];
-        if (previous) {
-          this.nftMap[address][sdk.chainId] = markNftStateStale(previous);
-          if (this.state.currentAccount?.ethereumAddress === address) this.nftSubject.next(this.nftMap[address]);
-        }
-        console.info(error);
+    await Promise.all(Object.values(this.sdks).map((sdk) => {
+      const { chainId } = sdk;
+      if (!isNftNetworkScannable(chainId, activeChainIds)) return;
+      if (!force) {
+        const pending = requests.get(chainId);
+        if (pending) return pending;
+        const lastFetch = sdk.timespan[owner];
+        if (lastFetch !== undefined && lastFetch + this.refreshTime >= Date.now()) return;
       }
+
+      const isCurrent = () => requests.get(chainId) === request;
+      const request = this.loadSettings().then(async () => {
+        if (!isCurrent()) return;
+        const holdings = await sdk.fetchNftsForWallet(address);
+        if (!isCurrent()) return;
+
+        const now = Date.now();
+        const filtered = filterSpam(holdings, this.filtersFor(owner));
+        const chains = this.nftMap[owner] ??= {};
+        chains[chainId] = stampNftState(filtered, now);
+        sdk.timespan[owner] = now;
+        if (this.state.currentAccount?.ethereumAddress?.toLowerCase() === owner) this.publishNfts();
+      }).catch(() => {
+        if (!isCurrent()) return;
+        delete sdk.timespan[owner];
+        const previous = this.nftMap[owner]?.[chainId];
+        if (previous) {
+          this.nftMap[owner][chainId] = markNftStateStale(previous);
+          if (this.state.currentAccount?.ethereumAddress?.toLowerCase() === owner) this.publishNfts();
+        }
+        console.info('NFTs could not be read');
+      }).finally(() => {
+        if (isCurrent()) requests.delete(chainId);
+      });
+
+      requests.set(chainId, request);
+      return request;
     }));
   }
 
-  changeSettings({ address, settings }: RequestSettingsChangePayload) {
-    this.settingsChanged.add(address);
-    if (!this.hideSettings[address]) this.hideSettings[address] = { airdrop: false, spam: true };
+  changeSettings({ address, settings }: RequestSettingsChangePayload): Promise<void> {
+    const owner = address.toLowerCase();
+    if (!owner) return Promise.reject(new Error('Missing NFT settings owner'));
+    const next = { spam: settings.spam, airdrop: settings.airdrop };
+    const requests = this.requestsFor(owner);
+    const write = this.settingsWrites.then(async () => {
+      await this.loadSettings();
+      const current = this.filtersFor(address);
+      if (next.spam === current.spam && next.airdrop === current.airdrop) return;
+      const nftSettings = { ...this.hideSettings, [this.settingsKey(address)]: next };
+      await storage.set({ nftSettings });
+      this.hideSettings = nftSettings;
+      if (this.refreshes.get(owner) !== requests) return;
 
-    const addressSettings = this.hideSettings[address];
-
-    const isChanged = addressSettings.airdrop !== settings.airdrop || addressSettings.spam !== settings.spam;
-
-    if (isChanged) {
-      this.hideSettings[address] = { ...settings };
-
+      // Old pages and in-flight results were fetched with a different query.
+      requests.clear();
+      for (const sdk of Object.values(this.sdks)) delete sdk.timespan[owner];
+      // Only the provider can identify airdrops. Otherwise keep eligible
+      // holdings visible as stale until each chain's new scan succeeds.
+      if (next.airdrop && !current.airdrop) {
+        delete this.nftMap[owner];
+      } else {
+        const chains = this.nftMap[owner];
+        if (chains) {
+          for (const [chainId, holdings] of Object.entries(chains)) {
+            chains[chainId] = markNftStateStale(filterSpam(holdings, next));
+          }
+        }
+      }
+      if (this.state.currentAccount?.ethereumAddress?.toLowerCase() === owner) this.publishNfts();
       void this.getNftForActiveNetworks(address, true);
-    }
-
-    this.settingsWrites = this.settingsWrites.then(() => this.settingsReady)
-      .then(() => storage.set({ nftSettings: structuredClone(this.hideSettings) }))
-      .catch((error) => console.info('Unable to save NFT settings', error));
+    });
+    // Return the actual write to the popup, and keep the queue usable after a failure.
+    this.settingsWrites = write.catch(() => undefined);
+    return write;
   }
 
-  async sendNft(tx: RequestNftTransfer): Promise<ResponseNftTransfer> {
-    const res = await this.checkSend(tx);
-    if (res.error) return {
-      status: false,
-      errors: [{ message: res.error, code: res.error === 'insufficientFunds' ? BasicTxErrorCode.BALANCE_TO_LOW : BasicTxErrorCode.INVALID_PARAM }],
-    };
-    const { from, contract: contractAddress } = tx;
-    const api = this.state.getEvmApi(tx.network)?.api;
-    const contract = await this.state.evmContractService.getContract(contractAddress, api, tx.type === 'ERC721' ? 'ERC721' : 'ERC1155');
-    this.state.keyringService.unlockPair(from);
+  /** `shown` settles once the page has shown the outcome. Until then the send's record stays, to be reported later. */
+  sendNft(request: RequestNftTransfer, shown?: UntilShown): Promise<ResponseNftTransfer> {
+    const tx = { ...request };
+    if (!isAddress(tx.from) || !isAddress(tx.contract)) return Promise.resolve(failedSend('estimationFailed'));
+    if (!isAddress(tx.to)) return Promise.resolve(failedSend('incorrectRecipient'));
+    // Reopening an identical pending transfer must not send another ERC1155 unit.
+    const key = JSON.stringify([
+      tx.walletAddress, tx.chainId, tx.network, tx.type, tx.tokenId, tx.approvedMaxFee,
+      tx.from.toLowerCase(), tx.to.toLowerCase(), tx.contract.toLowerCase(),
+    ]);
+    const pending = this.pendingSends.get(key);
+    if (pending) return pending;
+    const sending = this.submitNft(tx, shown).finally(() => this.pendingSends.delete(key));
+    this.pendingSends.set(key, sending);
+    return sending;
+  }
 
-    const { privateKey } = this.state.keyringService.accountExportPrivateKey({ address: from });
-    const signer = new Wallet(privateKey, api);
-    const contractMaster = contract.connect(signer) as Contract;
+  private async submitNft(tx: RequestNftTransfer, shown?: UntilShown): Promise<ResponseNftTransfer> {
+    const { approvedMaxFee, walletAddress, chainId, from, network, contract } = tx;
+    if (typeof approvedMaxFee !== 'string' || !/^\d+(?:\.\d{1,18})?$/.test(approvedMaxFee))
+      return failedSend('transfer_fee_approval_required');
 
+    const account = this.state.currentAccount;
+    if (!walletAddress || account?.address !== walletAddress ||
+      account.ethereumAddress?.toLowerCase() !== from.toLowerCase() || account.isMobile)
+      return failedSend('wallet_changed');
+
+    if (!network) return failedSend('estimationFailed');
+    const api = this.state.getEvmApi(network)?.api;
+    if (!api || !chainId || String(this.state.networkService.getNetworkJson(network)?.chainId) !== chainId)
+      return failedSend('estimationFailed');
+
+    const keyring = this.state.keyringService;
+    const revision = keyring.currentAccountRevision;
+    const owner = from.toLowerCase();
+    const requests = this.requestsFor(owner);
+    const unlockFailed = new Error('unlock_failed');
+    let hash: string;
+    let accepted: boolean;
+    let landed: true | undefined;
+    let confirmation: EvmSendConfirmation | undefined;
     try {
-      let txResponse;
-
-      // The owner signs this transfer; granting the recipient operator rights
-      // would let them drain the rest of the collection without another prompt.
-      if (tx.type === 'ERC721')
-        txResponse = await contractMaster['safeTransferFrom(address,address,uint256)'](from, tx.to, tx.tokenId);
-      else if (tx.type === 'ERC1155')
-        txResponse = await contractMaster['safeTransferFrom(address,address,uint256,uint256,bytes)'](
-          from,
-          tx.to,
-          tx.tokenId,
-          1,
-          '0x'
-        );
-
-      void txResponse.wait().then(() => this.getNftForActiveNetworks(from, true)).catch((error: unknown) => console.info('NFT confirmation unavailable', error));
-
-      return {
-        errors: [],
-        hash: txResponse.hash,
-        status: true,
+      const assertUnlocked = captureWalletResetGuard(this.state);
+      const finalGuard = () => {
+        assertUnlocked();
+        if (this.state.currentAccount !== account || account.address !== walletAddress ||
+          account.ethereumAddress?.toLowerCase() !== owner || keyring.currentAccountRevision !== revision ||
+          this.refreshes.get(owner) !== requests ||
+          (this.state.getEvmApi(network)?.api !== api || String(this.state.networkService.getNetworkJson(network)?.chainId) !== chainId))
+          throw new WalletResetContextChanged();
       };
-    } catch (e) {
-      console.info(e);
-      return {
-        errors: [],
-        status: false,
+
+      // A timed-out simulation may still finish, but it must never resume signing.
+      const estimate = await withTimeout(this.checkSend(tx), NFT_ESTIMATE_TIMEOUT_MS, () => new Error('transfer_fee_unavailable'));
+      if (estimate.error) return failedSend(estimate.error);
+      if (parseEther(estimate.fee) > parseEther(approvedMaxFee)) return failedSend('transfer_fee_changed');
+
+      finalGuard();
+      const acquireKey = () => {
+        finalGuard();
+        if (!keyring.unlockPair(from)) throw unlockFailed;
+        finalGuard();
+        return keyring.accountExportPrivateKey({ address: from }).privateKey;
       };
+      // Sign the calldata we simulated. The shared EVM path checks the fully populated fee again, and keeps the send
+      // in doubt until its receipt is read, so that a retry cannot send another unit while this one can be included.
+      ({ transactionHash: hash, accepted, landed, confirmation } = await signAndSendEvmTransaction({
+        api, networkKey: network, acquireKey, approvedMaxFee, finalGuard,
+        tx: { from, to: contract, data: estimate.data, value: 0n, chainId: BigInt(chainId) },
+        confirm: (sent) => this.confirmNft(api, sent),
+        report: () => shown,
+      }));
+    } catch (error) {
+      if (error === unlockFailed) return failedSend('unlock_failed');
+      if (WalletResetContextChanged.is(error)) return failedSend('wallet_changed');
+      // Nothing was signed, because of the account's earlier send on this chain.
+      if (EvmPreviousSendError.is(error)) return evmPreviousSendResponse(error);
+      return failedSend(publicEvmTransferError(error));
+    }
+
+    // A broadcast hash is not proof that the contract call succeeded.
+    const unknown: ResponseNftTransfer = {
+      status: false, outcome: 'unknown', transactionHash: hash, errors: [{ message: 'evm_broadcast_ambiguous' }],
+    };
+    if (!accepted || (!landed && confirmation !== 'success' && confirmation !== 'failed')) return unknown;
+    if (confirmation === 'failed') return { status: false, hash, errors: [] };
+
+    if (this.refreshes.get(owner) === requests) void this.getNftForActiveNetworks(from, true);
+    return { status: true, hash, errors: [] };
+  }
+
+  /** Whether the network included the transaction and the call succeeded, within the receipt timeout. */
+  private async confirmNft(api: EvmProvider, hash: string): Promise<EvmSendConfirmation> {
+    try {
+      const receipt = await withTimeout(
+        api.waitForTransaction(hash, 1, NFT_RECEIPT_TIMEOUT_MS), NFT_RECEIPT_TIMEOUT_MS,
+        () => new Error('nft_receipt_timeout')
+      );
+      if (receipt?.hash?.toLowerCase() !== hash) return 'unknown';
+      if (receipt.status === 0) return 'failed';
+      return receipt.status === 1 ? 'success' : 'unknown';
+    } catch {
+      return 'unknown';
     }
   }
 
   async checkSend({ from, to, tokenId, network, contract: contractAddress, type }: NftTx): Promise<CheckNftResponse> {
     const unavailable: CheckNftResponse = { error: 'estimationFailed', fee: '', data: '0x' };
-    if (!isAddress(to)) return { error: 'incorrectRecipient', fee: '', data: '0x' };
+    if (!isAddress(to) || to === ZeroAddress || (isAddress(from) && from.toLowerCase() === to.toLowerCase()))
+      return { error: 'incorrectRecipient', fee: '', data: '0x' };
     if (!['ERC721', 'ERC1155'].includes(type) || !isAddress(from) || !isAddress(contractAddress)) return unavailable;
 
     try {
@@ -228,11 +342,15 @@ export class NftService {
       const networkJson = this.state.networkService.getNetworkJson(network);
       const utilityAsset = networkJson.assets.find((asset) => asset.isUtility);
       if (!utilityAsset) return unavailable;
-      const account = this.state.keyringService.getSubstrateAddress(from);
+      const selected = this.state.currentAccount;
+      const account = selected?.ethereumAddress?.toLowerCase() === from.toLowerCase()
+        ? selected.address
+        : this.state.keyringService.getSubstrateAddress(from);
+      // Look the utility asset's own row up by its id: another asset's row on the network may come first.
       const tokenBalance = this.state.balanceService.getAccountBalance(account).find((item) =>
-        item.symbol === utilityAsset.symbol && getBalanceItem(item.balances, network)?.id === utilityAsset.id
+        item.symbol === utilityAsset.symbol && getBalanceItem(item.balances, network, utilityAsset.id) !== undefined
       );
-      const balance = tokenBalance && getBalanceItem(tokenBalance.balances, network);
+      const balance = tokenBalance && getBalanceItem(tokenBalance.balances, network, utilityAsset.id);
       if (!balance) return { error: 'insufficientFunds', fee: '', data: '0x' };
 
       const contract = await this.state.evmContractService.getContract(contractAddress, api, type as 'ERC721' | 'ERC1155');
@@ -250,15 +368,18 @@ export class NftService {
       if (!spendable.isFinity() || spendable.isLessThan(new FPNumber(fee)))
         return { error: 'insufficientFunds', data, fee };
       return { data, fee };
-    } catch (error) {
-      console.info(error);
+    } catch {
       return unavailable;
     }
   }
 
+  private currentNfts(): ChainNftState {
+    const owner = this.state.currentAccount?.ethereumAddress?.toLowerCase();
+    return owner ? this.nftMap[owner] ?? {} : {};
+  }
+
   publishNfts() {
-    const address = this.state.currentAccount?.ethereumAddress;
-    this.nftSubject.next(address ? this.nftMap[address] ?? {} : {});
+    this.nftSubject.next(this.currentNfts());
   }
 
   nftSubscribe(id: string, port?: Port): ChainNftState {
@@ -272,18 +393,15 @@ export class NftService {
 
     port?.onDisconnect.addListener(() => this.state.subscriptionService.cancelSubscription(id, port));
 
-    const account = this.state.currentAccount;
-
-    if (!account || !account.ethereumAddress || !this.nftMap[account.ethereumAddress]) return {};
-
-    return this.nftMap[account.ethereumAddress];
+    return this.currentNfts();
   }
 
   deleteSavedNfts(address: string) {
-    const ethereumAddress = this.state.keyringService.getEthereumAddress(address);
-
-    this.refreshTokens.delete(ethereumAddress);
-    for (const sdk of Object.values(this.sdks)) delete sdk.timespan[ethereumAddress];
-    delete this.nftMap[ethereumAddress];
+    const owner = (isAddress(address) ? address : this.state.keyringService.getEthereumAddress(address)).toLowerCase();
+    if (!owner) return;
+    this.refreshes.get(owner)?.clear();
+    this.refreshes.delete(owner);
+    for (const sdk of Object.values(this.sdks)) delete sdk.timespan[owner];
+    delete this.nftMap[owner];
   }
 }

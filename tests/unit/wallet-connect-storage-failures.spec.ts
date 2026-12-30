@@ -3,6 +3,14 @@ import WalletConnectStorage from '@extension-base/services/wallet-connect-servic
 const local = vi.hoisted(() => ({ get: vi.fn(), set: vi.fn(), remove: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({ chrome: { storage: { local } } }));
 beforeEach(() => vi.resetAllMocks());
+it('reads named extension records in one call and propagates a failed batch', async () => {
+  const store = new WalletConnectStorage();
+  local.get.mockRejectedValueOnce(new Error('Storage unavailable')).mockResolvedValue({ session: ['public-session'] });
+  const keys = ['missing', 'session', 'constructor'];
+  await expect(store.getItems(keys)).rejects.toThrow('Storage unavailable');
+  await expect(store.getItems(keys)).resolves.toEqual([undefined, ['public-session'], undefined]);
+  expect(local.get.mock.calls).toEqual([[keys], [keys]]);
+});
 it.each(['getKeys', 'getEntries', 'getItem'] as const)(
   'propagates %s rejection and allows a subsequent retry',
   async (method) => {

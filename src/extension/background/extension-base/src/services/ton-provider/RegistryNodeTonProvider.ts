@@ -133,6 +133,13 @@ class RegistryNodeTonProvider implements TonDataProvider {
     throw new TonProviderError('ton_provider_invalid_response', `account status ${status}`);
   }
 
+  /** Whether the node knows the address as one, usually an exchange's, that credits payments only by their memo. */
+  async recipientRequiresMemo(address: Address): Promise<boolean> {
+    this.assertVerified();
+
+    return (await retryThrottled(() => this.client.accounts.getAccount(address))).memoRequired === true;
+  }
+
   async sendMessage(boc: Cell): Promise<void> {
     this.assertVerified();
 

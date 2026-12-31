@@ -1,7 +1,7 @@
 import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { describe, expect, it, vi } from 'vitest';
-import { Address, beginCell, loadMessage, storeMessage, type Cell, type MessageRelaxed } from '@ton/core';
-import { makeTonTransfer, quoteTonTransfer } from '@extension-base/api/ton/transfer';
+import { Address, beginCell, comment, loadMessage, storeMessage, type Cell, type MessageRelaxed } from '@ton/core';
+import { makeTonTransfer, quoteTonTransfer, tonRecipientNeedsMemo } from '@extension-base/api/ton/transfer';
 import {
   createStorageTonPendingSendStore,
   isDefiniteTonBroadcastRefusal,
@@ -221,6 +221,125 @@ describe('TON transfer amounts', () => {
     const { quote, row } = setup();
     row.walletAddress = undefined;
     expect(() => quote('1')).toThrow('ton_transfer_review_required');
+  });
+});
+
+describe('TON memo', () => {
+  const firstMessage = ({ createTransfer }: ReturnType<typeof setup>) => createTransfer.mock.calls[0][0].messages[0];
+  const pay = ({ request, state }: ReturnType<typeof setup>, tonMemo?: string, amount = '1') => makeTonTransfer({
+    ...request, amount, tonMemo, tonTransferPlan: quoteTonTransfer({ ...request, amount, tonMemo }, state as never).tonTransferPlan,
+  }, state as never);
+
+  it('sends TON without any comment when no memo was entered', async () => {
+    const payment = setup(9, false);
+    await pay(payment);
+    const { body } = firstMessage(payment);
+    expect([body.bits.length, body.refs.length]).toEqual([0, 0]);
+  });
+
+  it.each(['104729', 'Счёт 42 – январь', 'm'.repeat(123)])('sends TON with exactly the reviewed memo (%s)', async (memo) => {
+    const payment = setup(9, false);
+    await pay(payment, memo);
+    const { body } = firstMessage(payment);
+    expect(body.equals(comment(memo))).toBe(true);
+    expect(body.refs).toHaveLength(0);
+  });
+
+  it('passes the memo of a token payment on to the recipient, in the message its wallet delivers', async () => {
+    const payment = setup();
+    await pay(payment, '104729', '0.5');
+    const { body, info } = firstMessage(payment);
+    const fields = body.beginParse();
+    expect([fields.loadUint(32), fields.loadUint(64), fields.loadCoins()]).toEqual([0x0f8a7ea5, 0, 500_000n]);
+    expect(fields.loadAddress().toRawString()).toBe(payment.recipient.toRawString());
+    expect(fields.loadAddress().toRawString()).toBe(payment.owner.toRawString());
+    expect([fields.loadBit(), fields.loadCoins()]).toEqual([false, 1n]);
+    expect(fields.loadMaybeRef()?.equals(comment('104729'))).toBe(true);
+    fields.endParse();
+    expect(info.type === 'internal' && info.value.coins).toBe(50_000_000n);
+  });
+
+  it('forwards nothing with a token payment that has no memo', async () => {
+    const payment = setup();
+    await pay(payment, undefined, '0.5');
+    const fields = firstMessage(payment).body.beginParse().skip(96);
+    fields.loadCoins();
+    fields.loadAddress();
+    fields.loadAddress();
+    expect([fields.loadBit(), fields.loadCoins(), fields.loadBit()]).toEqual([false, 0n, false]);
+    fields.endParse();
+  });
+
+  it.each([['m'.repeat(124)], ['ж'.repeat(62)], [' 104729'], ['104729\n']])('refuses to quote a memo it cannot send as shown (%j)', (memo) => {
+    const { request, state } = setup(9, false);
+    expect(() => quoteTonTransfer({ ...request, amount: '1', tonMemo: memo }, state as never)).toThrow('Invalid TON memo');
+  });
+
+  it.each([['another memo', '104729', '104728'], ['a removed memo', '104729', undefined], ['an added memo', undefined, '104729']])(
+    'refuses %s after the review, before opening a phrase', async (_label, reviewed, sent) => {
+      const { request, state, decodeMnemonicVerified, broadcast } = setup(9, false);
+      const { tonTransferPlan } = quoteTonTransfer({ ...request, amount: '1', tonMemo: reviewed }, state as never);
+      await expect(makeTonTransfer({ ...request, amount: '1', tonMemo: sent, tonTransferPlan }, state as never))
+        .rejects.toThrow('ton_transfer_review_required');
+      expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+      expect(broadcast).not.toHaveBeenCalled();
+    });
+
+  describe('for a recipient that credits payments only by their memo', () => {
+    // Answers are remembered, so every case pays another recipient.
+    const paying = (seed: number, recipientRequiresMemo: () => Promise<boolean>) => {
+      const payment = setup(9, false, { to: new Address(0, Buffer.alloc(32, seed)).toString() });
+      const ask = vi.fn(recipientRequiresMemo);
+      Object.assign(payment.state.getTonApiMap['ton mainnet'].api, { recipientRequiresMemo: ask });
+      const plan = (tonMemo?: string) =>
+        quoteTonTransfer({ ...payment.request, amount: '1', tonMemo }, payment.state as never).tonTransferPlan;
+
+      return { ...payment, ask, needs: (tonMemo?: string) => tonRecipientNeedsMemo(plan(tonMemo), payment.state as never), payment };
+    };
+
+    it('says so, asks once, and never signs a payment without one', async () => {
+      const { ask, needs, payment, decodeMnemonicVerified, broadcast } = paying(61, async () => true);
+      await expect(needs()).resolves.toBe(true);
+      await expect(needs()).resolves.toBe(true);
+      await expect(needs('104729')).resolves.toBe(false);
+      expect(ask).toHaveBeenCalledOnce();
+      await expect(pay(payment)).rejects.toThrow('ton_recipient_requires_memo');
+      expect(decodeMnemonicVerified).not.toHaveBeenCalled();
+      await pay(payment, '104729');
+      expect(broadcast).toHaveBeenCalledOnce();
+    });
+
+    it('asks nothing about an ordinary recipient twice, nor about a quote without an amount', async () => {
+      const { ask, needs, state } = paying(62, async () => false);
+      await expect(needs()).resolves.toBe(false);
+      await expect(needs()).resolves.toBe(false);
+      await expect(tonRecipientNeedsMemo(undefined, state as never)).resolves.toBe(false);
+      expect(ask).toHaveBeenCalledOnce();
+    });
+
+    it('does not hold up a quote when the answer fails or is late, and uses a late answer', async () => {
+      const warn = vi.spyOn(console, 'warn').mockImplementation(() => undefined);
+      vi.useFakeTimers();
+      try {
+        const failing = paying(63, async () => { throw new Error('down'); });
+        await expect(failing.needs()).resolves.toBe(false);
+        await expect(failing.needs()).resolves.toBe(false);
+        expect(failing.ask).toHaveBeenCalledTimes(2);
+
+        let answer: (value: boolean) => void = () => undefined;
+        const late = paying(64, () => new Promise((resolve) => { answer = resolve; }));
+        const needs = late.needs();
+        await vi.advanceTimersByTimeAsync(3_000);
+        await expect(needs).resolves.toBe(false);
+        answer(true);
+        await vi.advanceTimersByTimeAsync(0);
+        await expect(pay(late.payment)).rejects.toThrow('ton_recipient_requires_memo');
+        expect(warn.mock.calls.flat().join(' ')).not.toContain(late.request.to);
+      } finally {
+        vi.useRealTimers();
+        warn.mockRestore();
+      }
+    });
   });
 });
 

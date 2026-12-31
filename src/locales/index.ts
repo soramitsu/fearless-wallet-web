@@ -9,6 +9,7 @@ import { walletHomeMessages } from './walletHomeMessages';
 import { nexusKeyMessages } from './nexusKeyMessages';
 import { bitcoinRecoveryMessages } from './bitcoinRecoveryMessages';
 import { solanaTransferMessages } from './solanaTransferMessages';
+import { tonTransferMessages } from './tonTransferMessages';
 import { stakingRewardMessages } from './stakingRewardMessages';
 import { balanceStatusMessages } from './balanceStatusMessages';
 import { walletUpgradeMessages } from './walletUpgradeMessages';
@@ -163,6 +164,7 @@ export const i18n = createI18n({
   bitcoinRecoveryMessages,
   nexusKeyMessages,
   solanaTransferMessages,
+  tonTransferMessages,
   dappSigningMessages,
   connectionAccessMessages,
   irohaConnectMessages,

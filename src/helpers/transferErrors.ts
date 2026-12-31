@@ -72,6 +72,7 @@ export const SEND_ERROR_LOCALE_KEYS: Readonly<Record<string, string>> = Object.f
   solana_transaction_expired: 'assets.solanaTransactionExpired',
   solana_transaction_failed: 'assets.solanaTransactionFailed',
   solana_transfer_disabled: 'common.featureOff',
+  ton_recipient_requires_memo: 'assets.tonRecipientRequiresMemo',
   ton_transfer_review_required: 'assets.solanaPlanChanged',
   ton_broadcast_ambiguous: 'assets.tonBroadcastUnconfirmed',
   ton_previous_send_pending: 'assets.tonPreviousSendPending',

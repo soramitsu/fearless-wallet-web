@@ -1,5 +1,5 @@
 import { Address } from '@ton/core';
-import { flushPromises, mount } from '@vue/test-utils';
+import { flushPromises, mount, type VueWrapper } from '@vue/test-utils';
 import { createPinia, setActivePinia } from 'pinia';
 import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -34,7 +34,7 @@ const wallet = new Address(0, Buffer.alloc(32, 44));
 const jsonWallet = () => JSON.parse(JSON.stringify(wallet));
 const initial = '1.2345';
 
-function quote({ networkKey, from, to, assetId, amount, sendMax }: RequestCheckTransfer, fee?: string) {
+function quote({ networkKey, from, to, assetId, amount, sendMax, tonMemo = '' }: RequestCheckTransfer, fee?: string) {
   const native = assetId === nativeId;
   const precision = native ? 9 : 6;
   const estimateFee = fee ?? (native ? '0.02' : '0.07');
@@ -42,7 +42,7 @@ function quote({ networkKey, from, to, assetId, amount, sendMax }: RequestCheckT
   const tonTransferPlan: TonTransferPlan | undefined = !amount || amount === '0' || sendMax ? undefined : {
     networkKey, from, account: from, to, assetId, nativeId, amount, fee: estimateFee,
     kind: native ? 'native' : 'jetton', wallet: native ? null : wallet.toRawString(), precision,
-    units: BigInt(whole + fraction.padEnd(precision, '0')).toString(),
+    units: BigInt(whole + fraction.padEnd(precision, '0')).toString(), tonMemo,
   };
 
   return { estimateFee, destEstimateFee: '0', tonTransferPlan };
@@ -95,6 +95,12 @@ async function mountSend(assetId = master, amount = initial, to = recipient) {
   await wait(2100);
 
   return { wrapper, form, accounts };
+}
+
+function enterMemo(wrapper: Awaited<ReturnType<typeof mountSend>>['wrapper'], memo: string) {
+  // The form's inputs are stand-ins here, found by their test ID only.
+  const field = wrapper.getComponent('[data-testid="tonMemo"]') as unknown as VueWrapper;
+  field.vm.$emit('change', memo);
 }
 
 describe('TON review on the ordinary Send screen', () => {
@@ -157,7 +163,7 @@ describe('TON review on the ordinary Send screen', () => {
     ['network', { networkKey: 'TON Testnet' }], ['master case', { assetId: master.toLowerCase() }],
     ['fee', { fee: '0.01' }], ['amount text', { amount: '1.234500' }], ['units', { units: '1234501' }],
     ['precision', { precision: 9 }], ['native ID', { nativeId: master }], ['account', { account: recipient }],
-    ['from', { from: recipient }], ['to', { to: holder }],
+    ['from', { from: recipient }], ['to', { to: holder }], ['memo', { tonMemo: '104728' }],
   ])('keeps a %s mismatch out of review', async (_label, change) => {
     mocks.checkTransfer.mockImplementation(async (request) => {
       const result = quote(request);
@@ -279,7 +285,55 @@ describe('TON review on the ordinary Send screen', () => {
     expect(form.step).toBe(2);
   });
 
+  it.each([nativeId, master])('quotes, reviews and sends the memo exactly (%s)', async (assetId) => {
+    const { wrapper, form } = await mountSend(assetId);
+    expect(wrapper.get('[data-testid="tonMemoHint"]').text()).toBe('assets.tonMemoHint');
+    enterMemo(wrapper, ' 104729 ');
+    await wait();
+    // The payment quoted before the memo can no longer be reviewed.
+    expect(form.tonTransferPlan).toBeNull();
+    expect(form.buttonDisabled).toBe(true);
+    await wait(2100);
+    expect(mocks.checkTransfer.mock.lastCall![0]).toMatchObject({ tonMemo: '104729' });
+    await form.handlerContinueButton();
+    expect(form.step).toBe(2);
+    expect(wrapper.get('[data-testid="tonMemoReview"]').text()).toContain('104729');
+    expect(form.reviewedTonTx).toMatchObject({ tonMemo: '104729', tonTransferPlan: { tonMemo: '104729' } });
+  });
+
+  it('shows no memo line for a payment without one', async () => {
+    const { wrapper, form } = await mountSend(nativeId);
+    await form.handlerContinueButton();
+    expect(form.step).toBe(2);
+    expect(wrapper.find('[data-testid="tonMemoReview"]').exists()).toBe(false);
+    expect(form.reviewedTonTx).not.toHaveProperty('tonMemo');
+  });
+
+  it('stops a payment to an address that needs a memo until one is entered', async () => {
+    mocks.checkTransfer.mockImplementation(async (request) => ({ ...quote(request), ...(request.tonMemo ? {} : { tonMemoRequired: true }) }));
+    const { wrapper, form } = await mountSend(nativeId);
+    expect(form.buttonText).toBe('assets.tonMemoRequired');
+    expect(form.buttonDisabled).toBe(true);
+    expect(wrapper.get('[data-testid="tonMemoHint"]').text()).toBe('assets.tonMemoRequiredHint');
+    await form.handlerContinueButton();
+    expect(form.step).toBe(1);
+    enterMemo(wrapper, '104729');
+    await wait(2100);
+    expect(form.buttonDisabled).toBe(false);
+    await form.handlerContinueButton();
+    expect(form.step).toBe(2);
+  });
+
+  it('refuses a memo that does not fit in one cell', async () => {
+    const { wrapper, form } = await mountSend(nativeId);
+    enterMemo(wrapper, 'ж'.repeat(62));
+    await wait(2100);
+    expect(form.buttonText).toBe('assets.tonMemoTooLong');
+    expect(form.buttonDisabled).toBe(true);
+  });
+
   it('explains a refusal to proceed with the changed plan', () => {
+    expect(getTransferErrorLocaleKey('ton_recipient_requires_memo')).toBe('assets.tonRecipientRequiresMemo');
     expect(getTransferErrorLocaleKey('ton_transfer_review_required')).toBe('assets.solanaPlanChanged');
   });
 });

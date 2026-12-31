@@ -125,7 +125,7 @@ import { createHashiEnvironment, resolveHashiWallet } from '@extension-base/serv
 import { SoraSwapJournal, SwapStorageError, swapReceiptGenesis, type SwapReceiptRequest, type SwapReceiptStatus } from '@extension-base/stores/SoraSwapJournal';
 import { type MakeCrossChainProps } from '../../api/substrate/types';
 import { EXTENSION_URL } from '../../const';
-import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan } from '../../api/ton/transfer';
+import { makeTonTransfer, quoteTonTransfer, requireTonTransferPlan, tonRecipientNeedsMemo } from '../../api/ton/transfer';
 import { TonTransactionStatusUnknownError } from '../../api/ton/pendingSends';
 import type { BalanceItem } from '@extension-base/api/evm/types';
 import type { NetworkMapEdit } from '@extension-base/services/network-service/preferences';
@@ -2087,7 +2087,9 @@ export default class Extension extends FWExtensionBase {
 
     if (isTonNetwork(networkKey)) {
       try {
-        return quoteTonTransfer(request, this.state);
+        const quote = quoteTonTransfer(request, this.state);
+
+        return (await tonRecipientNeedsMemo(quote.tonTransferPlan, this.state)) ? { ...quote, tonMemoRequired: true } : quote;
       } catch {
         return {
           destEstimateFee: '0',
@@ -2360,7 +2362,7 @@ export default class Extension extends FWExtensionBase {
         );
       }
     } else if (isTonNetwork(networkKey)) {
-      transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender }, this.state);
+      transferProm = makeTonTransfer({ ...params, tonSender: request.tonSender, tonMemo: request.tonMemo }, this.state);
     } else {
       // As for EVM, the local key opens only once the call's fee is within the reviewed one, and a key that does
       // not open stops the send. Mobile signing does not use the local key.

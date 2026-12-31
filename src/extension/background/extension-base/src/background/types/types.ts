@@ -411,6 +411,8 @@ export interface TonTransferPlan {
   amount: string;
   units: string;
   fee: string;
+  /** The text comment sent with the payment, or an empty string for none. */
+  tonMemo: string;
 }
 
 export interface RequestCheckTransfer extends BaseRequestSign {
@@ -418,6 +420,8 @@ export interface RequestCheckTransfer extends BaseRequestSign {
   tonTransferPlan?: TonTransferPlan;
   /** The TON address reviewed for a universal wallet whose primary address is on a different chain. */
   tonSender?: string;
+  /** The text comment to send with a TON payment. */
+  tonMemo?: string;
   approvedMaxFee?: string;
   sendMax?: boolean;
   networkKey: NetworkName;
@@ -513,6 +517,8 @@ export interface ResponseSolanaTransferQuote {
 
 export interface ResponseCheckTransfer {
   tonTransferPlan?: TonTransferPlan;
+  /** The recipient credits payments only by their memo, and this one has none. */
+  tonMemoRequired?: boolean;
   estimateFee?: string;
   maxAmount?: string;
   destEstimateFee: '0';

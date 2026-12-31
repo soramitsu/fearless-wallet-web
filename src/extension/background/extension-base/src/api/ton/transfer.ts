@@ -8,7 +8,7 @@ import {
   tonExternalMessageHash,
   type TonPendingSendStore,
 } from '@extension-base/api/ton/pendingSends';
-import { Address, beginCell, external, internal, storeMessage, toNano, SendMode, type Cell } from '@ton/core';
+import { Address, beginCell, comment, external, internal, storeMessage, toNano, SendMode, type Cell } from '@ton/core';
 import { APIItemState } from '@extension-base/api/types/networks';
 import { TonProviderError, type TonDataProvider, type TonNetworkKind } from '@extension-base/services/ton-provider';
 import { tonAccount } from '@extension-base/services/ton-balance/tonAccount';
@@ -19,7 +19,8 @@ import { tonRecipient } from '@/helpers/tonAddress';
 import { deriveUniversalTonPair, TonKeyringError } from '@/util/tonKeyring';
 import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
 import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
-
+import { isTonMemo } from '@/util/tonMemo';
+import { withRequestTimeout } from '@/util/endpointFailover';
 
 interface TransferParams {
   tonTransferPlan?: TonTransferPlan;
@@ -27,6 +28,7 @@ interface TransferParams {
   from: string;
   /** The universal wallet's TON address shown in review. A dedicated TON wallet sends none. */
   tonSender?: string;
+  tonMemo?: string;
   to: string;
   amount: string;
   assetId: string;
@@ -46,14 +48,20 @@ export const TON_TRANSFER_VALID_SECONDS = 60;
 // refuse (exit code 709) less than twice their gas plus their storage reserve, about 0.03 TON before forward fees; the
 // jetton wallet returns what it does not use to the response destination, the sender.
 export const JETTON_TRANSFER_TON = '0.05';
+// Passed on to the recipient with a memo: a jetton wallet delivers the memo only with some TON.
+const JETTON_MEMO_FORWARD_NANOTONS = 1n;
 // What a jetton send may cost in TON: the amount it gives the jetton wallet and the wallet's own fees.
 export const MAX_JETTON_TRANSFER_FEE = '0.07';
+// A quote waits this long to learn whether the recipient needs a memo. The form always explains memos, so no answer is no obstacle.
+const MEMO_CHECK_TIMEOUT_MS = 3_000;
+const MAX_MEMO_ANSWERS = 64;
+const memoAnswers = new Map<string, boolean>();
 
 function reviewRequired(): never {
   throw new Error('ton_transfer_review_required');
 }
 
-type TonRequest = Pick<RequestCheckTransfer, 'networkKey' | 'from' | 'to' | 'assetId' | 'amount' | 'tonTransferPlan'>;
+type TonRequest = Pick<RequestCheckTransfer, 'networkKey' | 'from' | 'to' | 'assetId' | 'amount' | 'tonTransferPlan' | 'tonMemo'>;
 
 // The network's utility asset is native. A missing token wallet can never select that branch.
 function resolveTonAsset({ networkKey, from, assetId }: TonRequest, state: State) {
@@ -89,9 +97,10 @@ function resolveTonAsset({ networkKey, from, assetId }: TonRequest, state: State
 }
 
 function prepareTonTransfer(request: TonRequest, state: State): TonTransferPlan {
-  const { networkKey, from, to, assetId, amount } = request;
+  const { networkKey, from, to, assetId, amount, tonMemo = '' } = request;
   const asset = resolveTonAsset(request, state);
   if (typeof amount !== 'string') reviewRequired();
+  if (!isTonMemo(tonMemo)) throw new Error('Invalid TON memo');
   const units = jettonUnits(amount, asset.precision);
   if (units <= 0n || units >= 1n << 120n) throw new Error('Invalid TON transfer amount');
 
@@ -107,7 +116,7 @@ function prepareTonTransfer(request: TonRequest, state: State): TonTransferPlan 
     (Address.isFriendly(from) && Address.parseFriendly(from).isTestOnly && networkKey.toLowerCase() === TON_MAINNET)) reviewRequired();
 
   return Object.freeze({
-    networkKey, from, to, assetId, amount, ...asset, units: units.toString(),
+    networkKey, from, to, assetId, amount, ...asset, units: units.toString(), tonMemo,
     ...(!dedicated && { tonSender: sender.toRawString() }),
   });
 }
@@ -120,6 +129,35 @@ export function quoteTonTransfer(request: RequestCheckTransfer, state: State): R
   const tonTransferPlan = prepareTonTransfer(request, state);
 
   return { estimateFee: tonTransferPlan.fee, destEstimateFee: '0', tonTransferPlan };
+}
+
+const memoAnswerKey = (plan: Pick<TonTransferPlan, 'networkKey' | 'to'>): string =>
+  `${plan.networkKey.toLowerCase()} ${Address.parse(plan.to).toRawString()}`;
+
+/** Whether the recipient of a payment without a memo is known to need one. False when that cannot be learned in time. */
+export async function tonRecipientNeedsMemo(plan: TonTransferPlan | undefined, state: State): Promise<boolean> {
+  if (!plan || plan.tonMemo || plan.to === plan.from) return false;
+  const key = memoAnswerKey(plan);
+  const known = memoAnswers.get(key);
+  if (known !== undefined) return known;
+
+  try {
+    const provider = state.getTonApiMap[plan.networkKey.toLowerCase()]?.api;
+    if (!provider) return false;
+
+    return await withRequestTimeout(async () => {
+      const answer = await provider.recipientRequiresMemo(Address.parse(plan.to));
+      const [oldest] = memoAnswers.keys();
+      if (memoAnswers.size >= MAX_MEMO_ANSWERS && oldest !== undefined) memoAnswers.delete(oldest);
+      memoAnswers.set(key, answer);
+
+      return answer;
+    }, MEMO_CHECK_TIMEOUT_MS, () => new Error('ton_memo_check_timeout'));
+  } catch {
+    console.warn('[TON] Could not check whether the recipient needs a memo');
+
+    return false;
+  }
 }
 
 export function requireTonTransferPlan(request: TonRequest, state: State): TonTransferPlan {
@@ -162,7 +200,9 @@ export async function makeTonTransfer(
 ): Promise<void> {
   const assertCurrent = captureWalletResetGuard(state);
   const plan = requireTonTransferPlan(params, state);
-  const { networkKey, from, to, wallet } = plan;
+  const { networkKey, from, to, wallet, tonMemo } = plan;
+  // The answer may have come after the quote. Nothing is decrypted or signed for a payment that would not be credited.
+  if (!tonMemo && memoAnswers.get(memoAnswerKey(plan))) throw new Error('ton_recipient_requires_memo');
   const units = BigInt(plan.units);
   const tokenAmount = plan.kind === 'jetton' ? units : undefined;
   const destinationAddress = tonRecipient(to, networkKey);
@@ -208,6 +248,7 @@ export async function makeTonTransfer(
   if (!universal) await tonKeyring.decodeMnemonicVerified(from).then(() => undefined);
   assertSender();
 
+  const memo = tonMemo ? comment(tonMemo) : undefined;
   const messageBody = tokenAmount === undefined ? undefined : beginCell()
     .storeUint(0x0f8a7ea5, 32) // opcode for jetton transfer
     .storeUint(0, 64) // query id
@@ -215,8 +256,8 @@ export async function makeTonTransfer(
     .storeAddress(destinationAddress)
     .storeAddress(walletContract.address) // response destination
     .storeBit(0) // no custom payload
-    .storeCoins(0) // forward amount - if >0, will send notification message
-    .storeBit(0) // we store forwardPayload as a reference
+    .storeCoins(memo ? JETTON_MEMO_FORWARD_NANOTONS : 0n) // forward amount: above 0, the recipient is notified
+    .storeMaybeRef(memo) // forward payload, as a reference
     .endCell();
 
   const internalMessage = jettonWallet
@@ -230,7 +271,7 @@ export async function makeTonTransfer(
     : internal({
         to: destinationAddress,
         value: units,
-        body: 'ton transfer',
+        body: memo,
         bounce: await bouncesTo(broadcaster, to, destinationAddress),
       });
 

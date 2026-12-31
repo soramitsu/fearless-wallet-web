@@ -285,7 +285,7 @@ export async function sendReviewedTonFixture(popup, request) {
   if (reply.err || quote?.errors?.length || !plan || request.amount !== '0.1' ||
       plan.networkKey !== request.networkKey || plan.from !== request.from || plan.to !== request.to ||
       plan.assetId !== request.assetId || plan.nativeId !== request.assetId || plan.amount !== request.amount ||
-      plan.kind !== 'native' || plan.wallet !== null || plan.precision !== 9 || plan.units !== '100000000' ||
+      plan.tonMemo !== (request.tonMemo ?? '') || plan.kind !== 'native' || plan.wallet !== null || plan.precision !== 9 || plan.units !== '100000000' ||
       typeof plan.account !== 'string' || !plan.account || plan.fee !== '0.02' ||
       quote.estimateFee !== plan.fee || quote.destEstimateFee !== '0') {
     throw new Error('Missing or mismatched native TON review for the upgrade fixture');
@@ -298,7 +298,7 @@ export async function sendReviewedTonFixture(popup, request) {
 
 /**
  * A6: each TON wallet sends 0.1 TON through the TI stand-in (the build reads the wallet state from it and sends through
- * it); the recorded message is signed with the key stored for that account.
+ * it); the recorded message is signed with the key stored for that account and carries the reviewed memo.
  */
 export async function checkTonTransfers(r, ctx, session, popup, profile) {
   const wallets = profile.ton ?? [];
@@ -315,7 +315,9 @@ export async function checkTonTransfers(r, ctx, session, popup, profile) {
   )
     return;
   const storage = await session.storage();
-  for (const wallet of wallets) {
+  for (const [index, wallet] of wallets.entries()) {
+    // The first wallet pays without a memo, the others with one.
+    const tonMemo = index ? '104729' : '';
     const sentBefore = ctx.mocks.sent.length;
     const request = {
       networkKey: ton.name,
@@ -323,6 +325,7 @@ export async function checkTonTransfers(r, ctx, session, popup, profile) {
       to: wallets[0].address,
       amount: '0.1',
       assetId: ton.assets[0].id,
+      ...(tonMemo && { tonMemo }),
     };
     const result = await sendReviewedTonFixture(popup, request).catch(error => ({ err: String(error?.message ?? error) }));
     const sent = ctx.mocks.sent.slice(sentBefore).at(-1);
@@ -332,10 +335,11 @@ export async function checkTonTransfers(r, ctx, session, popup, profile) {
         from: wallet.address,
         publicKeyHex: storage[`fw:ton:${wallet.address}`]?.publicKeyHex,
         seqno: MOCK_TON_SEQNO,
+        tonMemo,
       });
     r.check(
       'A6',
-      `${wallet.name}: a TON transfer is signed with the stored key and sent through the verified provider`,
+      `${wallet.name}: a TON transfer ${tonMemo ? 'with a memo' : 'without a comment'} is signed with the stored key and sent through the verified provider`,
       ctx.mocks.sent.length === sentBefore + 1 && !!verified?.ok,
       result.err ?? verified
     );

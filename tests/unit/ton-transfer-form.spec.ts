@@ -21,7 +21,7 @@ const wallet = {
 function form(syncedNetwork: string, syncedRecipient: string) {
   const context = {
     isTransfer: true, isTonNetwork: true, isTonTransfer: true, syncedNetwork, syncedRecipient, transactionAddress: wallet.address,
-    accountsStore: { selectedWallet: wallet, accounts: [wallet] },
+    accountsStore: { selectedWallet: wallet, accounts: [wallet] }, tonMemo: '',
   };
   const isSameAddress = computed.isSameAddress.call(context);
   const isValidRecipientAddress = computed.isValidRecipientAddress.call({ ...context, isSameAddress });
@@ -49,8 +49,9 @@ describe('TON recipient review', () => {
     });
   });
 
-  it.each(['', 'invalid', testnetAddress, owner.toRawString(), owner.toString({ bounceable: true })])(
-    'rejects empty, malformed, test-only and self addresses on mainnet (%s)', (address) => {
+  it.each(['', 'invalid', testnetAddress, owner.toRawString(), owner.toString({ bounceable: true }),
+    `ton://transfer/${recipient.toString()}?text=104729`])(
+    'rejects empty, malformed, test-only and self addresses, and links whose memo would be lost, on mainnet (%s)', (address) => {
       expect(form('TON Mainnet', address).isValidRecipientAddress).toBe(false);
     }
   );

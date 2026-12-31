@@ -134,6 +134,22 @@
                 {{ $t('assets.pasteFailed') }}
               </p>
 
+              <template v-if="isTonTransfer">
+                <FInput
+                  class="row"
+                  size="big"
+                  :value="tonMemo"
+                  placeholder="assets.tonMemo"
+                  :isError="!!tonMemoProblem"
+                  describedBy="ton-memo-hint"
+                  data-testid="tonMemo"
+                  @change="updateTonMemo"
+                />
+                <p id="ton-memo-hint" class="send-note" :role="tonMemoRequired ? 'alert' : undefined" data-testid="tonMemoHint">
+                  {{ $t(tonMemoRequired ? 'assets.tonMemoRequiredHint' : 'assets.tonMemoHint') }}
+                </p>
+              </template>
+
               <p v-if="showGroupNetworkWarning" class="send-note" data-testid="sendGroupNetworkWarning">
                 {{ $t('assets.sendGroupNetworkWarning', { symbol: sendAssetName?.toUpperCase(), network: originNet?.name ?? syncedNetwork }) }}
               </p>
@@ -203,6 +219,11 @@
 
             <template v-else-if="step === 2">
               <slot name="step2"></slot>
+
+              <div v-if="reviewedTonTx?.tonTransferPlan?.tonMemo" class="ton-memo" data-testid="tonMemoReview">
+                <span>{{ $t('assets.tonMemoReview') }}</span>
+                <strong><bdi>{{ reviewedTonTx.tonTransferPlan.tonMemo }}</bdi></strong>
+              </div>
 
               <div v-if="reviewedTonTx?.tonTransferPlan?.kind === 'jetton'" class="send-note token-sources" data-testid="tonJettonReview">
                 {{ $t('crossChainPage.asset') }}
@@ -357,6 +378,7 @@ import { createAssetKey, getCanonicalAssetId } from '@/portfolio/assetIdentity';
 import { canonicalGroupIndexFor, canonicalGroupOf } from '@/portfolio/tokenGroups';
 import { isNetworkTransferEnabled } from '@/util/releaseFeatures';
 import { jettonUnits, tonWalletRaw } from '@/util/tonTransferPlan';
+import { isTonMemo, tonMemoText } from '@/util/tonMemo';
 
 // Keep the rate used to compute Max just long enough to quote the resulting transfer.
 const MAX_RATE_HINT_MS = 60_000;
@@ -426,6 +448,9 @@ export default defineComponent({
       solanaQuote: null as ResponseSolanaTransferQuote | null,
       tonTransferPlan: null as TonTransferPlan | null,
       reviewedTonTx: null as RequestCheckTransfer | null,
+      tonMemo: '',
+      // The recipient of the quoted payment credits payments only by their memo, and none is entered.
+      tonMemoRequired: false,
       maxRateHint: null as { key: string; at: number; bitcoinRate?: number; solanaPrice?: number } | null,
       // Max stays on until the amount is edited. Where Max is the balance less the fee, the amount follows each new
       // fee; an exact maximum the quote returned (Bitcoin, Solana) is kept as quoted.
@@ -625,6 +650,8 @@ export default defineComponent({
         return 'common.confirm';
       }
 
+      if (this.tonMemoProblem) return this.tonMemoProblem;
+
       if (this.canRetryFeeQuote) return 'ux.retry';
 
       if (this.estimateFeeError) return this.estimateFeeErrorMessage || ESTIMATE_FEE_ERROR;
@@ -660,6 +687,12 @@ export default defineComponent({
     },
     isTonTransfer() {
       return this.isTransfer && this.isTonNetwork;
+    },
+    tonMemoProblem() {
+      if (!this.isTonTransfer) return '';
+      if (!isTonMemo(tonMemoText(this.tonMemo))) return 'assets.tonMemoTooLong';
+
+      return this.tonMemoRequired ? 'assets.tonMemoRequired' : '';
     },
     tonBalance() {
       if (!this.isTonTransfer) return;
@@ -703,6 +736,8 @@ export default defineComponent({
       if (this.isBitcoinTransferDisabled) return true;
 
       if (this.isFetchingFees || !navigator.onLine) return true;
+
+      if (this.tonMemoProblem) return true;
 
       if (this.estimateFeeError) return !this.canRetryFeeQuote;
 
@@ -1071,6 +1106,7 @@ export default defineComponent({
           bitcoinIncludeWrapped: this.bitcoinQuote?.includesWrapped,
           solanaComputeUnitPriceMicroLamports: this.solanaQuote?.computeUnitPriceMicroLamports,
           solanaTokenPlan: this.solanaQuote?.tokenPlan,
+          ...(this.isTonTransfer && tonMemoText(this.tonMemo) ? { tonMemo: tonMemoText(this.tonMemo) } : {}),
           ...(this.isTonTransfer && this.tonTransferPlan ? { tonTransferPlan: this.tonTransferPlan } : {}),
         } as RequestCheckTransfer;
 
@@ -1275,7 +1311,7 @@ export default defineComponent({
         plan.networkKey !== this.syncedNetwork || plan.from !== this.transactionAddress || plan.account !== plan.from ||
         plan.to !== this.syncedRecipient || plan.amount !== this.syncedAmount || plan.fee !== fee ||
         plan.assetId !== this.syncedAssetId || plan.assetId !== row.id || plan.precision !== row.precision ||
-        plan.nativeId !== native.id) return false;
+        plan.nativeId !== native.id || plan.tonMemo !== tonMemoText(this.tonMemo)) return false;
 
       if (row.id === native.id) {
         if (plan.kind !== 'native' || !row.isUtility || (row.type !== 'normal' && row.type !== 'ton') ||
@@ -1302,6 +1338,7 @@ export default defineComponent({
       this.bitcoinQuote = null;
       this.solanaQuote = null;
       this.tonTransferPlan = null;
+      this.tonMemoRequired = false;
       this.crossChainQuoteToken = '';
       if (this.crossChainRuntimeMinimum) {
         this.crossChainRuntimeMinimum = '';
@@ -1369,12 +1406,13 @@ export default defineComponent({
       this.estimateFeeErrorMessage = '';
 
       try {
-        const { estimateFee, destEstimateFee, minimum, executionFingerprint, quoteToken, errors, bitcoin, solana, tonTransferPlan } = await this.verifyTx();
+        const { estimateFee, destEstimateFee, minimum, executionFingerprint, quoteToken, errors, bitcoin, solana, tonTransferPlan, tonMemoRequired } = await this.verifyTx();
         if (revision !== this.feeQuoteRevision || requestKey !== this.feeQuoteRequestKey()) return;
         const transferError = errors?.[0];
 
         this.bitcoinQuote = bitcoin ?? null;
         this.solanaQuote = solana ?? null;
+        this.tonMemoRequired = this.isTonTransfer && this.isValidRecipientAddress && tonMemoRequired === true;
 
         if (transferError) {
           this.estimateFeeError = true;
@@ -1424,6 +1462,7 @@ export default defineComponent({
         this.transactionAddress, this.syncedNetwork, this.syncedDestNet, this.syncedAssetId,
         this.transferAssetId, this.canonicalAssetKey, this.syncedRecipient, amount,
         this.reviewedRouteId, this.reviewedRouteProviderId, this.tonAssetKey, this.evmAssetKey,
+        this.isTonTransfer ? tonMemoText(this.tonMemo) : '',
       ]);
     },
     toggleEditBook(address: string = '') {
@@ -1512,6 +1551,12 @@ export default defineComponent({
         this.isCrossChain, // проверяем ED для crossChain транзакций
         this.syncedDestNetFee
       );
+    },
+    updateTonMemo(value: string | number) {
+      const memo = String(value);
+      const changed = tonMemoText(memo) !== tonMemoText(this.tonMemo);
+      this.tonMemo = memo;
+      if (changed) this.calculateFee();
     },
     async setMax() {
       if (!this.currency || this.isBitcoinTransferDisabled) return;
@@ -1604,6 +1649,7 @@ export default defineComponent({
             amount,
             assetId: this.transferAssetId,
             sendMax,
+            ...(this.isTonTransfer && tonMemoText(this.tonMemo) ? { tonMemo: tonMemoText(this.tonMemo) } : {}),
             bitcoinFeeRateSatPerVbyte: rate?.bitcoinRate,
             solanaComputeUnitPriceMicroLamports: rate?.solanaPrice,
           })
@@ -1799,6 +1845,15 @@ export default defineComponent({
   font-size: 0.72rem;
   line-height: 1.4;
   text-align: left;
+}
+
+.ton-memo {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: 12px;
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
 .token-sources {

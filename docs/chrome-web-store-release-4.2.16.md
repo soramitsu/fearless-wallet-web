@@ -10,3 +10,8 @@ a token charges a transfer fee, is paused or cannot be sent for another reason,
 the wallet says why.
 
 TON balances recover by themselves when the TON service is busy.
+
+You can now add a memo when you send TON or TON tokens. Exchanges use it to
+credit your deposit. The wallet shows the memo again before you confirm, and
+asks for one when the address is known to need it. Payments without a memo no
+longer carry the text "ton transfer".

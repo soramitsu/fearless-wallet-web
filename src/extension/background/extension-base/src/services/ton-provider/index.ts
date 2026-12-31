@@ -137,6 +137,13 @@ class TonProviderRouter {
     return this.read((provider) => provider.getRates(tokens, currency));
   }
 
+  /** Only the registry node keeps the list of addresses that need a memo. Rejects when it cannot be asked. */
+  async recipientRequiresMemo(address: Address): Promise<boolean> {
+    const node = await this.verifiedRegistryNode('TI does not know which recipients need a memo');
+
+    return node.recipientRequiresMemo(address);
+  }
+
   /** The verified provider for reads right now. */
   provider(): Promise<TonDataProvider> {
     const now = this.now();

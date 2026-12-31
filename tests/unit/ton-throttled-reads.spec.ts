@@ -61,6 +61,12 @@ describe('TON reads from the registry node', () => {
     expect(fetch).toHaveBeenCalledTimes(1);
   });
 
+  it.each([[true, true], [false, false], [undefined, false]])('reads whether a recipient needs a memo (%s)', async (memo_required, needed) => {
+    const { node } = await provider(() => json({ ...account, memo_required }));
+
+    await expect(node.recipientRequiresMemo(HOLDER)).resolves.toBe(needed);
+  });
+
   it('lists a jetton with the graylist label tonapi.io added, as unverified', async () => {
     const { node } = await provider(() => json({ balances: [jetton('a', 'whitelist'), jetton('b', 'graylist'), jetton('c', 'a-later-label')] }));
     const { complete, holdings } = await node.getJettonBalances(HOLDER, 'usd');

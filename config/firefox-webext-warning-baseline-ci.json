@@ -11,12 +11,12 @@
     "chunks/background-vendor/assert-CYQ49uO2.js": 8,
     "chunks/background-vendor/bcryptjs-BNW3erIj.js": 9,
     "chunks/background-vendor/core-js-pure-CPQEBsNf.js": 1,
-    "chunks/background-vendor/subwallet-keyring-DTVraxvK.js": 1,
+    "chunks/background-vendor/subwallet-keyring-BISOKyh7.js": 1,
     "chunks/dist.js": 15,
     "chunks/mountApp.js": 1,
     "chunks/nfts.js": 1
   },
-  "warningSetSha256": "102ee325e7a868562a9c3696a6a9891dbb5cf81f30ba12bb0d101bb723cba6c0",
+  "warningSetSha256": "bd7edd86a31f6f4af9254d304bd2e4a6fb6f834ffd0dd272263ce0c89c6bdfe8",
   "artifacts": [
     {
       "file": "chunks/background-vendor/assert-CYQ49uO2.js",
@@ -31,20 +31,20 @@
       "sha256": "9a03815812d43f280c6678a7c27a6f65dc90e598b389e04ffc0d520eb16934bf"
     },
     {
-      "file": "chunks/background-vendor/subwallet-keyring-DTVraxvK.js",
-      "sha256": "e755609362b3757835977fe297c466e4cf21c79b7052f8599e185fa73dad780d"
+      "file": "chunks/background-vendor/subwallet-keyring-BISOKyh7.js",
+      "sha256": "580b527c86928cf6bb19a91667c4fb6f205f9d358be231bab2012568b8f4779a"
     },
     {
       "file": "chunks/dist.js",
-      "sha256": "1d91f6486832b6c7ebc353fb634a2b46c9a15a0e749ff70820888f7cd7c9b111"
+      "sha256": "392694dfaabfdd18fe6f6af4bfa6f286f57065bb5d989cea8a8d2596d7d38475"
     },
     {
       "file": "chunks/mountApp.js",
-      "sha256": "e035e88961a2430f7e4ce442fe023bf447a513088edf887549f7e02f4eb592e5"
+      "sha256": "f9c5b6bcb66bb9e203aebbc55a8e364cca5797a7a2146f13609a725f16ccf9c5"
     },
     {
       "file": "chunks/nfts.js",
-      "sha256": "3542248e7919fa30a18b28aae8e133586a47997bde0d90b2c3ef9d92de28fbb3"
+      "sha256": "bd12abdab1becf10901a6f3fa5e7551207eb838b2f35a2192740ffc774965449"
     }
   ]
 }

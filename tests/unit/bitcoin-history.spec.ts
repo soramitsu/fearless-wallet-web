@@ -224,7 +224,8 @@ describe('Bitcoin history fetching', () => {
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toBeUndefined();
-    expect(fetchFn.mock.calls.filter(([input]) => String(input).includes(CHANGE_ADDRESS))).toHaveLength(3);
+    // Three rounds, each asking both built-in indexers.
+    expect(fetchFn.mock.calls.filter(([input]) => String(input).includes(CHANGE_ADDRESS))).toHaveLength(6);
 
     info.mockRestore();
   });
@@ -341,6 +342,42 @@ describe('Bitcoin history fetching', () => {
     expect(history).toHaveLength(firstPage.length);
   });
 
+  it.each([[26, 60], [30, 60], [50, 60], [70, 60], [30, 20], [50, 0]])(
+    'lists every payment once when %i pending and %i confirmed share a first page of 50',
+    async (pendingCount, confirmedCount) => {
+      const pending = Array.from({ length: pendingCount }, (_, index) => ({ ...outgoingBitcoinTx(index + 1), status: { confirmed: false } }));
+      const chain = Array.from({ length: confirmedCount }, (_, index) => outgoingBitcoinTx(1_000 + index));
+      const base = `https://mempool.space/api/address/${WALLET}/txs`;
+      vi.stubGlobal('fetch', vi.fn(async (input: string | URL) => {
+        const url = String(input);
+        if (!url.startsWith('https://mempool.space/')) return jsonResponse({}, 403);
+        if (url === base) return jsonResponse([...pending, ...chain].slice(0, 50));
+        const from = url === `${base}/chain` ? 0 : chain.findIndex(({ txid }) => url === `${base}/chain/${txid}`) + 1;
+
+        return from === 0 && url !== `${base}/chain` ? jsonResponse({}, 400) : jsonResponse(chain.slice(from, from + 25));
+      }));
+
+      const history = asBitcoinHistory(
+        await fetchHistory('https://blockstream.info/api', WALLET, 'bitcoin', 'Bitcoin', 'BTC', true)
+      );
+      const listed = [...pending.slice(0, 50), ...chain].map(({ txid }) => txid);
+
+      expect(history.map(({ id }) => id).sort()).toEqual(listed.sort());
+    }
+  );
+
+  it('asks no other indexer when the network names its own', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout'] });
+    const fetchFn = vi.fn(async () => jsonResponse({}, 403));
+    vi.stubGlobal('fetch', fetchFn);
+
+    const pending = fetchHistory('https://esplora.example/api', WALLET, 'bitcoin', 'Bitcoin', 'BTC', true);
+    await vi.runAllTimersAsync();
+
+    await expect(pending).resolves.toBeUndefined();
+    expect(new Set((fetchFn.mock.calls as unknown[][]).map(([url]) => new URL(String(url)).host))).toEqual(new Set(['esplora.example']));
+  });
+
   it('deduplicates repeated Bitcoin history pages and stops on a duplicate cursor', async () => {
     const repeatedPage = Array.from({ length: ESPLORA_PAGE_SIZE }, (_, index) => outgoingBitcoinTx(index + 1));
     const fetchFn = vi.fn(async () => jsonResponse(repeatedPage));
@@ -390,7 +427,8 @@ describe('Bitcoin history fetching', () => {
     await vi.runAllTimersAsync();
 
     await expect(pending).resolves.toBeUndefined();
-    expect(fetchFn).toHaveBeenCalledTimes(3);
+    expect(fetchFn).toHaveBeenCalledTimes(6);
+    expect(fetchFn).toHaveBeenCalledWith(`https://mempool.space/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
     expect(fetchFn).toHaveBeenCalledWith(`https://blockstream.info/api/address/${WALLET}/txs`, { signal: expect.any(AbortSignal) });
 
     info.mockRestore();

@@ -11,6 +11,9 @@ the wallet says why.
 
 TON balances recover by themselves when the TON service is busy.
 
+Bitcoin balances and history now move to a second public service when the first
+one refuses to answer, and long histories stay complete there.
+
 You can now add a memo when you send TON or TON tokens. Exchanges use it to
 credit your deposit. The wallet shows the memo again before you confirm, and
 asks for one when the address is known to need it. Payments without a memo no

@@ -84,13 +84,25 @@ describe('BitcoinEsploraClient', () => {
     expect(await client.getTransactions(TESTNET_ADDRESS)).toHaveLength(1);
     expect(await client.getTransactions(TESTNET_ADDRESS, { lastSeenTxid: TXID })).toHaveLength(1);
     expect(await client.getTransactions(TESTNET_ADDRESS, { mempool: true })).toHaveLength(1);
+    expect(await client.getTransactions(TESTNET_ADDRESS, { confirmedOnly: true })).toHaveLength(1);
 
     expect(calls).toEqual([
       `https://blockstream.info/testnet/api/address/${TESTNET_ADDRESS}/utxo`,
       `https://blockstream.info/testnet/api/address/${TESTNET_ADDRESS}/txs`,
       `https://blockstream.info/testnet/api/address/${TESTNET_ADDRESS}/txs/chain/${TXID}`,
       `https://blockstream.info/testnet/api/address/${TESTNET_ADDRESS}/txs/mempool`,
+      `https://blockstream.info/testnet/api/address/${TESTNET_ADDRESS}/txs/chain`,
     ]);
+  });
+
+  it.each([401, 402, 403, 451])('asks the next indexer when one refuses a read with %i', async (status) => {
+    const fetchFn = vi.fn(async (url: string | URL | Request) =>
+      String(url).startsWith('https://blockstream.info/') ? jsonResponse({}, status) : jsonResponse([])
+    );
+    const client = new BitcoinEsploraClient({ fetchFn });
+
+    await expect(client.getUtxos(MAINNET_ADDRESS)).resolves.toEqual([]);
+    expect(fetchFn).toHaveBeenCalledTimes(2);
   });
 
   it('preserves the confirmation status of an outspend and rejects malformed evidence', async () => {

@@ -60,6 +60,8 @@ type BitcoinEsploraTransaction = {
 type BitcoinFeeEstimates = Record<string, number>;
 
 type BitcoinTransactionQuery = {
+  /** Only confirmed transactions, from the newest one. */
+  confirmedOnly?: boolean;
   lastSeenTxid?: string | null;
   mempool?: boolean;
 };
@@ -175,14 +177,14 @@ class BitcoinEsploraClient {
 
   async getTransactions(
     address: string,
-    { lastSeenTxid, mempool = false }: BitcoinTransactionQuery = {}
+    { confirmedOnly = false, lastSeenTxid, mempool = false }: BitcoinTransactionQuery = {}
   ): Promise<BitcoinEsploraTransaction[]> {
     const normalizedAddress = normalizeAddress(address, this.network);
     const path = mempool
       ? `/address/${normalizedAddress}/txs/mempool`
       : lastSeenTxid
         ? `/address/${normalizedAddress}/txs/chain/${normalizeTxid(lastSeenTxid)}`
-        : `/address/${normalizedAddress}/txs`;
+        : `/address/${normalizedAddress}/txs${confirmedOnly ? '/chain' : ''}`;
     const response = await this.requestJson(path);
 
     if (!Array.isArray(response)) throw new BitcoinIndexerError('invalid_transactions_response');
@@ -333,10 +335,14 @@ class BitcoinEsploraClient {
   }
 }
 
+// A service that turns this client away says nothing about the address or transaction asked for.
+const READ_REFUSALS: ReadonlySet<number | undefined> = new Set([401, 402, 403, 451]);
+
+/** Reads only: the next indexer may answer. A broadcast decides by its own rules. */
 function isRetryableIndexerError(error: unknown): boolean {
   if (error instanceof BitcoinIndexerError) {
     // A proxy error page instead of JSON is an outage of that endpoint.
-    return isRetryableHttpStatus(error.status) || error.message === 'invalid_json' || error.message === 'bitcoin_indexer_timeout';
+    return isRetryableHttpStatus(error.status) || READ_REFUSALS.has(error.status) || error.message === 'invalid_json' || error.message === 'bitcoin_indexer_timeout';
   }
 
   // fetch rejects with TypeError on network failure.

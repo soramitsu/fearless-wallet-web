@@ -28,7 +28,7 @@ import { includesWrappedBitcoin } from '@/util/bitcoinRecovery';
 import { bitcoinAddressKey, isBitcoinAddress, isBitcoinScanAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import BaseApi from '@/util/BaseApi';
 import { SEC1 } from '@/consts/time';
-import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { isIrohaI105Address } from '@/util/iroha';
 import {
   computedGiantSquidRequest,
@@ -48,6 +48,8 @@ type IrohaNetworkKind = 'taira' | 'nexus';
 type EthereumHistoryRow = EthereumTokenHistoryData & Partial<Pick<EthereumHistoryData, 'isError' | 'txreceipt_status'>>;
 
 const BITCOIN_ESPLORA_HISTORY_PAGE_SIZE = 25;
+/** mempool.space puts this many transactions on an address's first page, pending ones included. */
+const BITCOIN_FIRST_PAGE_TOTAL = 50;
 const BITCOIN_HISTORY_ADDRESS_CONCURRENCY = 8;
 const BITCOIN_HISTORY_MAX_PAGES = 12;
 const MAX_IROHA_PRECISION = 28;
@@ -363,7 +365,9 @@ async function fetchBitcoinHistory(
   const includeWrapped = unique.length !== native.length && await includesWrappedBitcoin(addresses[0]);
   const normalizedAddresses = includeWrapped ? unique : native;
 
-  const client = new BitcoinEsploraClient({ baseUrl: url, network, failover: { rounds: 3 } });
+  // The built-in indexers back each other up. Any other one is asked alone, so nobody else learns the addresses.
+  const builtIn: readonly string[] = UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS[network];
+  const client = new BitcoinEsploraClient({ baseUrls: builtIn.includes(url) ? builtIn : [url], network, failover: { rounds: 3 } });
   const transactionPages = await fetchBitcoinAddressTransactionPages(client, normalizedAddresses);
   if (includeWrapped && !await includesWrappedBitcoin(addresses[0])) throw new Error('bitcoin_scan_preference_changed');
   // Unconfirmed transactions have no block time yet but are the newest, so they lead the list.
@@ -421,10 +425,11 @@ async function fetchBitcoinTransactionPages(
   const seenTxids = new Set<string>();
   const seenCursors = new Set<string>();
   let lastSeenTxid: string | null = null;
+  let confirmedOnly = false;
 
   for (let pageIndex = 0; pageIndex < BITCOIN_HISTORY_MAX_PAGES; pageIndex++) {
     if (!isBitcoinAddress(address) && !(await includesWrappedBitcoin(primary))) throw new Error('bitcoin_scan_preference_changed');
-    const page = await client.getTransactions(address, lastSeenTxid ? { lastSeenTxid } : undefined);
+    const page = await client.getTransactions(address, lastSeenTxid ? { lastSeenTxid } : confirmedOnly ? { confirmedOnly } : undefined);
 
     if (page.length === 0) break;
 
@@ -441,7 +446,12 @@ async function fetchBitcoinTransactionPages(
     // Esplora includes mempool entries in addition to the first 25 confirmed
     // transactions. Only the confirmed entries count toward the chain cursor.
     const confirmed = page.filter(({ status }) => status.confirmed);
-    if (confirmed.length < BITCOIN_ESPLORA_HISTORY_PAGE_SIZE) break;
+    if (confirmed.length < BITCOIN_ESPLORA_HISTORY_PAGE_SIZE) {
+      // Many pending transactions can push confirmed ones off a full first page. Read those from their own route.
+      if (pageIndex > 0 || page.length < BITCOIN_FIRST_PAGE_TOTAL) break;
+      confirmedOnly = true;
+      continue;
+    }
 
     const nextCursor = confirmed.at(-1)?.txid ?? null;
 

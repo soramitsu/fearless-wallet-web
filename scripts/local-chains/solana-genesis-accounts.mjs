@@ -41,12 +41,12 @@ const isOnCurve = (bytes) => {
   }
 };
 
-export function findAssociatedTokenAddress(owner, mint) {
+export function findAssociatedTokenAddress(owner, mint, program = TOKEN_PROGRAM) {
   for (let bump = 255; bump >= 0; bump -= 1) {
     const candidate = sha256(
       Buffer.concat([
         base58.decode(owner),
-        base58.decode(TOKEN_PROGRAM),
+        base58.decode(program),
         base58.decode(mint),
         Buffer.from([bump]),
         base58.decode(ASSOCIATED_TOKEN_PROGRAM),
@@ -122,7 +122,7 @@ export async function writeSolanaGenesisAccounts({ directory, wallet, walletLamp
   accounts.push([paypalUsd.address, accountJson(paypalUsd.address, {
     data: Buffer.from(paypalUsd.data, 'base64'), lamports: paypalUsd.lamports, owner: paypalUsd.owner,
   })]);
-  const paypalUsdAccount = randomSolanaAddress();
+  const paypalUsdAccount = findAssociatedTokenAddress(wallet, paypalUsd.address, TOKEN_2022_PROGRAM);
   accounts.push([paypalUsdAccount, accountJson(paypalUsdAccount, {
     data: Buffer.concat([
       Buffer.from(base58.decode(paypalUsd.address)), Buffer.from(base58.decode(wallet)), u64(20_000_000n),

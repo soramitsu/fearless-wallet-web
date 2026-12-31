@@ -13,6 +13,7 @@ import {
   quoteSolanaTransfer,
 } from '@extension-base/api/solana/transfer';
 import { SOLANA_EXPIRY_TRUST_MS, type SolanaPendingSend } from '@extension-base/api/solana/pendingSends';
+import SolanaBalanceService from '@extension-base/services/balance-service/SolanaBalanceService';
 import { createSolanaRpcBalanceClient } from '@extension-base/services/balance-service/solanaRpcBalances';
 import * as solanaRpc from '@extension-base/services/solana-rpc-service';
 import { SolanaRpcClient, SolanaRpcError } from '@extension-base/services/solana-rpc-service';
@@ -293,6 +294,48 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
       expect(await units(walletAddress)).toEqual([first ? 18_750_000n : 17_500_000n]);
       expect(pendingRecords).toEqual([]);
     }
+    currentTokenItem = await tokenBalanceItem();
+  });
+
+  it('pays a token from the balance the wallet shows while no service lists its token accounts', async () => {
+    const mint = env.FEARLESS_E2E_SOLANA_PYUSD_MINT;
+    if (!mint) throw new Error('Missing local PayPal USD mint');
+    const recipient = randomSolanaAddress();
+    const refuseListing = vi.fn(async () => { throw new SolanaRpcError('refused', 403); });
+    const reader = createSolanaRpcBalanceClient({
+      getBalance: (address) => rpc.getBalance(address),
+      getMultipleAccounts: (...args) => rpc.getMultipleAccounts(...args),
+      getTokenAccountsByOwner: refuseListing,
+    });
+    const network = {
+      ...state.networkService.networkMap[NETWORK_KEY],
+      active: true,
+      assets: [
+        { id: 'SOL', isNative: true, isUtility: true, name: 'Solana', precision: 9, symbol: 'sol', type: 'solana' },
+        { currencyId: mint, id: 'pyusd', isNative: false, isUtility: false, name: 'PayPal USD', precision: 6, symbol: 'pyusd', type: 'solana' },
+      ],
+    } as unknown as NetworkJson;
+    const balanceMap: Record<string, Array<{ balances: Array<typeof currentTokenItem & { total?: string }> }>> = {};
+    const shown = {
+      balanceService: { balanceMap, publishBalance: vi.fn(), updateBalanceStore: vi.fn() },
+      networkService: { activeNetworkByEcosystem: { solana: [network] }, networkMap: { [NETWORK_KEY]: network } },
+      timeoutService: { lazyNext: (_key: string, callback: () => void) => callback() },
+    } as unknown as State;
+
+    await new SolanaBalanceService(shown, reader).fetchBalance({ address: 'e2e-account', networks: [NETWORK_KEY], solanaAddress: walletAddress });
+    expect(refuseListing).toHaveBeenCalled();
+    const item = balanceMap['e2e-account'].flatMap((group) => group.balances).find(({ solanaTokenMint }) => solanaTokenMint === mint);
+    const held = (await balances.getBalances(walletAddress)).tokens.find((token) => token.mint === mint);
+    expect(item).toMatchObject({ solanaTokenAccountAddress: held?.accountAddress, total: held?.uiAmountString });
+
+    currentTokenItem = item!;
+    const quote = await quoteSolanaTransfer(params(recipient, '0.5', mint), rpc);
+    expect(quote.unavailableReason).toBeUndefined();
+    const transfer = params(recipient, '0.5', mint);
+    await makeSolanaTransfer({ ...transfer, solanaTokenPlan: quote.tokenPlan, approvedMaxFee: quote.fee,
+      solanaComputeUnitPriceMicroLamports: quote.computeUnitPriceMicroLamports }, rpc, options);
+    expect(transfer.callback).toHaveBeenCalledWith({ status: true });
+    expect((await balances.getBalances(recipient)).tokens.filter((token) => token.mint === mint).map(({ amount }) => amount)).toEqual(['500000']);
     currentTokenItem = await tokenBalanceItem();
   });
 

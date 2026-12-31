@@ -61,6 +61,13 @@
       ]
     },
     {
+      "reason": "Read-only list of a public Solana mainnet address's token accounts, asked only when the wallet's own Solana nodes refuse that list, at most every two minutes per address. MoltNode (JSON-RPC) first, then Jupiter's holdings route. They receive the public address and supply token account addresses only; owners, mints and amounts are read from the wallet's own nodes. Never simulation, signing or broadcast. No key, no added extension permission.",
+      "hosts": [
+        "moltnode.ag",
+        "api.jup.ag"
+      ]
+    },
+    {
       "reason": "Block explorers the HASHI bridge screen (src/screens/hashi/HashiBridgeRoot.vue) links to: a transfer's SORA extrinsic on Subscan and its Ethereum transaction on Etherscan. Opened in a browser tab on the user's request; the wallet requests nothing from them.",
       "hosts": [
         "sora.subscan.io",

@@ -1,7 +1,19 @@
 import { base58Encode } from '@polkadot/util-crypto';
 import { WalletResetContextChanged } from '@extension-base/api/walletResetGuard';
-import { DISCOVERY_PROGRAMS, DiscoveryUnavailable, discoverTokenAccounts, filterDiscoveredTokens, readPortfolioReply } from './tokenDiscovery';
-import { SOLANA_DISCOVERY_ENDPOINT, SOLANA_PORTFOLIO_RPC } from '@/consts/solanaDiscovery';
+import {
+  DISCOVERY_PROGRAMS,
+  DiscoveryUnavailable,
+  discoverTokenAccounts,
+  filterDiscoveredTokens,
+  readPortfolioReply,
+  type TokenAccountList,
+} from './tokenDiscovery';
+import {
+  SOLANA_DISCOVERY_ENDPOINT,
+  SOLANA_HOLDINGS_ENDPOINT,
+  SOLANA_PORTFOLIO_RPC,
+  SOLANA_TOKEN_LIST_RPCS,
+} from '@/consts/solanaDiscovery';
 import { UNIVERSAL_WALLET_SOLANA_RPC_FAILOVER_ENDPOINTS } from '@/consts/solanaRpc';
 import {
   EndpointFailover,
@@ -341,7 +353,7 @@ class SolanaRpcClient {
     );
   }
 
-  getTokenAccountsByOwner(
+  async getTokenAccountsByOwner(
     owner: string,
     filter: string | { mint: string },
     commitment: SolanaRpcCommitment = 'confirmed',
@@ -375,6 +387,19 @@ class SolanaRpcClient {
     // A custom-only pool must never acquire another provider. Keep the original
     // retry policy when the wallet's standard mainnet pool isn't configured.
     const useBackup = canDiscover && includesMainnetDefaults(this.rpcUrls);
+    const known = useBackup ? recentTokenList(owner) : undefined;
+    if (known) {
+      try {
+        const inventory = await this.readTokenInventory(owner, filter, commitment, useBackup, known);
+        onInventory?.(inventory);
+        return filterDiscoveredTokens(inventory, filter);
+      } catch (error) {
+        // The nodes could not be asked, so asking them for a new list would fail as well.
+        if (error instanceof SolanaRpcError && error.message === 'solana_rpc_unavailable') throw error;
+        // An account was closed or changed hands since: list again.
+        tokenLists.delete(owner);
+      }
+    }
     const endpoints = new EndpointFailover(askTokenAccountRefusersLast(this.endpoints.endpoints),
       useBackup ? { ...this.failoverOptions, rounds: 1 } : this.failoverOptions);
 
@@ -387,54 +412,79 @@ class SolanaRpcClient {
       // EndpointFailover wraps a last transport exception after the genesis check.
       const unreachable = error instanceof SolanaRpcError && error.message === 'solana_rpc_unavailable';
       if (!canDiscover || !(unreachable || isRetryableRpcError(error) || ownerIndexMissing(error))) throw error;
-      const inventory = await withRequestTimeout((deadline) => {
-        const pending = new AbortController();
-        const signal = AbortSignal.any([deadline, pending.signal]);
-        // Bound the slot and account rereads as well as both service requests. A timed-out
-        // inventory must not keep asking for more accounts during the next refresh.
-        const rpc = createClusterBoundSolanaRpcClient({
-          network: 'mainnet',
-          rpcUrls: useBackup ? [...this.rpcUrls, SOLANA_PORTFOLIO_RPC] : this.rpcUrls,
-          requestTimeoutMs: this.requestTimeoutMs,
-          failover: this.failoverOptions,
-          fetchFn: (url, init) => {
-            signal.throwIfAborted();
-            return this.fetchFn(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
-          },
-        });
-        return discoverTokenAccounts({
-          owner, endpoint: SOLANA_DISCOVERY_ENDPOINT, genesis: SOLANA_GENESIS_HASHES.mainnet, fetchFn: this.fetchFn, signal,
-          getSlot: () => rpc.request('getSlot', [{ commitment }], (value) => requireSafeInteger(value, 'invalid_discovery_slot')),
-          getAccounts: (keys, minSlot) => rpc.getMultipleAccounts(keys, commitment, minSlot),
-          listKeys: useBackup ? async (programId, minContextSlot) => {
-            // Different suppliers behind the public portal may lack the optional owner index.
-            // Retry only that method and temporary node failures, within the inventory deadline.
-            const providers = new EndpointFailover([SOLANA_PORTFOLIO_RPC], {
-              rounds: 4, baseDelayMs: 200, maxDelayMs: 1_000, sleep: this.failoverOptions?.sleep,
-            });
-            return rpc.runWithFailover(providers, (url) => {
-              signal.throwIfAborted();
-              return rpc.requestOnce(url, 'getTokenAccountsByOwner', [
-                owner, { programId },
-                { commitment, minContextSlot, encoding: 'base64', dataSlice: { offset: 32, length: 32 } },
-              ], value => value);
-            }, reason => {
-              if (signal.aborted || !(reason instanceof SolanaRpcError) || reason.message !== 'solana_rpc_error') return false;
-              // A supplier may reject these fixed slice parameters even when others support them.
-              // Never retry arbitrary invalid calls, HTTP refusals, throttles or invalid data here.
-              const code = (reason.body as SolanaJsonRpcErrorPayload)?.code;
-              return code === -32602 || ownerIndexMissing(reason) || isRetryableRpcError(reason);
-            });
-          } : undefined,
-        }, filter).finally(() => pending.abort());
-      }, 12_000, () => new DiscoveryUnavailable()).catch((reason: unknown) => {
-        // Keep transport failures distinct from contradictory account data.
-        if (reason instanceof DiscoveryUnavailable) throw new SolanaRpcError('solana_rpc_unavailable');
-        throw reason;
-      });
+      const inventory = await this.readTokenInventory(owner, filter, commitment, useBackup);
+      if (useBackup) rememberTokenList(owner, inventory);
       onInventory?.(inventory);
       return filterDiscoveredTokens(inventory, filter);
     });
+  }
+
+  /** All token accounts of an owner: listed by a discovery supplier (or `known`), read from this client's own nodes. */
+  private readTokenInventory(
+    owner: string,
+    filter: string | { mint: string },
+    commitment: SolanaRpcCommitment,
+    useBackup: boolean,
+    known?: TokenAccountList
+  ): Promise<SolanaTokenAccountEntry[]> {
+    return withRequestTimeout((deadline) => {
+      const pending = new AbortController();
+      const signal = AbortSignal.any([deadline, pending.signal]);
+      // Bound the slot and account rereads as well as both service requests. A timed-out
+      // inventory must not keep asking for more accounts during the next refresh.
+      const rpc = createClusterBoundSolanaRpcClient({
+        network: 'mainnet',
+        rpcUrls: useBackup ? [...this.rpcUrls, SOLANA_PORTFOLIO_RPC] : this.rpcUrls,
+        requestTimeoutMs: useBackup ? Math.min(this.requestTimeoutMs, SUPPLIER_TIMEOUT_MS) : this.requestTimeoutMs,
+        failover: this.failoverOptions,
+        fetchFn: (url, init) => {
+          signal.throwIfAborted();
+          return this.fetchFn(url, { ...init, signal: init?.signal ? AbortSignal.any([signal, init.signal]) : signal });
+        },
+      });
+      return discoverTokenAccounts({
+        owner, known, endpoint: SOLANA_DISCOVERY_ENDPOINT, genesis: SOLANA_GENESIS_HASHES.mainnet, fetchFn: this.fetchFn, signal,
+        getSlot: () => rpc.request('getSlot', [{ commitment }], (value) => requireSafeInteger(value, 'invalid_discovery_slot')),
+        getAccounts: (keys, minSlot) => rpc.getMultipleAccounts(keys, commitment, minSlot),
+        listKeys: useBackup ? (programId, minContextSlot) => rpc.listTokenAccounts([
+          owner, { programId },
+          { commitment, minContextSlot, encoding: 'base64', dataSlice: { offset: 32, length: 32 } },
+        ], signal) : undefined,
+        holdingsEndpoint: useBackup ? SOLANA_HOLDINGS_ENDPOINT : undefined,
+        serviceTimeoutMs: useBackup ? Math.min(this.requestTimeoutMs, SUPPLIER_TIMEOUT_MS) : undefined,
+      }, filter).finally(() => pending.abort());
+    }, 12_000, () => new DiscoveryUnavailable()).catch((reason: unknown) => {
+      // Keep transport failures distinct from contradictory account data.
+      if (reason instanceof DiscoveryUnavailable || (known && isRetryableRpcError(reason) && reason instanceof SolanaRpcError)) {
+        throw new SolanaRpcError('solana_rpc_unavailable');
+      }
+      throw reason;
+    });
+  }
+
+  /** One owner listing from the first supplier that can give it. A supplier that contradicts itself ends the search. */
+  private async listTokenAccounts(params: unknown[], signal: AbortSignal): Promise<unknown> {
+    for (const supplier of askTokenAccountRefusersLast(SOLANA_TOKEN_LIST_RPCS)) {
+      // Different nodes behind one address may lack the optional owner index, or refuse the fixed owner slice. Ask the
+      // same supplier again only for that and for temporary node failures, within the inventory deadline.
+      const attempts = new EndpointFailover([supplier], {
+        rounds: supplier === SOLANA_PORTFOLIO_RPC ? 4 : 2, baseDelayMs: 200, maxDelayMs: 1_000, sleep: this.failoverOptions?.sleep,
+      });
+      try {
+        return await this.runWithFailover(attempts, (url) => {
+          signal.throwIfAborted();
+          return this.requestOnce(url, 'getTokenAccountsByOwner', params, value => value);
+        }, reason => !signal.aborted && reason instanceof SolanaRpcError && reason.message === 'solana_rpc_error' &&
+          (ownerSliceRefused(reason) || ownerIndexMissing(reason) || isRetryableRpcError(reason)));
+      } catch (error) {
+        signal.throwIfAborted();
+        if (isEndpointRefusalError(error) || ownerIndexMissing(error) || isThrottled(error)) {
+          tokenAccountRefusals.set(supplier, Date.now());
+        }
+        if (!isRetryableRpcError(error) && !ownerIndexMissing(error) && !ownerSliceRefused(error) && !unreadable(error)) throw error;
+      }
+    }
+    throw new DiscoveryUnavailable();
   }
 
   getRecentSignatures(address: string, limit: number): Promise<Array<{ signature: string; slot: number }>> {
@@ -951,6 +1001,50 @@ function askTokenAccountRefusersLast(rpcUrls: readonly string[], now = Date.now(
   };
 
   return [...rpcUrls.filter((rpcUrl) => !refusedLately(rpcUrl)), ...rpcUrls.filter(refusedLately)];
+}
+
+// Where each owner's token accounts were last found by a backup supplier. Balances are read every few seconds, and the
+// suppliers allow a limited number of requests a day, so within this time only the accounts themselves are read again.
+// A new token account shows after it at the latest. Addresses only: no amount is ever reused.
+const TOKEN_LIST_REUSE_MS = 2 * 60_000;
+// One hanging supplier must leave time for the next within the 12 seconds of an inventory.
+const SUPPLIER_TIMEOUT_MS = 4_000;
+const MAX_TOKEN_LISTS = 32;
+const tokenLists = new Map<string, { at: number; list: TokenAccountList }>();
+
+function recentTokenList(owner: string, now = Date.now()): TokenAccountList | undefined {
+  const recent = tokenLists.get(owner);
+  if (!recent) return undefined;
+  if (now >= recent.at && now - recent.at < TOKEN_LIST_REUSE_MS) return recent.list;
+  tokenLists.delete(owner);
+
+  return undefined;
+}
+
+function rememberTokenList(owner: string, entries: SolanaTokenAccountEntry[], now = Date.now()): void {
+  tokenLists.delete(owner);
+  tokenLists.set(owner, {
+    at: now,
+    list: DISCOVERY_PROGRAMS.map(programId => ({
+      programId, keys: entries.filter(({ account }) => account.owner === programId).map(({ pubkey }) => pubkey),
+    })),
+  });
+  const [oldest] = tokenLists.keys();
+  if (tokenLists.size > MAX_TOKEN_LISTS && oldest !== undefined) tokenLists.delete(oldest);
+}
+
+function isThrottled(error: unknown): boolean {
+  return error instanceof SolanaRpcError && error.status === 429;
+}
+
+// No usable answer at all, for example an error page. It says nothing about the owner, so another supplier may answer.
+function unreadable(error: unknown): boolean {
+  return error instanceof SolanaRpcError && (error.message === 'invalid_portfolio_response' || error.message === 'partial_solana_read');
+}
+
+function ownerSliceRefused(error: unknown): boolean {
+  return error instanceof SolanaRpcError && error.message === 'solana_rpc_error' &&
+    (error.body as SolanaJsonRpcErrorPayload | undefined)?.code === -32602;
 }
 
 function isEndpointRefusalError(error: unknown): boolean {

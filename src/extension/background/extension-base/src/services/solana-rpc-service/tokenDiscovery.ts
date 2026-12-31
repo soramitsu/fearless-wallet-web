@@ -1,6 +1,7 @@
 import { base58Decode } from '@polkadot/util-crypto';
 
 import type { SolanaParsedAccount, SolanaTokenAccountEntry } from './index';
+import { withRequestTimeout } from '@/util/endpointFailover';
 
 export const DISCOVERY_PROGRAMS = Object.freeze([
   'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA',
@@ -10,6 +11,9 @@ const MAX_ACCOUNTS = 500;
 const MAX_REPLY_BYTES = 32_768;
 const MAX_SLOT_DIFFERENCE = 64;
 const BATCH_SIZE = 10;
+const MAX_HOLDINGS_BYTES = 1024 * 1024;
+
+export type TokenAccountList = Array<{ programId: string; keys: string[] }>;
 
 export class DiscoveryUnavailable extends Error {
   constructor() { super('solana_discovery_unavailable'); }
@@ -22,7 +26,13 @@ type DiscoveryInput = {
   owner: string;
   fetchFn: (input: string | URL, init?: RequestInit) => Promise<Response>;
   getSlot: () => Promise<number>;
+  /** Rejects with DiscoveryUnavailable when no node could answer, and with anything else for a contradictory answer. */
   listKeys?: (programId: string, minSlot: number) => Promise<unknown>;
+  holdingsEndpoint?: string;
+  /** Longest wait for one answer of a discovery service, so a hanging one leaves time for the next. */
+  serviceTimeoutMs?: number;
+  /** Addresses listed a moment ago. Only their contents are read again. */
+  known?: TokenAccountList;
   getAccounts: (keys: string[], minSlot: number) => Promise<SolanaParsedAccount[]>;
 };
 
@@ -187,11 +197,61 @@ export function validateTokenGroups(owner: string, groups: SolanaTokenAccountEnt
   }
 }
 
-async function inventory(input: DiscoveryInput, currentSlot: number) {
+/** Token account addresses from a holdings service. Its amounts are ignored: the caller reads every account itself. */
+async function readHoldings(input: DiscoveryInput, endpoint: string): Promise<TokenAccountList> {
+  input.signal.throwIfAborted();
+  let response: Response;
   try {
-    const identity = await readManifest(input, currentSlot);
+    response = await input.fetchFn(endpoint + input.owner, {
+      method: 'GET', headers: { accept: 'application/json' },
+      credentials: 'omit', redirect: 'error', cache: 'no-store', referrerPolicy: 'no-referrer', signal: input.signal,
+    });
+  } catch {
+    throw new DiscoveryUnavailable();
+  }
+  if (response.status !== 200 || response.headers.has('content-range') || !response.body) {
+    void response.body?.cancel().catch(() => {});
+    throw new DiscoveryUnavailable();
+  }
+  const text = await readBoundedBody(response.body, input.signal, MAX_HOLDINGS_BYTES);
+  let data: unknown;
+  try {
+    data = JSON.parse(text);
+  } catch {
+    throw new Error('invalid_solana_discovery');
+  }
+  assertUniqueRpcKeys(text);
+  valid(record(data) && record(data.tokens));
+  const lists = DISCOVERY_PROGRAMS.map(programId => ({ programId, keys: [] as string[] }));
+  for (const accounts of Object.values(data.tokens)) {
+    valid(Array.isArray(accounts));
+    for (const entry of accounts) {
+      const list = lists.find(({ programId }) => record(entry) && entry.programId === programId);
+      valid(list && record(entry));
+      pubkey(entry.account);
+      list.keys.push(entry.account);
+    }
+  }
+  // The service names no slot, so nothing shows that an empty answer is current.
+  if (lists.every(({ keys }) => !keys.length)) throw new DiscoveryUnavailable();
+  return lists;
+}
+
+function askService<T>(input: DiscoveryInput, ask: (bounded: DiscoveryInput) => Promise<T>): Promise<T> {
+  if (input.serviceTimeoutMs === undefined) return ask(input);
+  return withRequestTimeout(
+    signal => ask({ ...input, signal: AbortSignal.any([input.signal, signal]) }),
+    input.serviceTimeoutMs, () => new DiscoveryUnavailable()
+  );
+}
+
+async function inventory(input: DiscoveryInput, currentSlot: number) {
+  // The accounts are read again at this slot or later, so a remembered address never brings back an old amount.
+  if (input.known) return { slot: currentSlot, groups: input.known.map(group => ({ ...group, slot: currentSlot })) };
+  try {
+    const identity = await askService(input, bounded => readManifest(bounded, currentSlot));
     const minContextSlot = Math.max(currentSlot, Number(identity.slot));
-    const data = await readManifest(input, currentSlot, minContextSlot);
+    const data = await askService(input, bounded => readManifest(bounded, currentSlot, minContextSlot));
     slot(data.slot);
     valid(data.slot >= minContextSlot && data.owner === input.owner);
     return { slot: data.slot, groups: data.groups };
@@ -201,9 +261,10 @@ async function inventory(input: DiscoveryInput, currentSlot: number) {
     if (!(error instanceof DiscoveryUnavailable) || !input.listKeys) throw error;
   }
 
+  const { listKeys } = input;
   const expectedOwner = btoa(String.fromCharCode(...base58Decode(input.owner)));
   const groups = await Promise.all(DISCOVERY_PROGRAMS.map(async programId => {
-    const result = await input.listKeys(programId, currentSlot);
+    const result = await listKeys(programId, currentSlot);
     valid(record(result) && record(result.context) && Array.isArray(result.value) && result.value.length <= MAX_ACCOUNTS);
     const keys = result.value.map(entry => {
       valid(record(entry) && record(entry.account));
@@ -214,7 +275,12 @@ async function inventory(input: DiscoveryInput, currentSlot: number) {
       return entry.pubkey;
     });
     return { programId, slot: result.context.slot, keys };
-  }));
+  })).catch(async (error: unknown) => {
+    const { holdingsEndpoint } = input;
+    if (!(error instanceof DiscoveryUnavailable) || !holdingsEndpoint) throw error;
+    const lists = await askService(input, bounded => readHoldings(bounded, holdingsEndpoint));
+    return lists.map(list => ({ ...list, slot: currentSlot }));
+  });
   return { slot: currentSlot, groups };
 }
 

@@ -28,6 +28,12 @@ networks and custom endpoints use different operators and privacy practices.
 Transactions recorded on public blockchains are public and cannot be erased by
 removing the extension.
 
+The wallet's Solana nodes may refuse to list the tokens an address holds. The
+extension then asks MoltNode (moltnode.ag), Pocket Network
+(solana.api.pocket.network) or Jupiter (api.jup.ag) for that list. They receive
+your public Solana address and your IP address, never a key or a transaction to
+sign or send.
+
 ## Websites and connected applications
 
 The extension installs its wallet provider on websites so that decentralized

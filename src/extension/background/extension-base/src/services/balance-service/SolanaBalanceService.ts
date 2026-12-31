@@ -142,11 +142,20 @@ export default class SolanaBalanceService {
       };
 
       if (tokensUnavailable) {
-        // SOL loaded but the token accounts were not read: the tokens shown last stay, marked as not updated. An
-        // unread list never zeroes a token, and the network is not a complete scan.
+        // SOL loaded but no service listed the token accounts. Those the wallet already knows are read on their own.
+        // Every other token shown last stays, marked as not updated: an unread list never zeroes a token, and the
+        // network is not a complete scan.
         this.setNativeBalance(address, network, native, APIItemState.READY, 'limited');
+        const read = await this.readKnownTokens(client, wallet, address, network);
+        const readMetadata = await this.getTokenMetadataByMint(client, read);
+        read.forEach((token) => this.setTokenBalance(address, network, token, readMetadata[token.mint], 'limited'));
+        const updated = new Set(read.map(({ mint }) => mint));
 
-        return [nativeBalance, ...this.markCachedBalancesErrored(address, network, ({ isNative }) => !isNative)];
+        return [
+          nativeBalance,
+          ...read.map(({ mint, uiAmountString }) => ({ balance: uiAmountString, network: network.name, assetId: mint })),
+          ...this.markCachedBalancesErrored(address, network, ({ id, isNative }) => !isNative && !updated.has(id)),
+        ];
       }
 
       this.setNativeBalance(address, network, native, APIItemState.READY);
@@ -201,11 +210,35 @@ export default class SolanaBalanceService {
   }
 
   /**
+   * The registry tokens and the tokens held before, read from their own accounts while no service lists the owner's
+   * accounts. Only a found amount counts: an empty or closed account does not show that the token is held nowhere else.
+   */
+  private async readKnownTokens(
+    client: SolanaBalanceClient,
+    owner: string,
+    address: string,
+    network: NetworkJson
+  ): Promise<SolanaTokenBalance[]> {
+    try {
+      const accounts = this.knownTokenAccounts(owner, network, address);
+      const tokens = accounts.length ? await client.getTokenAccounts?.(accounts) : undefined;
+
+      return this.aggregateTokenBalances(
+        (tokens ?? []).filter((token): token is SolanaTokenBalance => !!token && token.owner === owner && token.amount !== '0')
+      );
+    } catch {
+      console.warn('Known Solana token accounts unavailable');
+
+      return [];
+    }
+  }
+
+  /**
    * The owner's associated accounts for the network's registry tokens, and the accounts the balance cache recorded
    * for tokens of the wallets that use this Solana address. Other wallets' accounts are left out of the read.
    */
-  private knownTokenAccounts(owner: string, network: NetworkJson): string[] {
-    const keys = new Set([owner]);
+  private knownTokenAccounts(owner: string, network: NetworkJson, address = owner): string[] {
+    const keys = new Set([owner, address]);
     for (const account of this.state.keyringService?.getAllMainAccounts?.() ?? []) {
       const publicAccounts = account.meta.universalWallet?.publicAccounts ?? [];
       if (publicAccounts.some(({ ecosystem, address }) => ecosystem === 'solana' && address === owner)) keys.add(account.address);
@@ -513,7 +546,8 @@ export default class SolanaBalanceService {
     address: string,
     network: NetworkJson,
     token: SolanaTokenBalance,
-    metadata: SolanaTokenMetadata | undefined
+    metadata: SolanaTokenMetadata | undefined,
+    scanCoverage: BalanceItem['scanCoverage'] = /test|dev/i.test(`${network.name} ${network.chainId}`) ? 'limited' : 'complete'
   ): void {
     const aggregatedToken = token as SolanaTokenBalance & { accountAddresses?: string[]; frozenAmount?: string; sourceAmount?: string };
     const registryAsset = network.assets.find(({ id, currencyId }) => id === token.mint || currencyId === token.mint);
@@ -567,7 +601,7 @@ export default class SolanaBalanceService {
       assetMetadataTrust: registryAsset ? 'verified' : 'unverified',
       assetMetadataSource: registryAsset ? 'registry' : 'indexer',
       priceId: registryAsset?.priceId,
-      scanCoverage: /test|dev/i.test(`${network.name} ${network.chainId}`) ? 'limited' : 'complete',
+      scanCoverage,
     };
     const existingIndex = tokenGroup.balances.findIndex(({ name }) => isSameString(name, network.name));
 

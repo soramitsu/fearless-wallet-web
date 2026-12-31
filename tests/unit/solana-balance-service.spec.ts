@@ -644,6 +644,75 @@ describe('SolanaBalanceService', () => {
   });
 });
 
+describe('SolanaBalanceService while no service lists the token accounts', () => {
+  const OTHER_MINT = '3AQTZ1Y3eoV1mR48VgAigMPKiiZUb3syXTqarCP6ACsD';
+  const unlisted = (lamports = '2500000000', sol = '2.5') => ({ ...balancesResponse(lamports, sol), tokensUnavailable: true });
+  const params = { address: SUBSTRATE_ADDRESS, solanaAddress: WALLET, networks: ['Solana'] };
+  const rows = (state: State) => Object.fromEntries((state.balanceService.balanceMap[SUBSTRATE_ADDRESS] ?? [])
+    .flatMap(({ balances }) => balances.map(({ id, scanCoverage, state: status, total }) => [id, { scanCoverage, state: status, total }])));
+  beforeEach(() => { vi.spyOn(console, 'warn').mockImplementation(() => undefined); });
+  afterEach(() => { vi.restoreAllMocks(); });
+
+  it('reads the tokens held before from their own accounts, and marks only the unread ones as not updated', async () => {
+    const { state } = createState();
+    const held = tokenBalance(SPL_MINT, '12.5', 6, 'spl-token');
+    const unread = tokenBalance(OTHER_MINT, '7', 0, 'token-2022');
+    const getTokenAccounts = vi.fn(async (addresses: string[]) => addresses.map((address) =>
+      address === held.accountAddress ? { ...tokenBalance(SPL_MINT, '9.25', 6, 'spl-token') } : null));
+    const service = new SolanaBalanceService(state, {
+      getBalances: vi.fn().mockResolvedValueOnce(balancesResponse('1000000000', '1', [held, unread])).mockResolvedValue(unlisted()),
+      getTokenAccounts,
+    });
+    await service.fetchBalance(params);
+
+    const result = await service.fetchBalance(params);
+
+    expect(getTokenAccounts.mock.calls.at(-1)?.[0]).toEqual(expect.arrayContaining([held.accountAddress, unread.accountAddress]));
+    // An account that reads as closed never proves that the token is gone, so the last amount stays.
+    expect(rows(state)).toMatchObject({
+      SOL: { state: APIItemState.READY, total: '2.5', scanCoverage: 'limited' },
+      [SPL_MINT]: { state: APIItemState.READY, total: '9.25', scanCoverage: 'limited' },
+      [OTHER_MINT]: { state: APIItemState.ERROR, total: '7' },
+    });
+    expect(result).toContainEqual({ assetId: SPL_MINT, balance: '9.25', network: 'Solana' });
+  });
+
+  it('shows a registry token on the first read, without any listing', async () => {
+    const { state } = createState();
+    const network = { ...solanaNetwork, assets: [...solanaNetwork.assets, { ...solanaNetwork.assets[0], id: SPL_MINT, currencyId: SPL_MINT, isNative: false, isUtility: false, precision: 6, symbol: 'USDC' }] };
+    Object.assign(state.networkService, { activeNetworkByEcosystem: { solana: [network] }, networkMap: { Solana: network } });
+    const service = new SolanaBalanceService(state, {
+      getBalances: vi.fn().mockResolvedValue(unlisted()),
+      getTokenAccounts: vi.fn(async (addresses: string[]) => addresses.map((_address, index) =>
+        index ? null : tokenBalance(SPL_MINT, '4.5', 6, 'spl-token'))),
+    });
+
+    await service.fetchBalance(params);
+
+    expect(rows(state)[SPL_MINT]).toEqual({ state: APIItemState.READY, total: '4.5', scanCoverage: 'limited' });
+  });
+
+  it.each([
+    ['reads as empty', async () => [tokenBalance(SPL_MINT, '0', 6, 'spl-token')]],
+    ['belongs to another wallet', async () => [{ ...tokenBalance(SPL_MINT, '99', 6, 'spl-token'), owner: 'someone-else' }]],
+    ['cannot be read', async () => { throw new Error('rpc unavailable'); }],
+    ['cannot be asked for', undefined],
+  ])('never turns a held token into zero when its account %s', async (_case, getTokenAccounts) => {
+    const { state } = createState();
+    const service = new SolanaBalanceService(state, {
+      getBalances: vi.fn().mockResolvedValueOnce(balancesResponse('1000000000', '1', [tokenBalance(SPL_MINT, '12.5', 6, 'spl-token')])).mockResolvedValue(unlisted()),
+      ...(getTokenAccounts ? { getTokenAccounts: vi.fn(getTokenAccounts) } : {}),
+    });
+    await service.fetchBalance(params);
+    await service.fetchBalance(params);
+
+    expect(rows(state)).toMatchObject({
+      SOL: { state: APIItemState.READY, total: '2.5' },
+      [SPL_MINT]: { state: APIItemState.ERROR, total: '12.5' },
+    });
+  });
+});
+
 describe('SolanaBalanceService omitted holdings', () => {
   const scanTwice = async (getTokenAccounts?: (addresses: string[]) => Promise<Array<SolanaTokenBalance | null>>) => {
     const { state } = createState();

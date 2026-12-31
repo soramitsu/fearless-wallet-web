@@ -267,6 +267,35 @@ describe.skipIf(!RPC_URL)('Solana send on a local test validator', () => {
     currentTokenItem = await tokenBalanceItem();
   });
 
+  it('pays PayPal USD, a Token-2022 mint with eight extensions, to a new and then an existing account', async () => {
+    const mint = env.FEARLESS_E2E_SOLANA_PYUSD_MINT;
+    if (!mint) throw new Error('Missing local PayPal USD mint');
+    const recipient = randomSolanaAddress();
+    const units = async (owner: string) =>
+      (await balances.getBalances(owner)).tokens.filter((item) => item.mint === mint).map(({ amount }) => BigInt(amount));
+    const [metadata] = (await balances.getTokenMetadataBatch([mint])).tokens;
+    expect(metadata).toMatchObject({ decimals: 6, program: 'token-2022', symbol: 'PYUSD' });
+    expect(metadata.extensions).toEqual(expect.arrayContaining(['transferFeeConfig', 'transferHook', 'permanentDelegate']));
+
+    for (const first of [true, false]) {
+      currentTokenItem = { ...(await tokenBalanceItem(mint)), solanaTokenExtensions: metadata.extensions } as typeof currentTokenItem;
+      const beforeSol = await lamports(walletAddress);
+      const quote = await quoteSolanaTransfer(params(recipient, '1.25', mint), rpc);
+      expect(quote.unavailableReason).toBeUndefined();
+      // 187 bytes, as for every PayPal USD account on mainnet.
+      expect(toLamports(quote.accountCreationDeposit)).toBe(first ? BigInt(await rpc.getMinimumBalanceForRentExemption(187)) : 0n);
+      const transfer = params(recipient, '1.25', mint);
+      await makeSolanaTransfer({ ...transfer, solanaTokenPlan: quote.tokenPlan, approvedMaxFee: quote.fee,
+        solanaComputeUnitPriceMicroLamports: quote.computeUnitPriceMicroLamports }, rpc, options);
+      expect(transfer.callback).toHaveBeenCalledWith({ status: true });
+      expect(beforeSol - (await lamports(walletAddress))).toBe(toLamports(quote.fee));
+      expect(await units(recipient)).toEqual([first ? 1_250_000n : 2_500_000n]);
+      expect(await units(walletAddress)).toEqual([first ? 18_750_000n : 17_500_000n]);
+      expect(pendingRecords).toEqual([]);
+    }
+    currentTokenItem = await tokenBalanceItem();
+  });
+
   it('confirms exactly one transfer when the first broadcast response is lost', async () => {
     const recipient = randomSolanaAddress();
     let calls = 0;

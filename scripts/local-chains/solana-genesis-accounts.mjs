@@ -11,6 +11,8 @@ import { ed25519 } from '@noble/curves/ed25519';
 import { sha256 } from '@noble/hashes/sha2';
 import { base58 } from '@scure/base';
 
+import paypalUsd from '../../tests/fixtures/solana/pyusd-mint.json' with { type: 'json' };
+
 export const SYSTEM_PROGRAM = '11111111111111111111111111111111';
 export const TOKEN_PROGRAM = 'TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA';
 const TOKEN_2022_PROGRAM = 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb';
@@ -114,6 +116,21 @@ export async function writeSolanaGenesisAccounts({ directory, wallet, walletLamp
   const amounts = [8_000_000n, 5_500_000n, 4_000_000n];
   const splitMint = createMint(TOKEN_PROGRAM, amounts);
   const splitMint2022 = createMint(TOKEN_2022_PROGRAM, amounts);
+  // PayPal USD as mainnet holds it: a zero transfer fee, a hook without a program, a permanent delegate and more. The
+  // wallet's account carries what the token program gives every new account of this mint: immutable owner (7), no
+  // withheld fee (2) and an idle hook flag (15).
+  accounts.push([paypalUsd.address, accountJson(paypalUsd.address, {
+    data: Buffer.from(paypalUsd.data, 'base64'), lamports: paypalUsd.lamports, owner: paypalUsd.owner,
+  })]);
+  const paypalUsdAccount = randomSolanaAddress();
+  accounts.push([paypalUsdAccount, accountJson(paypalUsdAccount, {
+    data: Buffer.concat([
+      Buffer.from(base58.decode(paypalUsd.address)), Buffer.from(base58.decode(wallet)), u64(20_000_000n),
+      Buffer.alloc(36), Buffer.from([1]), Buffer.alloc(56),
+      Buffer.from([2, 7, 0, 0, 0, 2, 0, 8, 0]), u64(0), Buffer.from([15, 0, 1, 0, 0]),
+    ]),
+    lamports: TOKEN_ACCOUNT_RENT_LAMPORTS * 2, owner: TOKEN_2022_PROGRAM,
+  })]);
   const args = [];
 
   await fs.mkdir(directory, { recursive: true });
@@ -125,5 +142,5 @@ export async function writeSolanaGenesisAccounts({ directory, wallet, walletLamp
     args.push('--account', pubkey, file);
   }
 
-  return { args, mint, splitMint, splitMint2022, walletTokenAccount };
+  return { args, mint, paypalUsdMint: paypalUsd.address, splitMint, splitMint2022, walletTokenAccount };
 }

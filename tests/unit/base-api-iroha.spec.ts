@@ -112,7 +112,7 @@ describe('BaseApi Iroha address support', () => {
     ).toBe(NEXUS_ADDRESS);
   });
 
-  it('falls back to the base address for Iroha networks without an Iroha address', () => {
+  it('never presents a Substrate or testnet address as a deposit address for another ledger', () => {
     expect(
       BaseApi.formatAddress(
         {
@@ -121,7 +121,10 @@ describe('BaseApi Iroha address support', () => {
         },
         'Taira Testnet'
       )
-    ).toBe(SUBSTRATE_ADDRESS);
+    ).toBe('');
+    expect(BaseApi.formatAddress({
+      address: SUBSTRATE_ADDRESS, ethereumAddress: EVM_ADDRESS, irohaAddress: TAIRA_ADDRESS,
+    }, 'SORA Nexus')).toBe('');
   });
 
   it('validates I105 addresses against the selected Iroha network discriminant', () => {

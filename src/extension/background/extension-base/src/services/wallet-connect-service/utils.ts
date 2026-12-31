@@ -1,7 +1,7 @@
 import { isEthereumAddress } from '@polkadot/util-crypto';
 import { hexToString } from '@polkadot/util';
 import { EIP155_SIGNING_METHODS } from '@extension-base/services/wallet-connect-service/types';
-import { getChainInfoByHalfGenesisHash, getChainInfoByChainId } from '@extension-base/services/network-service/helpers';
+import { getChainInfoByHalfGenesisHash } from '@extension-base/services/network-service/helpers';
 import {
   WALLET_CONNECT_EIP155_NAMESPACE,
   WALLET_CONNECT_POLKADOT_NAMESPACE,
@@ -114,8 +114,10 @@ export const isSupportWalletConnectNamespace = (namespace: string): boolean => {
 export const isSupportWalletConnectChain = (chain: string, chainInfoMap: Record<string, NetworkJson>): boolean => {
   const [namespace, info] = chain.split(':');
 
-  if (namespace === WALLET_CONNECT_EIP155_NAMESPACE) return !!getChainInfoByChainId(chainInfoMap, parseInt(info));
-  else if (namespace === WALLET_CONNECT_POLKADOT_NAMESPACE) return !!getChainInfoByHalfGenesisHash(chainInfoMap, info);
+  if (namespace === WALLET_CONNECT_EIP155_NAMESPACE) {
+    return /^[1-9][0-9]*$/.test(info) && Object.values(chainInfoMap).some((network) => network.chainId === info);
+  }
+  if (namespace === WALLET_CONNECT_POLKADOT_NAMESPACE) return !!getChainInfoByHalfGenesisHash(chainInfoMap, info);
 
   return false;
 };

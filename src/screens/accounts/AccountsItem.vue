@@ -6,12 +6,12 @@
       </div>
       <div class="description">
         <div class="network-name" data-testid="networkName">{{ getUpperValue(network) }}</div>
-        <div v-if="addressExist" class="address" data-testid="networkAddress">{{ address }}</div>
+        <div v-if="addressExist" class="address" data-testid="networkAddress">{{ displayAddress }}</div>
       </div>
     </div>
 
     <CircleButton
-      v-if="addressExist"
+      v-if="addressExist && !localOnly"
       :ref="circleButtonRef"
       iconName="dots-horizontal"
       backgroundColor="light-black"
@@ -20,7 +20,7 @@
     />
 
     <Icon
-      v-else-if="!isMobile"
+      v-else-if="!addressExist && !isMobile"
       icon="circle-plus"
       :className="['plus-icon']"
       @click="$emit('openAddEthereumAccountPopup')"
@@ -36,6 +36,7 @@ export default defineComponent({ name: 'AccountsItem' ,
     icon: String,
     network: String,
     isMobile: Boolean,
+    localOnly: Boolean,
     address: String,
   },
   data() {
@@ -44,6 +45,10 @@ export default defineComponent({ name: 'AccountsItem' ,
     };
   },
   computed: {
+    displayAddress() {
+      if (this.localOnly && this.address) return this.address.slice(0, 14) + '…' + this.address.slice(-14);
+      return this.address;
+    },
     addressExist() {
       return !!this.address;
     },
@@ -88,6 +93,7 @@ export default defineComponent({ name: 'AccountsItem' ,
 
   .left-part {
     display: flex;
+    min-width: 0;
   }
 
   .img-container {
@@ -104,6 +110,7 @@ export default defineComponent({ name: 'AccountsItem' ,
     align-items: flex-start;
     justify-content: center;
     width: 395px;
+    min-width: 0;
 
     .network-name {
       font-size: 0.75rem;
@@ -128,6 +135,7 @@ export default defineComponent({ name: 'AccountsItem' ,
       text-align: left;
       overflow: hidden;
       text-overflow: ellipsis;
+      white-space: nowrap;
     }
   }
 }

@@ -35,10 +35,11 @@ settings, and source addresses that do not match the supplied mnemonic and
 derivation path before it creates the testnet client.
 
 Release evidence is tracked in `scripts/bitcoin-testnet-broadcast-evidence.json`.
-The default manifest remains blocked until a funded testnet broadcast succeeds.
-It is optional extra evidence: since `4.2.0` the release gate for Bitcoin send
-is `yarn test:e2e:local-chains` (real send code against `bitcoind -regtest`)
-plus the staged-rollout mainnet canary in `docs/release-checklist.md`.
+A release with Bitcoin sends enabled requires a fresh funded testnet receipt.
+The Chrome release audit checks the receipt age and the transfer files whether
+invoked from the command line or from release preparation. Release preparation
+also verifies settlement through the reviewed indexer. Keep the private
+Bitcoin regtest and the staged rollout checks in `docs/release-checklist.md`.
 Generate a fill-in-ready manifest template before recording the live result:
 
 ```sh
@@ -67,6 +68,12 @@ non-200 responses, non-JSON content types, malformed UTF-8/JSON, and responses
 larger than 1 MiB are rejected. Evidence and its confirmed transaction must be
 no more than seven days old, and the recorded timestamp may trail confirmation
 by no more than 24 hours.
+
+The producing commit must contain all seven Bitcoin transfer files. Their
+contents must match HEAD, the Git index and the files used by the bundler.
+This also applies when the receipt names HEAD itself. After code changes,
+commit the transfer path before recording a new testnet broadcast. Local
+package checks and regression tests cannot renew an expired receipt.
 
 `--selftest-fixture-root` and `--selftest-indexer-response` exist only for the
 negative-test suite. Both must be supplied together, every manifest/clock/

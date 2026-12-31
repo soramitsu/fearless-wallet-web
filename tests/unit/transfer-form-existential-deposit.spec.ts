@@ -64,7 +64,7 @@ const RECIPIENT = '14E5nqKAp3oAJcmzgZhUD2RcptBeUBScxKHgJKU4HPNcKVf3';
 const ONE_DOT = '10000000000';
 const FEE = '0.0158';
 
-type Form = { setMax: () => Promise<void>; step: number };
+type Form = { setMax: () => Promise<void>; step: number; currencyBalance: { transferable: string } };
 
 function mountForm(amount = '') {
   const form = ref<Form>();
@@ -183,6 +183,18 @@ describe('Send screen existential deposit warning', () => {
     expect(wrapper.find('[data-testid="existentialPopup"]').exists()).toBe(false);
     expect(form().step).toBe(2);
     expect(wrapper.find('[data-testid="review"]').exists()).toBe(true);
+  });
+
+  it('asks for a fresh decision if a balance update puts the remainder below the deposit during review', async () => {
+    const { form, wrapper } = mountForm('0.4');
+    await quoted();
+    await wrapper.get('[data-testid="continueBtn"]').trigger('click');
+    expect(form().step).toBe(2);
+    form().currencyBalance.transferable = '1.4';
+    await flushPromises();
+    expect(form().step).toBe(1);
+    await wrapper.get('[data-testid="continueBtn"]').trigger('click');
+    expect(wrapper.find('[data-testid="existentialPopup"]').exists()).toBe(true);
   });
 
   it('sends Max, which leaves nothing behind, without asking', async () => {

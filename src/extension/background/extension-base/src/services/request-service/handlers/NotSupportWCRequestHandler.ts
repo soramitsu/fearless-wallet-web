@@ -1,4 +1,5 @@
 import { BehaviorSubject } from 'rxjs';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { type Resolver } from '@extension-base/background/types/types';
 import { type RequestService } from '@extension-base/services';
 import {
@@ -41,7 +42,7 @@ export class NotSupportWCRequestHandler {
   private notSupportWCComplete = (id: string): Resolver<void> => {
     const complete = (shouldClose: boolean): void => {
       delete this.notSupportWCRequests[id];
-      this.updateIconNotSupportWC(shouldClose);
+      publishRemoval(() => this.updateIconNotSupportWC(shouldClose));
     };
 
     return {
@@ -69,6 +70,6 @@ export class NotSupportWCRequestHandler {
   public resetWallet() {
     for (const request of Object.values(this.notSupportWCRequests)) request.reject(new Error('Reset wallet'));
 
-    this.notSupportWCSubject.next([]);
+    publishRemoval(() => this.notSupportWCSubject.next([]));
   }
 }

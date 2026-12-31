@@ -108,3 +108,76 @@ it('reads the balances a chain can encode when another asset key cannot be encod
   expect(call(f.setBalanceItem, 'pen')).toEqual(['Pendulum', expect.objectContaining({ state: APIItemState.READY }), 'wallet']);
   expect(call(f.setBalanceItem, 'usdt')).toEqual(['Pendulum', expect.objectContaining({ state: APIItemState.READY }), 'wallet']);
 });
+
+// A one-shot read (a Universal Wallet refresh) and the live subscription write the same balance row in the order
+// they finish. A value is as new as the moment it was known: a subscription value when it arrives, a read's
+// value when the read started.
+function raceFixture() {
+  const asset = { id: 'pen', symbol: 'pen', precision: 12, type: 'normal' };
+  const reads: ((free: string) => void)[] = [];
+  let emit!: (free: string) => void;
+  const account = (free: string) => ({ data: { free, reserved: '0', frozen: '0' } });
+  const read = Object.assign(
+    () => new Promise((resolve) => reads.push((free) => resolve(account(free)))),
+    { key: () => '0x00' }
+  );
+  const live = Object.assign(
+    () => new Observable((subscriber) => {
+      emit = (free) => subscriber.next(account(free));
+    }),
+    { key: () => '0x00' }
+  );
+  const setBalanceItem = vi.fn();
+  const state = {
+    networkService: { networkMap: { Pendulum: { name: 'Pendulum', assets: [asset] } }, assetsMap: [asset] },
+    balanceService: { setBalanceItem },
+    keyringService: { getSubstrateAddress: (address: string) => address },
+    getSubstrateApiMap: { pendulum: { api: { query: { system: { account: read } } } } },
+  };
+  const service = new SubstrateBalanceService(state as never);
+  const fetch = () => service.fetchBalance({ address: 'wallet', ethereumAddress: '', networks: ['Pendulum'] });
+  const subscribe = () =>
+    service.subscribeSubstrateAssetsBalances(
+      'wallet',
+      'pendulum',
+      { rx: { query: { system: { account: live } } } } as never,
+      state as never
+    );
+  const written = () => setBalanceItem.mock.calls.map(([, item]) => item.total);
+  return { reads, emit: (free: string) => emit(free), fetch, subscribe, written };
+}
+
+it('keeps a subscription value over a one-shot read that started before it', async () => {
+  const f = raceFixture();
+  const reading = f.fetch();
+  await vi.waitFor(() => expect(f.reads).toHaveLength(1));
+  f.subscribe();
+  f.emit('6');
+  f.reads[0]('12');
+  await reading;
+  expect(f.written()).toEqual(['6']);
+});
+
+it('writes a one-shot read that started after the last subscription value', async () => {
+  const f = raceFixture();
+  f.subscribe();
+  f.emit('6');
+  const reading = f.fetch();
+  await vi.waitFor(() => expect(f.reads).toHaveLength(1));
+  f.reads[0]('12');
+  await reading;
+  expect(f.written()).toEqual(['6', '12']);
+});
+
+it('keeps the later-started of two one-shot reads whatever order they finish in', async () => {
+  const f = raceFixture();
+  const first = f.fetch();
+  await vi.waitFor(() => expect(f.reads).toHaveLength(1));
+  const second = f.fetch();
+  await vi.waitFor(() => expect(f.reads).toHaveLength(2));
+  f.reads[1]('7');
+  await second;
+  f.reads[0]('12');
+  await first;
+  expect(f.written()).toEqual(['7']);
+});

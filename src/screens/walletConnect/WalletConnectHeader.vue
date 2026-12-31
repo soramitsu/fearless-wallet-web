@@ -24,6 +24,8 @@ const subtext = computed(() => (props.subtext ? t(props.subtext) : ''));
 }
 .header {
   font-size: 1.375em;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   font-weight: 800;
 }
 .subtext {

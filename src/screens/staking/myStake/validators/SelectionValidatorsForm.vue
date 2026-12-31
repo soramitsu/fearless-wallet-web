@@ -46,6 +46,7 @@ import SelectValidator from '@/screens/staking/myStake/validators/SelectValidato
 import FiltersPopup from '@/screens/staking/myStake/validators/FiltersPopup.vue';
 
 export default defineComponent({ name: 'SelectionValidatorsForm',
+  emits: ['openValidatorList', 'updateSelectedValidators', 'openValidatorInfo'],
   components: {
     FiltersPopup,
     OfferValidators,

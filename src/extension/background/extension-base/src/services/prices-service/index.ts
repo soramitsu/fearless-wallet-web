@@ -51,7 +51,7 @@ export class PricesService {
 
     storage.get(['fiatSymbol']).then(({ fiatSymbol }) => {
       if (fiatSymbol && !this.fiatWasSelected) this.applyFiatSymbol(fiatSymbol);
-    }).catch((error) => console.warn('Fiat preference could not be read', error));
+    }).catch(() => console.warn('Fiat preference could not be read'));
   }
 
   async getFiats() {
@@ -67,21 +67,21 @@ export class PricesService {
       const { data: fiats } = await axios.get<FiatJson[]>(URLS.FIATS);
 
       this.fiats = fiats;
-    } catch (err) {
-      console.info(err);
+    } catch {
+      console.info('Fiat list unavailable');
     }
   }
 
   refreshPrice() {
     this.fetchTokensPrice()
       .then((rs) => this.setPriceStore(rs))
-      .catch((err) => console.info(err));
+      .catch(() => console.info('Prices could not be refreshed'));
   }
 
   setFiatSymbol(symbol: string) {
     this.fiatWasSelected = true;
     this.applyFiatSymbol(symbol);
-    void storage.set({ fiatSymbol: this.fiatSymbol }).catch((error) => console.warn('Fiat preference could not be saved', error));
+    void storage.set({ fiatSymbol: this.fiatSymbol }).catch(() => console.warn('Fiat preference could not be saved'));
   }
 
   private applyFiatSymbol(symbol: string) {
@@ -108,8 +108,8 @@ export class PricesService {
   getPrice(update: (value: PriceJson) => void): void {
     const revision = this.priceRevision;
     void withDeadline(this.priceStore.getAndWait('PriceData'), 5000, 'Price cache read timed out')
-      .catch((error) => {
-        console.warn('Price cache could not be read', error);
+      .catch(() => {
+        console.warn('Price cache could not be read');
         return undefined;
       }).then((cached) => {
         if (revision === this.priceRevision && cached?.fiat === this.fiatSymbol && cached.tokenPriceMap && cached.tokenPriceChange) {
@@ -123,7 +123,7 @@ export class PricesService {
         // Answer before network work. A failed or hanging provider must not leave the popup waiting.
         update(this.prices.json);
         if (!this.priceStoreReady) this.refreshPrice();
-      }).catch((error) => console.warn('Price subscriber could not be updated', error));
+      }).catch(() => console.warn('Price subscriber could not be updated'));
   }
 
   getSubject() {
@@ -156,8 +156,8 @@ export class PricesService {
       this.tonPricingService.fetchTonAsstetsPrice(),
       this.coinGeckoService.fetchAssetsPrice(),
       this.soraPricingService.fetchSoraExplorerPricing(),
-    ].map((work) => withDeadline(work, 15000, 'Price request timed out').catch((error) => {
-      console.warn('Price provider unavailable', error);
+    ].map((work) => withDeadline(work, 15000, 'Price request timed out').catch(() => {
+      console.warn('Price provider unavailable');
       return { tokenPriceMap: {}, tokenPriceChange: {} };
     })));
 

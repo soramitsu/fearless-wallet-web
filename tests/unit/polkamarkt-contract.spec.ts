@@ -67,6 +67,29 @@ describe('shared Polkamarkt v1 contract', () => {
     expect(indexed[0].liquidityUsd).toBe('1000000000000000000.000000000000000001');
   });
 
+  it('normalizes runtime catalog amounts to the same units as indexed market amounts', async () => {
+    const runtime = await parseRuntimeMarket(
+      {
+        conditions: vi.fn().mockResolvedValue({ question: 'Question' }),
+        marketVolume: vi.fn().mockResolvedValue('2100000000000000001'),
+      },
+      { marketState: vi.fn().mockResolvedValue(fixture.runtime.marketState) },
+      '7',
+      { conditionId: '1', closeBlock: '120' },
+      '50'
+    );
+    expect(runtime).toMatchObject({ liquidityUsd: '275', volumeUsd: '2.100000000000000001' });
+    const indexed = parseIndexedMarket({ ...indexedNodes[0], volumeUsd: '2.5' }, '50');
+    expect(indexed?.volumeUsd).toBe('2.5');
+  });
+
+  it('uses the requested amount fields on indexed trades', () => {
+    const { trades } = parseActivity({ accountTrades: { edges: [{ node: {
+      marketId: '7', collateralAmount: '1200000000000000000', feeAmount: '2500000000000000',
+    } }] } });
+    expect(trades[0]).toMatchObject({ collateral: '1200000000000000000', fee: '2500000000000000' });
+  });
+
   it('serializes arbitrary-precision balance parameters as raw JSON integers', () => {
     for (const quote of fixture.quotes) {
       const params = quote.domainParams;

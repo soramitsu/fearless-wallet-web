@@ -66,6 +66,19 @@ describe('extension store features', () => {
     expect(store.features?.fiat).toEqual({ moonpay: true, ramp: true });
   });
 
+  it('does not use global feature flags or their offline cache as a customer country', async () => {
+    fetchReturns({ trustedBuyCountryCode: 'DE', fiat: { moonpay: true, countryCode: 'FR' } });
+    const store = useExtensionStore();
+    await store.fetchFeatures();
+    expect(store.trustedBuyCountryCode).toBeNull();
+
+    setActivePinia(createPinia());
+    fetchesFail();
+    const offline = useExtensionStore();
+    await offline.fetchFeatures();
+    expect(offline.trustedBuyCountryCode).toBeNull();
+  });
+
   it('starts with mutation permissions disabled on a first offline run', async () => {
     fetchesFail();
     const store = useExtensionStore();

@@ -4,24 +4,25 @@ export const SOUND_EFFECTS_KEY = 'fearless-sound-effects';
 
 type Listener = (enabled: boolean) => void;
 const listeners = new Set<Listener>();
+let pageChoice: boolean | undefined;
 
-export function soundEffectsEnabled(storage: Pick<Storage, 'getItem'> | undefined = globalThis.localStorage): boolean {
+export function soundEffectsEnabled(storage?: Pick<Storage, 'getItem'>): boolean {
+  if (pageChoice !== undefined) return pageChoice;
   try {
-    return storage?.getItem(SOUND_EFFECTS_KEY) !== 'off';
+    return (storage ?? globalThis.localStorage)?.getItem(SOUND_EFFECTS_KEY) !== 'off';
   } catch {
     // Storage that is missing or throws reads as the default.
     return true;
   }
 }
 
-export function setSoundEffectsEnabled(
-  enabled: boolean,
-  storage: Pick<Storage, 'setItem'> | undefined = globalThis.localStorage
-): void {
+export function setSoundEffectsEnabled(enabled: boolean, storage?: Pick<Storage, 'setItem'>): void {
   try {
-    storage?.setItem(SOUND_EFFECTS_KEY, enabled ? 'on' : 'off');
+    (storage ?? globalThis.localStorage).setItem(SOUND_EFFECTS_KEY, enabled ? 'on' : 'off');
+    pageChoice = undefined;
   } catch {
-    // The choice then lasts for this page only.
+    // Keep the switch and playback in sync even if this page cannot persist the choice.
+    pageChoice = enabled;
   }
   listeners.forEach((listener) => listener(enabled));
 }
@@ -30,7 +31,9 @@ export function setSoundEffectsEnabled(
 export function onSoundEffectsChange(listener: Listener): () => void {
   listeners.add(listener);
   const onStorage = (event: StorageEvent) => {
-    if (event.key === SOUND_EFFECTS_KEY) listener(event.newValue !== 'off');
+    if (event.key !== SOUND_EFFECTS_KEY) return;
+    pageChoice = undefined;
+    listener(event.newValue !== 'off');
   };
   globalThis.addEventListener?.('storage', onStorage);
   return () => {

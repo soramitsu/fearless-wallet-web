@@ -13,6 +13,10 @@ tmp_dir="$(mktemp -d)"
 trap 'rm -rf "$tmp_dir"' EXIT
 
 workspace="$tmp_dir/fearless"
+web="$workspace/fearless-wallet-web"
+api="$web/src/extension/background/extension-base/src/api/iroha"
+android_torii="$workspace/fearless-Android/common/src/test/java/jp/co/soramitsu/common/wallet/IrohaToriiClientTest.kt"
+ios_torii="$workspace/fearless-iOS/fearlessTests/IrohaToriiClientTests.swift"
 
 write_file() {
   local file="$1"
@@ -81,7 +85,11 @@ write_fixture() {
   write_file "$workspace/fearless-Android/iroha-sdk-bridge/src/test/java/jp/co/soramitsu/iroha/bridge/IrohaTransferBridgeTest.java" \
     "rejectsCanonicalNexusWalletSmokeMetadataBeforeClockOrSigning" \
     "transactionMetadataIsDefensivelyCopiedAndImmutable"
-  write_file "$workspace/fearless-Android/common/src/test/java/jp/co/soramitsu/common/wallet/IrohaToriiClientTest.kt" \
+  write_file "$android_torii" \
+    'assertFalse(UniversalWalletRegistry.nexus.enabledByDefault)' \
+    'client.mcpCapabilities(network = UniversalWalletRegistry.nexus)' \
+    'assertEquals("https://minamoto.sora.org/v1/mcp", api.lastUrl)' \
+    'assertEquals("https://nexus.example/v1/mcp", api.lastUrl)' \
     "routes nexus through registry torii url while allowing runtime override" \
     "rejects wrong-network iroha account ids before fetch"
   write_file "$workspace/fearless-Android/feature-wallet-impl/src/test/java/jp/co/soramitsu/wallet/impl/data/repository/UniversalWalletIrohaRoutingTest.kt" \
@@ -103,13 +111,90 @@ write_fixture() {
     "testIrohaWalletSmokeEvidenceRejectsTairaAndNoncanonicalNexusBeforeSignerOrTorii" \
     "testIrohaWalletSmokeEvidenceRemainsFailClosedWithUnavailableSigner"
   write_file "$workspace/fearless-iOS/fearless/ApplicationLayer/Services/Transfer/Tokens/TransferService.swift" \
-    "IrohaWalletSmokeTransactionMetadata" \
-    "submitNexusWalletSmokeEvidence"
-  write_file "$workspace/fearless-iOS/fearlessTests/IrohaToriiClientTests.swift" \
+    "struct IrohaWalletSmokeTransactionMetadata" \
+    "final class IrohaTransferService: TransferServiceProtocol" \
+    "func submitNexusWalletSmokeEvidence(" \
+    "IrohaWalletSmokeTransactionMetadata.validatedSnapshot("
+  write_file "$ios_torii" \
+    'client.mcpCapabilities(network: UniversalWalletRegistry.nexus)' \
+    'XCTAssertEqual(transport.lastRequest?.url?.absoluteString, "https://minamoto.sora.org/v1/mcp")' \
+    'XCTAssertEqual(transport.lastRequest?.url?.absoluteString, "https://nexus.example/v1/mcp")' \
     "testUsesMinamotoForNexusByDefaultAndAllowsRuntimeOverride" \
     "testRejectsWrongNetworkIrohaAccountIDsBeforeFetch"
   write_file "$workspace/fearless-iOS/fearlessTests/UniversalWalletAccountAddressResolverTests.swift" \
     "testResolvesNexusI105AddressFromSamePublicKeyWithNexusDiscriminant"
+}
+
+# Start with the same mobile fixture. The canonical web checkout also runs alongside
+# the older native repositories, so exercise that combination before changing mobile.
+use_bundled_web_codec() {
+  rm "$api/nexusSdkTransferCodec.ts"
+  write_file "$api/productionTransferCodec.ts" \
+    "from '@iroha/iroha-js/transaction-codec'" \
+    'const result = finalizeBrowserSignedTransaction(signable, signature, publicKey)' \
+    "throw new Error('iroha_signing_key_mismatch')"
+  write_file "$api/transfer.ts" \
+    'const hash = normalizeSignedTransactionHash(result.signedTransactionHashHex)' \
+    "throw new Error('invalid_iroha_transaction_hash')" \
+    "throw new Error('invalid_iroha_signed_transaction')"
+  write_file "$web/tests/unit/iroha-background-transfer.spec.ts" \
+    "it('signs with the bundled browser codec and submits the exact bytes to Torii', () => {})" \
+    "it('rejects Nexus SDK signing when the stored mnemonic does not match the account public key', () => {})" \
+    "it('rejects malformed SDK transaction bytes and hash before submission', () => {})" \
+    "it('stays disabled without the release flag and makes no request', () => {})" \
+    "expect(fetchFn).not.toHaveBeenCalled()" \
+    "it('quotes Minamoto fees only for its own genesis and XOR definition', () => {})" \
+    "await expect(makeIrohaTransfer(params, undefined, getIrohaTransferFrameBytes)).rejects.toThrow('iroha_transfer_disabled')"
+  write_file "$web/tests/unit/iroha-native-transfer-parity.spec.ts" \
+    "it.each(['taira', 'nexus'] as const)" \
+    "const result = await browserIrohaTransferCodec.buildAndSignTransfer(input)" \
+    "expect([sha256, result.signedTransactionHashHex]).toEqual(expected)"
+  write_file "$web/scripts/audit-iroha-send-readiness.mjs" \
+    'must use the vendored @iroha/iroha-js/transaction-codec' \
+    'if (digest !== artifact.sha256) fail()'
+  write_file "$web/scripts/test-iroha-send-readiness-audit.mjs" \
+    'a codec outside the vendored SDK' \
+    'a tampered SDK archive' \
+    'a foreign SDK dependency' \
+    'Minamoto sends enabled in the manifest'
+  write_file "$web/scripts/test-public-artifacts-audit.sh" \
+    'Iroha transfer enablement against a blocked manifest' \
+    'iroha_transfer_evidence_missing'
+  write_file "$web/tools/release-readiness/irohaWalletSmoke.ts" \
+    'export async function makeIrohaWalletSmokeTransfer(input, operator)' \
+    "if (toriiBaseUrl !== 'https://minamoto.sora.org') throw new Error('iroha_wallet_smoke_requires_nexus')" \
+    'if (Reflect.ownKeys(fields).length !== 4) return invalidMetadata()' \
+    "const hash = read('route_governance_action_hash')" \
+    'return Object.freeze({})' \
+    'const metadata = normalizeIrohaWalletSmokeMetadata(input.metadata)' \
+    'const signature = await operator.approveAndSign(review, digest)' \
+    'const result = finalizeBrowserSignedTransaction(signable, signature, publicKey)' \
+    'const submitted = await operator.submit(origin, bytes)' \
+    'if (submitted !== result.hashHex) throw new Error()'
+  write_file "$web/tests/unit/iroha-wallet-smoke.spec.ts" \
+    "it('forwards only a snapshotted exact web wallet-smoke metadata object on Nexus', () => {})" \
+    "it('rejects malformed and adversarial wallet-smoke metadata before signing', () => {})" \
+    "it('submits an operator-only Nexus wallet smoke with exact bound metadata', () => {})" \
+    "it('rejects unsafe wallet-smoke requests before codec or Torii access', () => {})"
+}
+
+use_rest_routes() {
+  write_file "$android_torii" \
+    'assertFalse(UniversalWalletRegistry.nexus.enabledByDefault)' \
+    'routes nexus history through registry torii url while allowing runtime override' \
+    "assertEquals(\"https://minamoto.sora.org/v1/accounts/\$ENCODED_NEXUS_ACCOUNT/history?limit=1\", api.lastUrl)" \
+    "assertEquals(\"https://nexus.example/v1/accounts/\$ENCODED_NEXUS_ACCOUNT/history\", api.lastUrl)" \
+    'a wrong genesis or network prefix fails before transmitting a wallet address' \
+    'assertEquals("https://minamoto.sora.org/v1/accounts/capabilities", api.lastUrl)' \
+    'rejects wrong-network iroha account ids before fetch'
+  write_file "$ios_torii" \
+    'func testUsesMinamotoForNexusAndRefusesWrongDeployment() async throws' \
+    '"https://minamoto.sora.org/v1/accounts/\(Self.encodedNexusAccount)/history?limit=10"' \
+    'XCTAssertEqual(error as? IrohaToriiRouteError, .invalidBaseURL)' \
+    'XCTAssertEqual(transport.requestedURLs.count, count)' \
+    'XCTAssertEqual(transport.requestedURLs.count, count + 1)' \
+    'XCTAssertEqual(transport.lastRequest?.url?.path, "/v1/accounts/capabilities")' \
+    'func testRejectsWrongNetworkIrohaAccountIDsBeforeFetch() async throws'
 }
 
 run_audit() {
@@ -144,8 +229,67 @@ expect_failure() {
   fi
 }
 
+expect_missing_proof() {
+  local file="$1" proof="$2" diagnostic="$3"
+  cp "$file" "$tmp_dir/original"
+  PROOF="$proof" perl -ni -e 'print if index($_, $ENV{PROOF}) == -1' "$file"
+  cmp -s "$file" "$tmp_dir/original" && fail "mutation did not change $file: $proof"
+  expect_failure "missing $proof" "$diagnostic"
+  mv "$tmp_dir/original" "$file"
+}
+
 write_fixture
 expect_success "complete fixture"
+expect_missing_proof "$android_torii" 'https://minamoto.sora.org/v1/mcp' 'Android legacy Minamoto endpoint assertion'
+expect_missing_proof "$ios_torii" 'https://nexus.example/v1/mcp' 'iOS legacy Nexus override assertion'
+cp "$api/nexusSdkTransferCodec.ts" "$tmp_dir/old-codec"
+use_bundled_web_codec
+expect_success "bundled SDK and legacy mobile clients"
+ios_services="$workspace/fearless-iOS/fearless/ApplicationLayer/Services/Transfer/Tokens"
+mv "$ios_services/TransferService.swift" "$ios_services/IrohaTransferService.swift"
+write_file "$ios_services/TransferService.swift" "protocol TransferServiceProtocol {}"
+expect_success "bundled SDK and split iOS transfer service"
+expect_missing_proof "$ios_services/IrohaTransferService.swift" "submitNexusWalletSmokeEvidence" "iOS operator-only Nexus wallet-smoke entry point"
+expect_missing_proof "$ios_services/IrohaTransferService.swift" "validatedSnapshot(" "iOS wallet-smoke metadata validation"
+mv "$ios_services/IrohaTransferService.swift" "$ios_services/TransferService.swift"
+use_rest_routes
+expect_success "bundled SDK and native REST clients"
+
+expect_missing_proof "$android_torii" 'routes nexus history' 'Android Nexus Torii routing test'
+expect_missing_proof "$android_torii" 'https://nexus.example/v1/accounts' 'Android Nexus history override assertion'
+expect_missing_proof "$android_torii" 'https://minamoto.sora.org/v1/accounts/capabilities' 'Android pre-address deployment assertion'
+expect_missing_proof "$ios_torii" 'testUsesMinamotoForNexusAndRefusesWrongDeployment' 'iOS Nexus Torii routing test'
+expect_missing_proof "$ios_torii" '.invalidBaseURL' 'iOS persisted override denial assertion'
+expect_missing_proof "$ios_torii" 'transport.requestedURLs.count, count + 1' 'iOS wrong-deployment call count assertion'
+
+tests="$web/tests/unit"
+expect_missing_proof "$tests/iroha-native-transfer-parity.spec.ts" "'nexus'" "web Nexus SDK positive transfer test"
+expect_missing_proof "$tests/iroha-native-transfer-parity.spec.ts" "toEqual(expected)" "web signed bytes and transaction hash parity"
+expect_missing_proof "$tests/iroha-background-transfer.spec.ts" "stored mnemonic" "web Nexus mnemonic mismatch test"
+expect_missing_proof "$tests/iroha-background-transfer.spec.ts" "malformed SDK transaction" "web malformed codec output test"
+expect_missing_proof "$tests/iroha-background-transfer.spec.ts" "expect(fetchFn)" "web disabled-transfer network denial assertion"
+expect_missing_proof "$tests/iroha-background-transfer.spec.ts" "iroha_transfer_disabled" "web Minamoto submission denial"
+expect_missing_proof "$api/productionTransferCodec.ts" "finalizeBrowserSignedTransaction" "web Nexus transaction finalizer seam"
+expect_missing_proof "$api/transfer.ts" "invalid_iroha_transaction_hash" "web invalid transaction hash guard"
+expect_missing_proof "$api/transfer.ts" "invalid_iroha_signed_transaction" "web invalid signed bytes guard"
+expect_missing_proof "$web/scripts/audit-iroha-send-readiness.mjs" "artifact.sha256" "web SDK archive integrity guard"
+expect_missing_proof "$web/scripts/test-iroha-send-readiness-audit.mjs" "outside the vendored SDK" "web Iroha reviewed-codec release blocker test"
+expect_missing_proof "$web/scripts/test-iroha-send-readiness-audit.mjs" "tampered SDK archive" "web Iroha modified SDK blocker test"
+expect_missing_proof "$web/scripts/test-iroha-send-readiness-audit.mjs" "Minamoto sends enabled" "web Minamoto release denial test"
+expect_missing_proof "$web/scripts/test-public-artifacts-audit.sh" "iroha_transfer_evidence_missing" "web missing transfer evidence diagnostic test"
+
+operator="$web/tools/release-readiness/irohaWalletSmoke.ts"
+expect_missing_proof "$tests/iroha-wallet-smoke.spec.ts" "rejects unsafe wallet-smoke" "web pre-signer wallet-smoke route rejection test"
+expect_missing_proof "$operator" "https://minamoto.sora.org" "web operator pinned Minamoto route"
+expect_missing_proof "$operator" "route_governance_action_hash" "web operator wallet-smoke governance binding"
+expect_missing_proof "$operator" "Object.freeze" "web operator metadata snapshot"
+expect_missing_proof "$operator" "operator.approveAndSign" "web operator injected approval and signature"
+expect_missing_proof "$operator" "submitted !== result.hashHex" "web operator submitted hash verification"
+printf '%s\n' 'makeIrohaWalletSmokeTransfer' >> "$api/transfer.ts"
+expect_failure "operator exposed in the production app" "must stay outside the app transfer path"
+rm "$api/productionTransferCodec.ts"
+cp "$tmp_dir/old-codec" "$api/nexusSdkTransferCodec.ts"
+expect_failure "old codec cannot substitute for a missing vendored codec" "web bundled Iroha transfer codec missing"
 
 write_fixture
 cp -R "$workspace/fearless-Android" "$workspace/fearless-Android-retired-fixture"

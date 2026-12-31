@@ -94,7 +94,7 @@ const loadWalletStorage = retryableInitialization(async () => {
   try {
     await boundedAttempts(readWalletStorage, STORAGE_READ);
   } catch (error) {
-    console.error('Wallet storage could not be read', error);
+    console.error('Wallet storage could not be read');
 
     throw new Error(WALLET_STORAGE_UNAVAILABLE, { cause: error });
   }
@@ -103,20 +103,20 @@ const loadWalletStorage = retryableInitialization(async () => {
   // security notice must never keep the wallet from starting.
   try {
     await state.legacyExposureService.init();
-  } catch (error) {
-    console.error('Security notice state could not be prepared', error);
+  } catch {
+    console.error('Security notice state could not be prepared');
   }
 
   try {
     MigrationService.start();
-  } catch (error) {
-    console.error('Wallet migration failed', error);
+  } catch {
+    console.error('Wallet migration failed');
   }
 
   try {
     await state.ensureCurrentAccount();
-  } catch (error) {
-    console.error('Default account could not be selected', error);
+  } catch {
+    console.error('Default account could not be selected');
   }
 
   markWalletStorageRead();
@@ -160,7 +160,7 @@ async function handleMessage(data: TransportRequestMessage<MessageTypes>, port: 
 
     if (port.name === PORT_EXTENSION) void restored.catch(() => undefined);
     else await withDeadline(restored, RESTORE_WAIT_MS, 'Wallet connections are still opening')
-      .catch((error: unknown) => console.warn('Site request handled before the wallet reconnected', error));
+      .catch(() => console.warn('Site request handled before the wallet reconnected'));
 
     return await handlers(data, port);
   } finally {

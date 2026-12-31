@@ -1,0 +1,9 @@
+{
+  "txid": "52ebdbc2d85f9753ef3fea38741c6abbda4d7fc67fe7a3d3316f753fa5d7e653",
+  "sourceAddress": "tb1qggeaw6s54fra2jq406w7ewcr2swx84avhlaxff",
+  "recipientAddress": "tb1qkfnggz5qrznrnrh5yhwyzc5wmp8jjkzcxeh5l5",
+  "amountSat": "1000",
+  "outpoint": "236fda3090e00d399c103663ffe6dc40acde226918dc69d21c711ca35ea9a4b7:0",
+  "indexerUrl": "https://mempool.space/testnet4/api",
+  "timestamp": "2026-11-28T19:31:13Z"
+}

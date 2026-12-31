@@ -1,11 +1,10 @@
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 
-import { NetworkId } from '@iroha/iroha-js/browser';
-import { buildBrowserTransferPayload } from '@iroha/iroha-js/transaction-codec';
-
 import { getNativeBinding } from '@/util/irohaSdkBrowserBinding';
-import { getIrohaCanonicalHex } from '@/util/iroha';
+import { getNativeBinding as getNativeBindingV5 } from '@/util/irohaSdkBrowserBindingV5';
+import { encodeIrohaI105Address, getIrohaCanonicalHex } from '@/util/iroha';
+import { irohaSdk } from '@/util/irohaSdk';
 import {
   addIrohaQuantities,
   canonicalizeIrohaQuantity,
@@ -13,67 +12,102 @@ import {
   getIrohaQuantityScale,
   multiplyIrohaQuantity,
 } from '@/util/irohaQuantity';
-import { IROHA_TRANSACTION_WIRE, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
+import { IROHA_TRANSACTION_WIRES, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 
+// SORA Nexus as it will be on data model 5; Taira as it is pinned.
+vi.mock('@/consts/universalWallet', async (importOriginal) =>
+  (await import('../helpers/irohaDataModel5')).onDataModel5(await importOriginal(), 'nexus'));
+
+type Address = { i105: string; canonicalHex: string };
+type Account = Address & { publicKeyHex: string; retired?: Address };
 const fixture = JSON.parse(readFileSync(resolve(__dirname, '../../docs/universal-wallet-v2-vectors.json'), 'utf8')) as {
-  vectors: Array<{ expected: { iroha: { nexus: { i105: string }; taira: { i105: string; publicKeyHex: string } } } }>;
+  vectors: Array<{ expected: { iroha: Record<'nexus' | 'taira', Account> } }>;
 };
 
-const TAIRA = fixture.vectors[0].expected.iroha.taira;
-const NEXUS = fixture.vectors[0].expected.iroha.nexus;
-const COUNTERPARTY = fixture.vectors[1].expected.iroha.taira.i105;
-const XOR = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.nativeAsset.id;
+const [SENDER, RECIPIENT] = fixture.vectors.map(({ expected: { iroha: { nexus, taira } } }): Record<'nexus' | 'taira', Account> => ({
+  taira,
+  nexus: {
+    publicKeyHex: nexus.publicKeyHex,
+    canonicalHex: getIrohaCanonicalHex(nexus.publicKeyHex, 5),
+    i105: encodeIrohaI105Address(nexus.publicKeyHex, 'nexus', 5),
+    retired: nexus,
+  },
+}));
+const NETWORKS = [
+  { network: 'taira', other: 'nexus', binding: getNativeBinding() },
+  { network: 'nexus', other: 'taira', binding: getNativeBindingV5() },
+] as const;
+const hex = (value: Uint8Array) => `0x${Array.from(value, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
 
-describe('Iroha SDK browser address binding', () => {
-  const binding = getNativeBinding();
+describe.each(NETWORKS)('Iroha SDK browser address binding of $network', ({ network, other, binding }) => {
+  const profile = UNIVERSAL_WALLET_IROHA_NETWORKS[network];
+  const { chainDiscriminant: prefix, transactionWire } = profile;
+  const account = SENDER[network];
 
   it('parses and renders the cross-client I105 vectors byte-for-byte', () => {
-    const parsed = binding.accountAddressParseEncoded(TAIRA.i105, 369);
-    const canonicalHex = `0x${Array.from(parsed.canonicalBytes, (byte) => byte.toString(16).padStart(2, '0')).join('')}`;
+    const parsed = binding.accountAddressParseEncoded(account.i105, prefix);
 
-    expect(parsed.networkPrefix).toBe(369);
-    expect(canonicalHex).toBe(getIrohaCanonicalHex(TAIRA.publicKeyHex));
-    expect(binding.accountAddressRender(parsed.canonicalBytes, 369)).toEqual({ canonicalHex, i105: TAIRA.i105 });
-    expect(binding.accountAddressRender(parsed.canonicalBytes, 753).i105).toBe(NEXUS.i105);
+    expect(parsed.networkPrefix).toBe(prefix);
+    expect(hex(parsed.canonicalBytes)).toBe(account.canonicalHex);
+    expect(getIrohaCanonicalHex(account.publicKeyHex, transactionWire.dataModelVersion)).toBe(account.canonicalHex);
+    expect(binding.accountAddressRender(parsed.canonicalBytes, prefix)).toEqual({ canonicalHex: account.canonicalHex, i105: account.i105 });
   });
 
   it('reports SDK-style error codes for foreign prefixes and malformed literals', () => {
-    expect(() => binding.accountAddressParseEncoded(NEXUS.i105, 369)).toThrow(/^UNEXPECTED_NETWORK_PREFIX: /u);
-    expect(() => binding.accountAddressParseEncoded(`${TAIRA.i105}x`)).toThrow(/^[A-Z_]+: /u);
+    expect(() => binding.accountAddressParseEncoded(SENDER[other].i105, prefix)).toThrow(/^UNEXPECTED_NETWORK_PREFIX: /u);
+    expect(() => binding.accountAddressParseEncoded(`${account.i105}x`)).toThrow(/^[A-Z_]+: /u);
     expect(Object.isFrozen(binding)).toBe(true);
   });
 
-  it('lets the bundled SDK codec encode only canonical Taira accounts', () => {
-    const transfer = (authority: string) =>
-      buildBrowserTransferPayload({
-        networkId: NetworkId.parse(UNIVERSAL_WALLET_IROHA_NETWORKS.taira.networkId),
-        networkPrefix: 369,
+  it('refuses an account of the other data model, whatever its prefix', () => {
+    const foreign = Uint8Array.from(SENDER[other].canonicalHex.slice(2).match(/../gu)!, (byte) => Number.parseInt(byte, 16));
+
+    expect(() => binding.accountAddressRender(foreign, prefix)).toThrow(/^[A-Z_]+: /u);
+    if (account.retired) expect(() => binding.accountAddressParseEncoded(account.retired!.i105, prefix)).toThrow(/^INVALID_NORM_VERSION: /u);
+  });
+
+  it('lets the SDK of the network encode only accounts of the network', () => {
+    const sdk = irohaSdk(prefix);
+    const asset = profile.nativeAsset.id;
+    const transfer = (authority: string, destination = RECIPIENT[network].i105) =>
+      sdk.buildBrowserTransferPayload({
+        networkId: sdk.NetworkId.parse(profile.networkId),
+        networkPrefix: prefix,
         authority,
-        sourceAssetHoldingId: `${XOR}#${authority}`,
+        sourceAssetHoldingId: `${asset}#${authority}`,
         quantity: '1',
-        destinationAccountId: COUNTERPARTY,
+        destinationAccountId: destination,
         feePayment: {
           payer: 'authority',
-          chargeLimits: [{ kind: 'nexus', assetDefinitionId: XOR, maxAmount: '0.01' }],
+          chargeLimits: [{ kind: 'nexus', assetDefinitionId: asset, maxAmount: '0.01' }],
           gasLimit: null,
         },
         creationTimeMs: 1,
         ttlMs: 60_000,
       });
 
-    expect(transfer(TAIRA.i105).byteLength).toBeGreaterThan(0);
-    expect(() => transfer(NEXUS.i105)).toThrow();
+    expect(transfer(account.i105).byteLength).toBeGreaterThan(0);
+    expect(() => transfer(SENDER[other].i105)).toThrow();
+    expect(() => transfer(account.i105, RECIPIENT[other].i105)).toThrow();
+    if (account.retired) {
+      expect(() => transfer(account.retired!.i105)).toThrow();
+      expect(() => transfer(account.i105, RECIPIENT[network].retired!.i105)).toThrow();
+    }
   });
 
   it('pins the wire constants to the vendored SDK release', () => {
-    const sdkSource = readFileSync(
-      resolve(__dirname, '../../node_modules/@iroha/iroha-js/dist/smartContractDeployment.js'),
-      'utf8'
-    );
+    const { dataModelVersion, signedTransactionSchemaHash } = transactionWire;
+    const sdk = dataModelVersion === 5 ? 'iroha-js-dm5' : 'iroha-js';
+    const sdkSource = readFileSync(resolve(__dirname, `../../node_modules/@iroha/${sdk}/dist/smartContractDeployment.js`), 'utf8');
 
-    expect(sdkSource).toContain(`CURRENT_DATA_MODEL_VERSION = ${IROHA_TRANSACTION_WIRE.dataModelVersion};`);
-    expect(sdkSource).toContain(`"${IROHA_TRANSACTION_WIRE.signedTransactionSchemaHash}"`);
+    expect(transactionWire).toBe(IROHA_TRANSACTION_WIRES[dataModelVersion]);
+    expect(sdkSource).toContain(`CURRENT_DATA_MODEL_VERSION = ${dataModelVersion};`);
+    expect(sdkSource).toContain(`"${signedTransactionSchemaHash}"`);
   });
+});
+
+it('has no SDK for an unknown network', () => {
+  for (const prefix of [0, 42, 370]) expect(() => irohaSdk(prefix)).toThrow('unsupported_iroha_network');
 });
 
 describe('Iroha exact quantities', () => {

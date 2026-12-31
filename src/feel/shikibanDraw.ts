@@ -216,7 +216,9 @@ export function drawSeal(
 
     // In flight: a cyan comet runs the stroke the transfer is waiting for, over a faint trace of it.
     const settled = Math.floor(q + 1e-6);
-    if (waiting && q < 4 && q - settled < 0.02) {
+    // Easing can round a frame just below 4 to the completed stage.
+    // Use the same rounded stage for the bounds check and the next stroke.
+    if (waiting && settled >= 0 && settled <= sides.length && q - settled < 0.02) {
       const item = settled === 0 ? rings[0] : sides[settled - 1];
       ctx.strokeStyle = SHIKIBAN_COLORS.flight;
       ctx.globalAlpha = 0.22 * strength;

@@ -115,6 +115,31 @@ describe('a By token row', () => {
     wrapper.unmount();
   });
 
+  it('never takes a quote from an empty network for unpriced holdings', () => {
+    const row = dotRow();
+    row.children.forEach(({ asset }) => {
+      asset.unitPrice = null;
+    });
+    row.zeroChildren[0].asset.unitPrice = '5';
+    const wrapper = mountRow(row);
+
+    expect(wrapper.find('[data-testid="tokenPrice"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
+  it('shows a shared price only when the funded networks agree, and checks the change separately', async () => {
+    const row = dotRow();
+    Object.assign(row.children[0].asset, { unitPrice: '5', priceChangePercent: '2' });
+    Object.assign(row.children[1].asset, { unitPrice: '5', priceChangePercent: null });
+    const wrapper = mountRow(row);
+
+    expect(wrapper.get('[data-testid="tokenPrice"]').text()).toBe('5.00');
+    expect(wrapper.find('[data-testid="tokenChange"]').exists()).toBe(false);
+    await wrapper.setProps({ row: { ...row, children: [row.children[0], child({ ...row.children[1].asset, unitPrice: '6' })] } });
+    expect(wrapper.find('[data-testid="tokenPrice"]').exists()).toBe(false);
+    wrapper.unmount();
+  });
+
   it('shows the price, its move and where the token is held, Exodus-style, and opens the token on its own page', async () => {
     const priced = (value: PortfolioAsset) => ({ ...value, unitPrice: '5', priceChangePercent: '-1.25' });
     const row = { ...dotRow(), children: dotRow().children.map((member) => ({ ...member, asset: priced(member.asset) })) };

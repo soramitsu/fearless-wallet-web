@@ -45,8 +45,11 @@ const P0 = 'Public previous password fixture';
 const record = { name: 'Public TON import', address, publicKeyHex };
 const observe = (promise: Promise<void>) => promise.then(() => 'resolved', () => 'rejected');
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+const importTimeout = Math.max(30_000, __FEARLESS_TEST_BUDGET__);
+
 // Real scrypt and TON phrase verification need room for coverage instrumentation and worker contention.
-describe.each([true, false])('TON import through real store adapter (extension: %s)', { timeout: 30_000 }, (extension) => {
+describe.each([true, false])('TON import through real store adapter (extension: %s)', { timeout: importTimeout }, (extension) => {
   let owner: TonSeedOwner;
   let vault: TonSeedVault;
   let flush: () => Promise<void>;

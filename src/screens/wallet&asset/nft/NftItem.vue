@@ -21,7 +21,16 @@
           height="20px"
         />
       </div>
-      <Icon v-else icon="export-nft" className="share" data-testid="export" @click.stop="$emit('share', nft)" />
+      <button
+        v-else
+        type="button"
+        class="share"
+        :aria-label="$t('common.copyMeta')"
+        data-testid="export"
+        @click.stop="$emit('share', nft)"
+      >
+        <Icon icon="export-nft" width="22px" height="22px" />
+      </button>
     </div>
   </FCorners>
 </template>
@@ -42,6 +51,7 @@ type Props = {
 };
 const route = useRoute();
 const props = defineProps<Props>();
+defineEmits<{ share: [nft: FearlessNft] }>();
 
 const routeParam = (value: string | string[] | undefined): string => (Array.isArray(value) ? value[0] ?? '' : value ?? '');
 
@@ -111,6 +121,9 @@ const onNavigate = () => {
 }
 
 .share {
+  border: 0;
+  color: inherit;
+  cursor: pointer;
   width: 42px;
   height: 42px;
   padding: 10px;

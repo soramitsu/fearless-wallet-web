@@ -20,6 +20,7 @@ const request = {
     assetId1: 'xor-group',
     assetId2: 'val-group',
     expectedFee: '0.01',
+    walletAddress: 'selected-sora-account',
     isExchangeB: false,
     isMobile: false,
     networkName: SORA_NETWORK_NAME,

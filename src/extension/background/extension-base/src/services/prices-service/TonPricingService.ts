@@ -42,8 +42,8 @@ export class TonPricingService {
 
         return prices;
       }, result);
-    } catch (error) {
-      console.warn('[TON] TON rates unavailable', error);
+    } catch {
+      console.warn('[TON] TON rates unavailable');
 
       return result;
     }

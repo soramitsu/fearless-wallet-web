@@ -22,10 +22,13 @@
           @click="openPicker('token')"
         />
 
-        <div v-if="address" class="receive-content">
+        <Alert v-if="address && !canReceive" role="status" data-testid="nexusReceiveUnavailable">
+          {{ checkingKey ? $t('nexusKey.checking') : $t('nexusKey.unavailable', { algorithm: nexusKey?.name ?? $t('nexusKey.title') }) }}
+        </Alert>
+        <div v-else-if="address" class="receive-content">
           <div class="address-wrapper">
             <div class="address-header">
-              <span>{{ $t('assets.walletAddress') }}</span>
+              <span>{{ $t('assets.walletAddress') }}<template v-if="nexusKey"> · {{ nexusKey.name }}</template></span>
 
               <span v-if="networkName" class="network-chip" data-testid="receiveNetworkChip">
                 {{ $t('assets.onNetwork', { network: networkName }) }}
@@ -48,7 +51,8 @@
             {{ $t(receiveSymbol ? 'assets.receiveSendUnavailable' : 'walletHome.picker.sendUnavailable', { symbol: receiveSymbol, network: networkName }) }}
           </Alert>
 
-          <QR class="qr" ref="qr" data-testid="qr" :showLogo="true" :width="200" :payload="address" />
+          <p v-if="nexusKey?.postQuantum">{{ $t('nexusKey.tooLarge') }}</p>
+          <QR v-else class="qr" data-testid="qr" :showLogo="true" :width="200" :payload="address" @ready="onQRReady" />
 
           <Alert v-if="networkName" class="network-warning" data-testid="receiveNetworkWarning">
             <span data-testid="receiveOnlyOnNetwork">
@@ -62,10 +66,10 @@
 
         <Alert v-else role="status">{{ $t('walletHome.picker.addressUnavailable', { network: networkName }) }}</Alert>
 
-        <Tooltip v-if="address" text="common.copied" target=".copy-icon" placement="bottom" trigger="click" />
+        <div v-if="exportStatus" role="status">{{ exportStatus }}</div>
       </div>
 
-      <div v-if="address" class="activity-buttons">
+      <div v-if="address && canReceive && !nexusKey?.postQuantum" class="activity-buttons">
         <BorderButton
           size="big"
           class="button"
@@ -73,6 +77,7 @@
           iconName="receive-white"
           data-testid="saveQR"
           :width="widthSaveBtn"
+          :disabled="!qrImage"
           @click="saveQR"
         />
 
@@ -84,10 +89,9 @@
           iconName="share"
           data-testid="copyQR"
           width="260px"
+          :disabled="!qrImage"
           @click="copyQR"
         />
-
-        <Tooltip :text="copyQRTooltip" target=".copy-qr" placement="bottom" trigger="click" />
       </div>
     </div>
 
@@ -107,9 +111,12 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
+import { createIrohaToriiWalletClient } from '@extension-base/services/iroha-torii-service';
 import { saveAs } from 'file-saver';
 import { getNativeAssetName } from '@extension-base/background/handlers/utils';
 import type { LegacyExposureStatus } from '@extension-base/services/legacy-exposure-service';
+import { allowsNexusKey, nexusAddressAlgorithm, nexusKeys } from '@/util/nexusKey';
+import { resolveCanonicalIrohaAddressNetwork } from '@/util/iroha';
 import BaseApi from '@/util/BaseApi';
 import { isSameString, setClipboard } from '@/helpers';
 import { findTransferAssetGroup } from '@/helpers/currencies';
@@ -131,10 +138,13 @@ export default defineComponent({
   },
   data() {
     return {
-      copyQRTooltip: {
-        text: 'common.copiedValue',
-        localeProps: { value: 'QR' },
-      },
+      approvedKeyAddress: '',
+      keyRequest: 0,
+      checkingKey: false,
+      qrExport: null as { payload: string; image: string } | null,
+      exportStatus: '',
+      exportRequest: 0,
+      exportTimer: undefined as number | undefined,
       networksStore: useNetworksStore(),
       accountsStore: useAccountsStore(),
       filterValue: '',
@@ -149,7 +159,16 @@ export default defineComponent({
       return !this.$route.params.assetId;
     },
     selectedAssetId(): string {
-      return this.pickedAssetId || String(this.$route.params.assetId ?? '');
+      if (this.pickedAssetId) return this.pickedAssetId;
+      const id = String(this.$route.params.assetId ?? '');
+      if (!id) return '';
+
+      // Older links carry an on-chain currency ID. Resolve it even before balances load,
+      // provided it names just one registry asset and does not shadow an exact ID.
+      const assets = this.selectedNetworkJson?.assets ?? [];
+      if (assets.some((asset) => asset.id === id)) return id;
+      const matches = assets.filter((asset) => asset.currencyId === id);
+      return matches.length === 1 ? matches[0].id : id;
     },
     receiveBalance() {
       const currency = findTransferAssetGroup(this.accountsStore.balances, this.selectedAssetId, this.selectedNetwork);
@@ -252,7 +271,7 @@ export default defineComponent({
         .flatMap(({ id, name, icon }) => {
           const network = isSameString(id, assetId) || isMember(id, name) ? this.networksStore.getNetwork(name) : undefined;
 
-          if (!network?.name || networkNames.has(network.name)) return [];
+          if (!network?.name || network.disabled || networkNames.has(network.name)) return [];
 
           networkNames.add(network.name);
 
@@ -263,39 +282,86 @@ export default defineComponent({
     address() {
       const wallet = this.accountsStore.selectedWallet;
       const network = this.selectedNetworkJson;
-      if (!wallet.address || !network) return '';
+      if (!wallet.address || !network?.name || network.disabled) return '';
 
-      if (BaseApi.isBitcoinNetwork(this.selectedNetwork)) {
+      const account = this.accountsStore.accounts.find(({ address }) => address === wallet.address);
+      const address = receiveAddressForNetwork(wallet, account, network);
+      if (address && BaseApi.isBitcoinNetwork(this.selectedNetwork)) {
         const balance = this.accountsStore.balances
           .flatMap(({ balances }) => balances)
-          .find(({ name }) => name.toLowerCase() === this.selectedNetwork.toLowerCase()) as
-          | { bitcoinNextReceiveAddress?: string }
+          .find((item) => item.address === wallet.address && isSameString(item.name, network.name)) as
+          | { bitcoinNextReceiveAddress?: string; bitcoinAddresses?: { change: number; index: number; address: string }[] }
           | undefined;
         const nextReceiveAddress = balance?.bitcoinNextReceiveAddress;
+        const first = balance?.bitcoinAddresses?.find(({ change, index }) => change === 0 && index === 0);
 
-        if (nextReceiveAddress && BaseApi.validateAddress(nextReceiveAddress, this.selectedNetwork)) {
+        if (first?.address === address && nextReceiveAddress && BaseApi.validateAddress(nextReceiveAddress, network.name)) {
           return nextReceiveAddress;
         }
       }
 
-      const account = this.accountsStore.accounts.find(({ address }) => address === wallet.address);
-      return receiveAddressForNetwork(wallet, account, network);
+      return address;
+    },
+    nexusAlgorithm() {
+      return this.selectedNetworkJson?.ecosystem === 'iroha' ? nexusAddressAlgorithm(this.address) : undefined;
+    },
+    nexusKey() {
+      return this.nexusAlgorithm && nexusKeys[this.nexusAlgorithm];
+    },
+    canReceive() {
+      if (this.selectedNetworkJson?.ecosystem !== 'iroha') return true;
+      return !!this.nexusAlgorithm && (this.nexusAlgorithm === 'ed25519' || this.approvedKeyAddress === this.address);
+    },
+    qrImage() {
+      return this.qrExport?.payload === this.address ? this.qrExport.image : '';
     },
     widthSaveBtn() {
       return IS_EXTENSION ? (this.showCopyBtn ? '260px' : '530px') : '100%';
     },
     showCopyBtn() {
-      return !window.navigator.userAgent.toLowerCase().includes('firefox');
+      return typeof navigator.clipboard?.write === 'function' && typeof ClipboardItem !== 'undefined' &&
+        (!ClipboardItem.supports || ClipboardItem.supports('image/png'));
     },
     isExposedWallet() {
       // A wallet from before the update from 3.0.x: its phrase may be known to someone else.
       return isLegacyExposedAddress(this.legacyExposure, this.accountsStore.selectedWallet.address);
     },
   },
+  watch: {
+    address() {
+      void this.checkKeySupport();
+      this.qrExport = null;
+      this.clearExportStatus();
+    },
+  },
+  beforeUnmount() {
+    this.keyRequest++;
+    this.clearExportStatus();
+  },
   mounted() {
+    void this.checkKeySupport();
     void this.loadLegacyExposure();
   },
   methods: {
+    async checkKeySupport() {
+      const request = ++this.keyRequest;
+      this.approvedKeyAddress = '';
+      this.checkingKey = false;
+      const algorithm = this.nexusAlgorithm;
+      if (!algorithm || algorithm === 'ed25519') return;
+      const address = this.address;
+      this.checkingKey = true;
+      try {
+        const network = resolveCanonicalIrohaAddressNetwork(this.selectedNetworkJson?.chainId);
+        const client = createIrohaToriiWalletClient(network, { timeoutMs: 6000 });
+        const [, capabilities] = await Promise.all([client.verifyNetwork(), client.getNodeCapabilities()]);
+        if (request === this.keyRequest && allowsNexusKey(capabilities.body, algorithm)) this.approvedKeyAddress = address;
+      } catch {
+        // An unverified network must never be advertised as a deposit destination.
+      } finally {
+        if (request === this.keyRequest) this.checkingKey = false;
+      }
+    },
     async loadLegacyExposure() {
       try {
         this.legacyExposure = await getLegacyExposureStatus();
@@ -324,31 +390,48 @@ export default defineComponent({
       this.selectedNetwork = value;
       this.picker = null;
     },
-    copyAddress() {
-      setClipboard(this.address);
+    onQRReady(payload: string, image: string) {
+      if (payload === this.address) this.qrExport = { payload, image };
     },
-    createBlob() {
-      const el = (this.$refs.qr as { $el: HTMLElement }).$el;
-          const imgQR = el.firstChild as Element;
-          const canvas = document.createElement('canvas');
-          const context = canvas.getContext('2d');
-
-          canvas.width = imgQR.clientWidth;
-          canvas.height = imgQR.clientHeight;
-
-          context?.drawImage(imgQR as CanvasImageSource, 0, 0);
-
-          return new Promise((resolve) => canvas.toBlob(resolve, 'image/png'));
+    clearExportStatus() {
+      window.clearTimeout(this.exportTimer);
+      this.exportStatus = '';
+      return ++this.exportRequest;
     },
-    copyQR() {
-      navigator.clipboard.write([
-            new ClipboardItem({
-              'image/png': this.createBlob() as Promise<Blob>,
-            }),
-          ]);
+    showExportStatus(request: number, message: string) {
+      if (request !== this.exportRequest) return;
+      this.exportStatus = message;
+      this.exportTimer = window.setTimeout(() => this.clearExportStatus(), 3000);
     },
-    async saveQR() {
-      saveAs((await this.createBlob()) as Blob, `${this.address}.png`);
+    async copyAddress() {
+      if (!this.address || !this.canReceive) return;
+      const request = this.clearExportStatus();
+      const copied = await setClipboard(this.address);
+      this.showExportStatus(request, this.$t(copied ? 'common.copied' : 'ux.retry'));
+    },
+    // Export the encoder's PNG, independent of the image element's load state or display dimensions.
+    qrBlob() {
+      const bytes = atob(this.qrImage.slice('data:image/png;base64,'.length));
+      return new Blob([Uint8Array.from(bytes, (byte) => byte.charCodeAt(0))], { type: 'image/png' });
+    },
+    async copyQR() {
+      if (!this.qrImage) return;
+      const request = this.clearExportStatus();
+      try {
+        await navigator.clipboard.write([new ClipboardItem({ 'image/png': this.qrBlob() })]);
+        this.showExportStatus(request, this.$t('common.copiedValue', { value: 'QR' }));
+      } catch {
+        this.showExportStatus(request, this.$t('ux.retry'));
+      }
+    },
+    saveQR() {
+      if (!this.qrImage) return;
+      const request = this.clearExportStatus();
+      try {
+        saveAs(this.qrBlob(), `${this.address}.png`);
+      } catch {
+        this.showExportStatus(request, this.$t('ux.retry'));
+      }
     },
   },
 });
@@ -435,6 +518,8 @@ export default defineComponent({
   overflow-wrap: anywhere;
   white-space: normal;
   user-select: all;
+  max-height: 12em;
+  overflow-y: auto;
   min-width: 0;
 }
 .receive-form .address-wrapper {

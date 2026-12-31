@@ -97,7 +97,7 @@ describe('a sent transfer', () => {
     wrapper.unmount();
   });
 
-  // Swaps, staking and pools answer only with their outcome, like a send; they get the seal and no sound.
+  // Swaps, staking and pools get the seal and no sound, even when no intermediate updates arrive.
   it.each([
     ['swap', 'makeSwap'],
     ['bond', 'makeStaking'],

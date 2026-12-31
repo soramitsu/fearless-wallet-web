@@ -9,6 +9,7 @@ import type { FWKeyringMeta } from '@/extension/background/extension-base/src/ty
 import AddWallet from '@/screens/addWallet/AddWallet.vue';
 import { addAccount } from '@/extension/messaging';
 import { WalletEcosystem } from '@/interfaces';
+import { deriveIrohaAddress } from '@/util/irohaKeyring';
 import { withUniversalWalletKeyringMeta } from '@/util/universalWalletKeyringMeta';
 import { createUniversalWalletRegistryNetworks } from '@/util/universalWalletRegistryNetworks';
 import { getIrohaChainAccounts } from '@/helpers/accounts';
@@ -41,6 +42,37 @@ describe('mnemonic restore across the import form and public account inventory',
   });
 
   afterEach(() => vi.unstubAllGlobals());
+
+  it.each(['secp256k1', 'ml-dsa', 'ml-dsa-87'] as const)('applies %s on phrase recovery to both Nexus networks only', async (algorithm) => {
+    const vector = vectors.vectors[0];
+    const wrapper = shallowMount(AddWallet, {
+      global: {
+        mocks: { $t: (key: string) => key, $route: { params: { type: 'import', walletEcosystem: 'substrate' } } },
+        stubs: { FButton: true, Icon: true, NotificationPopup: true, CircleButton: true },
+      },
+    });
+    await wrapper.setData({ step: 3, mnemonic: vector.mnemonic, nickname: 'Test' });
+    const picker = wrapper.findComponent({ name: 'NexusKeyChoice' });
+    expect(picker.props('restoring')).toBe(true);
+    expect(wrapper.text()).not.toContain('nexusKey.pathPassword');
+    await wrapper.setData({ derivationPaths: { substrate: { value: '///example' } } });
+    expect(wrapper.text()).toContain('nexusKey.pathPassword');
+    expect(wrapper.text()).not.toContain('///example');
+    await wrapper.setData({ derivationPaths: { substrate: { value: '' } } });
+    picker.vm.$emit('update:modelValue', algorithm);
+    vi.mocked(addAccount).mockResolvedValue('root');
+    await wrapper.vm.saveKeypairFromSeed();
+    const meta = vi.mocked(addAccount).mock.calls.at(-1)![2];
+    expect(meta.bitcoinAddress).toBe(vector.expected.bitcoin.mainnet.firstReceiveAddress);
+    expect(meta.tonAddress).toBe(vector.expected.ton.addressNonBounceable);
+    expect(meta.solanaAddress).toBe(vector.expected.solana.address);
+    const { mnemonic } = vector;
+    const wallet = { ...meta, address: 'root', isSubstrate: true, isTon: false, hasEthereum: true } as Wallet;
+    expect(getIrohaChainAccounts(useNetworksStore().allNetworks, wallet).map(({ address }) => address))
+      .toEqual((['taira', 'nexus'] as const).map((network) => deriveIrohaAddress({ mnemonic, algorithm, network }).address));
+    expect(fetch).not.toHaveBeenCalled();
+    wrapper.unmount();
+  });
 
   it.each(vectors.vectors)('restores $id into fresh keyrings with every reference address', async (vector) => {
     const expected = vector.expected;

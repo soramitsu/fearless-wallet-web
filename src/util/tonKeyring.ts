@@ -8,7 +8,8 @@ import * as tonWebMnemonic from 'tonweb-mnemonic';
 import { UNIVERSAL_WALLET_DERIVATION_PATHS } from '@/consts/universalWallet';
 import {
   bytesToHex,
-  deriveSlip10Ed25519Seed,
+  deriveSlip10Ed25519KeyPair,
+  takePublicKey,
   type Slip10Ed25519DerivationErrorCode,
 } from '@/util/slip10Ed25519';
 
@@ -34,11 +35,8 @@ type TonDerivedAccount = {
   addressBounceable: string;
   addressNonBounceable: string;
   derivationPath: string;
-  privateSeedHex: string;
   publicKey: Uint8Array;
   publicKeyHex: string;
-  secretKey: Uint8Array;
-  secretKeyHex: string;
   testnetNonBounceable: string;
   walletVersion: typeof TON_WALLET_VERSION;
   workchain: number;
@@ -62,24 +60,45 @@ export class TonKeyringError extends Error {
   }
 }
 
-export function deriveTonAccount({
+// Never encode private material as immutable hex. The signing caller owns one mutable key.
+function tonPairFromSeed(child: Uint8Array) {
+  const input = Buffer.from(child);
+  let pair: ReturnType<typeof keyPairFromSeed>;
+
+  try {
+    pair = keyPairFromSeed(input);
+  } finally {
+    input.fill(0);
+  }
+
+  try {
+    return { publicKey: Uint8Array.from(pair.publicKey), secretKey: Uint8Array.from(pair.secretKey) };
+  } finally {
+    pair.secretKey.fill(0);
+  }
+}
+
+export function deriveUniversalTonPair({
   mnemonic,
   passphrase = '',
   path = TON_DEFAULT_DERIVATION_PATH,
   workchain = TON_DEFAULT_WORKCHAIN,
-}: TonDerivationPayload): TonDerivedAccount {
+}: TonDerivationPayload) {
   const normalizedMnemonic = normalizeMnemonic(mnemonic);
 
   assertSupportedWorkchain(workchain);
 
-  const privateSeed = deriveSlip10Ed25519Seed(
+  return deriveSlip10Ed25519KeyPair(
     mnemonicToSeedSync(normalizedMnemonic, passphrase),
     path,
-    createTonPathError
+    createTonPathError,
+    tonPairFromSeed
   );
-  const { publicKey, secretKey } = keyPairFromSeed(Buffer.from(privateSeed));
-  const publicKeyBytes = Uint8Array.from(publicKey);
-  const secretKeyBytes = Uint8Array.from(secretKey);
+}
+
+export function deriveTonAccount(payload: TonDerivationPayload): TonDerivedAccount {
+  const { path = TON_DEFAULT_DERIVATION_PATH, workchain = TON_DEFAULT_WORKCHAIN } = payload;
+  const publicKeyBytes = takePublicKey(deriveUniversalTonPair(payload));
   const { address } = createTonWalletV4R2StateInit(publicKeyBytes, workchain);
   const addressBounceable = address.toString({ bounceable: true, testOnly: false, urlSafe: true });
   const addressNonBounceable = address.toString({ bounceable: false, testOnly: false, urlSafe: true });
@@ -89,11 +108,8 @@ export function deriveTonAccount({
     addressBounceable,
     addressNonBounceable,
     derivationPath: path,
-    privateSeedHex: bytesToHex(privateSeed),
     publicKey: publicKeyBytes,
     publicKeyHex: bytesToHex(publicKeyBytes),
-    secretKey: secretKeyBytes,
-    secretKeyHex: bytesToHex(secretKeyBytes),
     testnetNonBounceable: address.toString({ bounceable: false, testOnly: true, urlSafe: true }),
     walletVersion: TON_WALLET_VERSION,
     workchain,
@@ -111,30 +127,36 @@ export async function deriveCompatibleTonKeyPair(
   expectedPublicKey?: Uint8Array,
   password?: string
 ): Promise<{ publicKey: Uint8Array; secretKey: Uint8Array }> {
-  const matches = (publicKey: Uint8Array) => !expectedPublicKey ||
-    (publicKey.length === expectedPublicKey.length && publicKey.every((byte, index) => byte === expectedPublicKey[index]));
+  // A failed comparison also consumes the pair when a caller-supplied view throws.
+  const select = ({ publicKey, secretKey }: { publicKey: Uint8Array; secretKey: Uint8Array }) => {
+    let accepted = false;
+    try {
+      accepted = !expectedPublicKey ||
+        (publicKey.length === expectedPublicKey.length && publicKey.every((byte, index) => byte === expectedPublicKey[index]));
+      return accepted;
+    } finally {
+      if (!accepted) secretKey.fill(0);
+    }
+  };
   // A wrong-password decrypt can yield ''. tonweb's HMAC rejects an empty phrase with a
   // WebCrypto DataError, so answer as for any other phrase that is not this account's.
   if (!mnemonic.some(Boolean)) throw new TonKeyringError(expectedPublicKey ? 'account_key_mismatch' : 'invalid_mnemonic');
   if (!password && validateMnemonic(mnemonic.join(' '))) {
-    const universal = deriveTonAccount({ mnemonic: mnemonic.join(' ') });
-    if (matches(universal.publicKey)) return universal;
-    universal.secretKey.fill(0);
+    const universal = deriveUniversalTonPair({ mnemonic: mnemonic.join(' ') });
+    if (select(universal)) return universal;
   }
   let nativeTried = false;
   if (await tonWebMnemonic.validateMnemonic(mnemonic, password)) {
     nativeTried = true;
     const native = await tonWebMnemonic.mnemonicToKeyPair(mnemonic, password);
-    if (matches(native.publicKey)) return native;
-    native.secretKey.fill(0);
+    if (select(native)) return native;
   }
   // Fearless 3.0.1-3.0.5 applied tonweb's KDF to every accepted phrase, including BIP39
   // phrases that fail TON's own validity check. Existing accounts only, exact key match only:
   // the words are replayed exactly as stored because tonweb hashes words.join(' ').
   if (expectedPublicKey && !nativeTried) {
     const legacy = await tonWebMnemonic.mnemonicToKeyPair(mnemonic, password);
-    if (matches(legacy.publicKey)) return legacy;
-    legacy.secretKey.fill(0);
+    if (select(legacy)) return legacy;
   }
   throw new TonKeyringError(expectedPublicKey ? 'account_key_mismatch' : 'invalid_mnemonic');
 }
@@ -167,10 +189,7 @@ export type TonImportDerivation = (typeof TON_IMPORT_DERIVATIONS)[number];
 export type TonImportCandidate = {
   derivation: TonImportDerivation;
   address: string;
-  /** The text stored for this address: the tidied phrase, or for `as-typed` the text as typed. */
-  phrase: string;
   publicKey: Uint8Array;
-  secretKey: Uint8Array;
 };
 
 // The address the user picked on the import screen, and the derivation that opens it.
@@ -211,42 +230,33 @@ export async function deriveTonImportCandidates(text: string): Promise<TonImport
   if (!isBip39 && !isNative) return [];
 
   const candidates: TonImportCandidate[] = [];
-  const add = (
-    derivation: TonImportDerivation,
-    stored: string,
-    { publicKey, secretKey }: { publicKey: Uint8Array; secretKey: Uint8Array }
-  ) => {
+  const add = (derivation: TonImportDerivation, publicKey: Uint8Array) => {
     const address = toTonImportAddress(publicKey);
 
     if (!candidates.some((candidate) => candidate.address === address)) {
-      candidates.push({
-        derivation,
-        address,
-        phrase: stored,
-        publicKey: Uint8Array.from(publicKey),
-        secretKey: Uint8Array.from(secretKey),
-      });
+      candidates.push({ derivation, address, publicKey });
     }
   };
   const asTyped = tonImportTextAsTyped(text);
 
-  if (isBip39) add('universal', phrase, deriveTonAccount({ mnemonic: phrase }));
-  add(isNative ? 'native' : 'fearless-legacy', phrase, await tonWebMnemonic.mnemonicToKeyPair(words));
-  if (asTyped !== phrase) add('as-typed', asTyped, await tonWebMnemonic.mnemonicToKeyPair(asTyped.split(' ')));
+  if (isBip39) add('universal', deriveTonAccount({ mnemonic: phrase }).publicKey);
+  add(isNative ? 'native' : 'fearless-legacy', takePublicKey(await tonWebMnemonic.mnemonicToKeyPair(words)));
+  if (asTyped !== phrase) add('as-typed', takePublicKey(await tonWebMnemonic.mnemonicToKeyPair(asTyped.split(' '))));
 
   return candidates;
 }
 
-// The key for the address the user picked. Refuses a derivation the phrase does not have and an
+// The public key and storage phrase for the address the user picked. Refuses a derivation the phrase does not have and an
 // address the derivation does not open, so the account that is saved is the one that was shown.
-export async function deriveTonImportChoice(text: string, choice: TonImportChoice): Promise<TonImportCandidate> {
+export async function deriveTonImportChoice(text: string, choice: TonImportChoice) {
   const candidates = await deriveTonImportCandidates(text);
   const candidate = candidates.find(({ derivation }) => derivation === choice.derivation);
 
   if (!candidate) throw new TonKeyringError(candidates.length ? 'unsupported_ton_derivation' : 'invalid_mnemonic');
   if (candidate.address !== choice.address) throw new TonKeyringError('account_key_mismatch');
 
-  return candidate;
+  const phrase = candidate.derivation === 'as-typed' ? tonImportTextAsTyped(text) : normalizeTonImportPhrase(text);
+  return { ...candidate, phrase };
 }
 
 function toTonImportAddress(publicKey: Uint8Array): string {

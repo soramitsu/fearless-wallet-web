@@ -14,6 +14,18 @@ export function poolWithdrawal(marker: string, reserve: string, supply: string):
   if (total <= 0n || owned > total) throw new Error('Invalid pool share');
   return String(BigInt(codec(reserve)) * owned / (owned === total ? total : total + MIN_LIQUIDITY));
 }
+export function poolMarkerForPercent(available: string, percent: number): string {
+  if (!Number.isFinite(percent) || percent < 0 || percent > 100) throw new Error('Invalid withdrawal percentage');
+  return new FPNumber(codec(available)).mul(percent).div(100).toBigInt().toString();
+}
+
+export function poolWithdrawalMinimum(output: string, tolerance: string | number): bigint {
+  const factor = FPNumber.ONE.sub(slippageFactor(tolerance)).toCodecBigInt();
+  const units = BigInt(codec(output));
+  const minimum = units * factor / (10n ** 18n);
+  return units > 0n && minimum === 0n ? 1n : minimum;
+}
+
 export function poolMarkerForAmount(requested: string, reserve: string, supply: string, owned: string): string {
   const wanted = BigInt(codec(requested));
   const balance = BigInt(codec(reserve));
@@ -114,17 +126,23 @@ export class SoraPools {
     const minB = new FPNumber(y, second.decimals).mul(factor).toCodecString();
     await this.root.submit(this.root.api.tx.poolXYK.depositLiquidity(dex, first.address, second.address, amount(x, first.decimals), amount(y, second.decimals), minA, minB));
   }
-  async remove(a: Asset, b: Asset, liquidity: string, reserveA: string, reserveB: string, supply: string, tolerance: string | number): Promise<void> {
+  async remove(a: Asset, b: Asset, liquidity: string, reserveA: string, reserveB: string, supply: string, tolerance: string | number,
+    reviewedOutputs?: readonly [string, string]): Promise<void> {
     if (BigInt(codec(supply)) <= 0n) throw new Error('Pool supply is zero');
     const marker = BigInt(amount(liquidity));
     const total = BigInt(supply);
     if (marker > total) throw new Error('Withdrawal exceeds pool supply');
     // Divide last in integer space: a tiny share must not round to zero before
     // multiplication by the reserves, which would erase the slippage bound.
-    const scale = 10n ** 18n;
-    const factor = BigInt(FPNumber.ONE.sub(slippageFactor(tolerance)).toCodecString());
-    const minA = String(BigInt(poolWithdrawal(String(marker), reserveA, supply)) * factor / scale);
-    const minB = String(BigInt(poolWithdrawal(String(marker), reserveB, supply)) * factor / scale);
+    const minimum = (reserve: string, reviewed?: string) => {
+      const live = poolWithdrawal(String(marker), reserve, supply);
+      const floor = poolWithdrawalMinimum(reviewed ?? live, tolerance);
+      if (BigInt(live) < floor) throw new Error('The pool withdrawal quote changed');
+      const current = poolWithdrawalMinimum(live, tolerance);
+      return String(current > floor ? current : floor);
+    };
+    const minA = minimum(reserveA, reviewedOutputs?.[0]);
+    const minB = minimum(reserveB, reviewedOutputs?.[1]);
     const [first, second, x, y, dex] = this.arrange(a, b, minA, minB);
     await this.root.submit(this.root.api.tx.poolXYK.withdrawLiquidity(dex, first.address, second.address, amount(liquidity), x, y));
   }
@@ -160,7 +178,7 @@ export class SoraPools {
         (values) => [...values].map((value): DemeterPool => ({
           baseAsset: text(value.baseAsset), poolAsset: text(key.args[0]), rewardAsset: text(key.args[1]),
           multiplier: Number(value.multiplier), isCore: flag(value.isCore), isFarm: flag(value.isFarm), isRemoved: flag(value.isRemoved),
-          depositFee: decimal(value.depositFee).toNumber(),
+          depositFee: decimal(value.depositFee).toString(),
           totalTokensInPool: decimal(value.totalTokensInPool, flag(value.isFarm) ? 18 : precisions.get(text(key.args[0]))!),
           rewards: decimal(value.rewards, precisions.get(text(key.args[1]))!),
           rewardsToBeDistributed: decimal(value.rewardsToBeDistributed, precisions.get(text(key.args[1]))!),
@@ -181,8 +199,8 @@ export class SoraPools {
     },
     depositLiquidity: (value: string, pool: Asset, reward: Asset, base: Asset) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.deposit(base.address, pool.address, reward.address, true, amount(value))),
     withdrawLiquidity: (value: string, pool: Asset, reward: Asset, base: Asset) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.withdraw(base.address, pool.address, reward.address, amount(value), true)),
-    stake: (asset: Asset, reward: Asset, value: string) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.deposit(asset.address, asset.address, reward.address, false, amount(value, asset.decimals))),
-    unstake: (asset: Asset, reward: Asset, value: string) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.withdraw(asset.address, asset.address, reward.address, amount(value, asset.decimals), false)),
+    stake: (asset: Asset, reward: Asset, value: string, base: Asset = asset) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.deposit(base.address, asset.address, reward.address, false, amount(value, asset.decimals))),
+    unstake: (asset: Asset, reward: Asset, value: string, base: Asset = asset) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.withdraw(base.address, asset.address, reward.address, amount(value, asset.decimals), false)),
     getRewards: (farm: boolean, asset: Asset, reward: Asset, base?: Asset, _value?: string) => this.root.submit(this.root.api.tx.demeterFarmingPlatform.getRewards(base?.address ?? (farm ? XOR : asset.address), asset.address, reward.address, farm)),
   };
   locker = {

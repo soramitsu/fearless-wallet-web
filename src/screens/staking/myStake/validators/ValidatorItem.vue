@@ -4,10 +4,12 @@
       <Checkbox
         v-if="showCheckbox"
         :value="validator.isSelect"
+        :disabled="disabled"
         size="medium"
         label=""
         class="validator-checkbox"
         data-testid="validatorCheckbox"
+        @click.stop
         @change="onSelect"
       />
 
@@ -29,12 +31,11 @@
 <script lang="ts">
 import { defineComponent } from 'vue';
 
-import type { CustomEvent } from '@/interfaces';
-
 export default defineComponent({ name: 'ValidatorItem' ,
   props: {
     validator: { type: Object },
     showCheckbox: { default: true },
+    disabled: Boolean,
   },
   computed: {
     iconClasses() {
@@ -45,14 +46,8 @@ export default defineComponent({ name: 'ValidatorItem' ,
     },
   },
   methods: {
-    click(event: CustomEvent) {
-      if (
-            event.target?.classList.contains('el-checkbox__inner') ||
-            event.target?.classList.contains('el-checkbox__original')
-          )
-            return;
-
-          this.$emit('openValidatorInfo', this.validator);
+    click() {
+      this.$emit('openValidatorInfo', this.validator);
     },
     onSelect(value: boolean) {
       this.$emit('onSelect', value, this.validator.address);

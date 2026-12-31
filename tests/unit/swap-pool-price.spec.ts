@@ -37,6 +37,7 @@ import SwapForm from '@/screens/polkaswap/swap/SwapForm.vue';
 import SwapPreview from '@/screens/polkaswap/swap/SwapPreview.vue';
 import SwapInfo from '@/screens/polkaswap/swap/SwapInfo.vue';
 import PoolDetails from '@/screens/pools/PoolDetails.vue';
+import { getShareOfPool } from '@/extension/messaging';
 import PoolDescription from '@/screens/pools/PoolDescription.vue';
 import InputsForm from '@/screens/pools/InputsForm.vue';
 
@@ -221,6 +222,21 @@ describe('swap prices', () => {
     expect(wrapper.get('[data-testid="AtoBfiatPrice"]').text()).toBe('Price unavailable');
   });
 
+  it('retains the exact token amounts and network fee on the swap review', () => {
+    const wrapper = keep(mount(SwapPreview, {
+      props: {
+        sendAssetUP: 'XOR', receiveAssetUP: 'VAL', slippage: 0.5,
+        sendAmount: '9007199254740993.000000000000000001', receiveAmount: '0.000000000000000019',
+        fee: '0.000000000000000001',
+      },
+      global: { ...global(), stubs: { ...global().stubs, SwapInfo } },
+    }));
+
+    expect(wrapper.get('[data-testid="sendAmount"]').text()).toBe('9,007,199,254,740,993.000000000000000001 XOR');
+    expect(wrapper.get('[data-testid="receiveAmount"]').text()).toBe('0.000000000000000019 VAL');
+    expect(wrapper.get('[data-label="assets.networkFee"] b').text()).toBe('0.000000000000000001 XOR');
+  });
+
   it('shows the review with "Price unavailable" for the unpriced side and the fee as given', () => {
     const wrapper = keep(
       mount(SwapPreview, {
@@ -264,6 +280,7 @@ describe('pool prices', () => {
     asset1: first,
     asset2: second,
     isMyPool: false,
+    position: { supply: '1000', available: '500', reserveA: '20', reserveB: '40' },
     rewardAsset: 'PSWAP',
     tvl: '0',
     apy: '0',
@@ -284,6 +301,64 @@ describe('pool prices', () => {
     );
   }
 
+  it.each([['1', ''], ['0', '2'], ['10', '1'], ['1', '0.0000000000000000001']])(
+    'blocks an incomplete, unrepresentable or unfunded deposit of %s and %s', async (amount1, amount2) => {
+      const wrapper = details(pool(xor, umi));
+      await wrapper.setData({ step: 2, amount1, amount2, extrinsicType: 'addLiquidity' });
+      expect(wrapper.vm.confirmBtnDisabled).toBe(true);
+      wrapper.vm.supply();
+      expect(wrapper.vm.step).toBe(2);
+    }
+  );
+  it('displays the full deposit when the pool tokens are locked', () => {
+    const first = { ...xor, tokenBalance: '0', pooledBalance: '12' };
+    const second = { ...umi, tokenBalance: '0', pooledBalance: '6' };
+    const wrapper = details({ ...pool(first, second), isMyPool: true });
+    expect(wrapper.vm.asset1MyAmount).toBe('12');
+    expect(wrapper.vm.asset2MyAmount).toBe('6');
+  });
+
+  it('canonicalizes complete decimal inputs before freezing the review', async () => {
+    const wrapper = details(pool(xor, umi));
+    await wrapper.setData({ step: 2, amount1: '.5', amount2: '01', extrinsicType: 'addLiquidity' });
+    wrapper.vm.supply();
+    await flushPromises();
+    expect(wrapper.vm.step).toBe(3);
+    expect(wrapper.vm.review?.tx).toMatchObject({ amount1: '0.5', amount2: '1', walletAddress: 'alice' });
+  });
+  it('reserves the XOR fee on the second side and rechecks spending at confirmation', async () => {
+    const wrapper = details(pool(umi, xor));
+    await wrapper.setData({ step: 2, amount1: '2', amount2: '9.98', extrinsicType: 'addLiquidity' });
+    expect(wrapper.vm.confirmBtnDisabled).toBe(false);
+    wrapper.vm.supply();
+    expect(wrapper.vm.step).toBe(3);
+    (boundary.accounts.balances as TokenGroup[])[0].balances[0].transferable = '9.99';
+    await flushPromises();
+    wrapper.vm.supply();
+    expect(wrapper.vm.showConfirmationPasswordPopup).toBe(false);
+  });
+  it('clears a reviewed withdrawal when switching wallets', async () => {
+    const wrapper = details({ ...pool(xor, umi), isMyPool: true });
+    await wrapper.setData({ step: 2, amount1: '2', amount2: '4', isExchangeB: true, extrinsicType: 'removeLiquidity' });
+    wrapper.vm.supply();
+    wrapper.vm.supply();
+    expect(wrapper.vm.showConfirmationPasswordPopup).toBe(true);
+    expect(wrapper.vm.tx.walletAddress).toBe('alice');
+    boundary.accounts.selectedWallet = { address: 'bob' };
+    await flushPromises();
+    expect(wrapper.vm.showConfirmationPasswordPopup).toBe(false);
+    expect(wrapper.vm.step).toBe(4);
+    expect([wrapper.vm.amount1, wrapper.vm.amount2, wrapper.vm.isExchangeB]).toEqual(['', '', false]);
+  });
+  it('requires a new review after the fee changes', async () => {
+    const wrapper = details(pool(xor, umi));
+    await wrapper.setData({ step: 2, amount1: '1', amount2: '2', extrinsicType: 'addLiquidity' });
+    wrapper.vm.supply();
+    (boundary.networks.soraFees as Record<string, string>).AddLiquidity = '0.03';
+    await flushPromises();
+    expect(wrapper.vm.step).toBe(2);
+    expect(wrapper.vm.showConfirmationPasswordPopup).toBe(false);
+  });
   it('prices the pool review with each asset\'s trusted price, not "$ 0.00"', async () => {
     const wrapper = details(pool(xor, umi));
     await wrapper.setData({ step: 3, amount1: '2', amount2: '4', extrinsicType: 'addLiquidity' });
@@ -305,6 +380,39 @@ describe('pool prices', () => {
     expect(wrapper.getComponent(popup).props()).toMatchObject({ value: '', priceUnavailable: true });
   });
 
+  it('keeps the newer share when an earlier estimate resolves late and clears failed estimates', async () => {
+    let resolve!: (value: string) => void;
+    const request = vi.mocked(getShareOfPool);
+    request.mockReturnValueOnce(new Promise(done => { resolve = done; })).mockResolvedValueOnce('25');
+    const wrapper = keep(shallowMount(PoolDescription, {
+      props: { poolParams: pool(xor, umi), showAdditionalInfo: true, fee: '0.02', extrinsicType: 'removeLiquidity',
+        amount1: '2', amount2: '4', isExchangeB: false },
+      global: global(),
+    }));
+    const share = () => wrapper.get('[data-label="pools.yourPoolShare"] b').text();
+    expect(share()).toBe('—');
+    await wrapper.setProps({ isExchangeB: true });
+    await flushPromises();
+    expect(request).toHaveBeenLastCalledWith(expect.objectContaining({ isExchangeB: true }));
+    expect(share()).toBe('25%');
+    resolve('65');
+    await flushPromises();
+    expect(share()).toBe('25%');
+    request.mockRejectedValueOnce(new Error('offline'));
+    await wrapper.setProps({ amount2: '3' });
+    await flushPromises();
+    expect(share()).toBe('—');
+  });
+  it('shows the current share before requesting any action estimate', async () => {
+    const request = vi.mocked(getShareOfPool);
+    request.mockClear();
+    const wrapper = keep(shallowMount(PoolDescription, {
+      props: { poolParams: { ...pool(xor, umi), yourShare: '12.5' }, showAdditionalInfo: true, extrinsicType: '' },
+      global: global(),
+    }));
+    expect(wrapper.get('[data-label="pools.yourPoolShare"] b').text()).toBe('12.5%');
+    expect(request).not.toHaveBeenCalled();
+  });
   it('prices the pool inputs with the trusted decision', async () => {
     const [xorGroup, , umiGroup] = boundary.accounts.balances as TokenGroup[];
     const wrapper = keep(

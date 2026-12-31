@@ -90,6 +90,7 @@ describe('TON import: phrase validation', () => {
     expect(wrapper.vm.warningValueName).toBe('');
     expect(choiceShown(wrapper)).toBe(false);
     expect(wrapper.vm.step).toBe(3);
+    expect(wrapper.findComponent({ name: 'NexusKeyChoice' }).exists()).toBe(false);
 
     await finish(wrapper);
 
@@ -136,7 +137,7 @@ describe('TON import: phrase validation', () => {
 
     expect(mocks.save.mock.calls.at(-1)).toEqual([PHRASE, expect.anything(), expect.anything(), 'substrate', false]);
     // Without a ///password the Universal Wallet accounts use no passphrase.
-    expect(mocks.derive).toHaveBeenCalledWith(PHRASE, '', []);
+    expect(mocks.derive).toHaveBeenCalledExactlyOnceWith(PHRASE, '', [], 'ed25519');
     wrapper.unmount();
   });
 });
@@ -166,6 +167,7 @@ describe('TON import: address choice', () => {
     await wrapper.vm.proceed();
     expect(wrapper.vm.step).toBe(3);
     expect(choiceShown(wrapper)).toBe(false);
+    expect(wrapper.findComponent({ name: 'NexusKeyChoice' }).exists()).toBe(false);
     await finish(wrapper);
 
     expect(mocks.save).toHaveBeenCalledWith(PHRASE, expect.anything(), expect.objectContaining({ name: 'Restored TON' }), 'ton', {
@@ -196,8 +198,27 @@ describe('TON import: address choice', () => {
 
     expect(mocks.save.mock.calls.at(-1)![4]).toEqual({ derivation: 'universal', address: UNIVERSAL });
     // The universal key belongs to the phrase's Universal Wallet, as for a newly created wallet.
-    expect(mocks.derive).toHaveBeenCalledWith(PHRASE);
+    expect(mocks.derive).toHaveBeenCalledExactlyOnceWith(PHRASE, '', [], 'ed25519');
     expect(mocks.save.mock.calls.at(-1)![2]).toMatchObject({ walletEcosystem: 'ton', bitcoinAddress: 'bc1-fixture' });
+    wrapper.unmount();
+  });
+
+  it('keeps the selected universal TON address when a different Nexus key is restored', async () => {
+    mocks.candidates.mockResolvedValue(offline);
+    const wrapper = mountImport();
+
+    await enterPhrase(wrapper);
+    await wrapper.vm.proceed();
+    const picker = wrapper.getComponent({ name: 'NexusKeyChoice' });
+    expect(picker.props('restoring')).toBe(true);
+    picker.vm.$emit('update:modelValue', 'secp256k1');
+    await finish(wrapper);
+
+    expect(mocks.derive).toHaveBeenCalledExactlyOnceWith(PHRASE, '', [], 'secp256k1');
+    expect(mocks.save).toHaveBeenCalledExactlyOnceWith(PHRASE, expect.anything(), expect.objectContaining({ tonAddress: UNIVERSAL }), 'ton', {
+      derivation: 'universal',
+      address: UNIVERSAL,
+    });
     wrapper.unmount();
   });
 

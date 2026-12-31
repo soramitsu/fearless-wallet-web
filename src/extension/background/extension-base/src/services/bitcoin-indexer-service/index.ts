@@ -1,10 +1,11 @@
 import { UNIVERSAL_WALLET_BITCOIN_ESPLORA_ENDPOINTS } from '@/consts/universalWallet';
-import { isBitcoinAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
+import { bitcoinAddressKey, isBitcoinScanAddress, type BitcoinNetworkKind } from '@/util/bitcoin';
 import {
   EndpointFailover,
+  isRequestRefusal,
   isRetryableHttpStatus,
   parseRetryAfterMs,
-  withTimeout,
+  withRequestTimeout,
   type EndpointFailoverOptions,
 } from '@/util/endpointFailover';
 
@@ -59,12 +60,15 @@ type BitcoinEsploraTransaction = {
 type BitcoinFeeEstimates = Record<string, number>;
 
 type BitcoinTransactionQuery = {
+  /** Only confirmed transactions, from the newest one. */
+  confirmedOnly?: boolean;
   lastSeenTxid?: string | null;
   mempool?: boolean;
 };
 
 type BitcoinOutspend = {
   spent: boolean;
+  status?: BitcoinEsploraTxStatus;
   txid?: string;
 };
 
@@ -85,6 +89,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 20_000;
 // these rejections; for the sender they mean the transaction is out there.
 const ALREADY_KNOWN_BROADCAST =
   /txn-already-in-mempool|txn-already-known|already in block chain|outputs already in utxo set/iu;
+// bitcoind's verdict on the transaction, as Esplora passes it on. A 400 without one is the indexer's own failure, which
+// can come after its node took the transaction.
+const NODE_VERDICT = /RPC error/iu;
+// Verdicts that depend on the coins and the mempool of the node that answers. A second copy of the request (see
+// isRequestRefusal) can get one after another node, or this one before a block, took the first.
+const VERDICT_ON_NODE_STATE = /already|missing|spent|mempool|replacement/iu;
 
 class BitcoinIndexerError extends Error {
   constructor(
@@ -167,14 +177,14 @@ class BitcoinEsploraClient {
 
   async getTransactions(
     address: string,
-    { lastSeenTxid, mempool = false }: BitcoinTransactionQuery = {}
+    { confirmedOnly = false, lastSeenTxid, mempool = false }: BitcoinTransactionQuery = {}
   ): Promise<BitcoinEsploraTransaction[]> {
     const normalizedAddress = normalizeAddress(address, this.network);
     const path = mempool
       ? `/address/${normalizedAddress}/txs/mempool`
       : lastSeenTxid
         ? `/address/${normalizedAddress}/txs/chain/${normalizeTxid(lastSeenTxid)}`
-        : `/address/${normalizedAddress}/txs`;
+        : `/address/${normalizedAddress}/txs${confirmedOnly ? '/chain' : ''}`;
     const response = await this.requestJson(path);
 
     if (!Array.isArray(response)) throw new BitcoinIndexerError('invalid_transactions_response');
@@ -197,11 +207,21 @@ class BitcoinEsploraClient {
     }, {});
   }
 
-  /** `null` when no endpoint knows the transaction (Esplora answers 404). */
+  /**
+   * `null` when the service does not have the transaction (404). Its shorter
+   * route /tx/:txid/status cannot tell: it answers `{"confirmed":false}` for a
+   * transaction that does not exist.
+   */
   async getTransactionStatus(txid: string): Promise<BitcoinEsploraTxStatus | null> {
-    const response = await this.requestJson(`/tx/${normalizeTxid(txid)}/status`, { notFoundAsNull: true });
+    const requested = normalizeTxid(txid);
+    const response = await this.requestJson(`/tx/${requested}`, { notFoundAsNull: true });
 
-    return response === null ? null : normalizeStatus(response);
+    if (response === null) return null;
+
+    const transaction = normalizeTransaction(response);
+    if (transaction.txid !== requested) throw new BitcoinIndexerError('transaction_mismatch');
+
+    return transaction.status;
   }
 
   async getOutspend(txid: string, vout: number): Promise<BitcoinOutspend> {
@@ -213,7 +233,8 @@ class BitcoinEsploraClient {
 
     return {
       spent: response.spent,
-      txid: response.txid === undefined || response.txid === null ? undefined : normalizeTxid(String(response.txid)),
+      status: response.status == null ? undefined : normalizeStatus(response.status),
+      txid: response.txid == null ? undefined : normalizeTxid(requireString(response.txid, 'invalid_outspend_response')),
     };
   }
 
@@ -231,21 +252,25 @@ class BitcoinEsploraClient {
 
     for (const baseUrl of this.endpoints.endpoints) {
       assertCurrent?.();
-      let response: Response;
-      let text: string;
+      let reply: { response: Response; text: string };
 
       try {
-        response = await this.fetchWithTimeout(`${baseUrl}/tx`, {
-          body,
-          headers: { 'content-type': 'text/plain' },
-          method: 'POST',
+        reply = await this.withDeadline(async (signal) => {
+          const response = await this.fetchFn(`${baseUrl}/tx`, {
+            body,
+            headers: { 'content-type': 'text/plain' },
+            method: 'POST',
+            signal,
+          });
+          const text = await readBoundedText(response, MAX_BITCOIN_BROADCAST_RESPONSE_BYTES, 'bitcoin_broadcast_response_too_large');
+          return { response, text };
         });
-        text = await readBoundedText(response, MAX_BITCOIN_BROADCAST_RESPONSE_BYTES, 'bitcoin_broadcast_response_too_large');
       } catch {
         ambiguous = true;
         continue;
       }
 
+      const { response, text } = reply;
       if (response.ok) {
         try {
           return normalizeTxid(text.trim());
@@ -255,7 +280,10 @@ class BitcoinEsploraClient {
         }
       }
       if (expected && ALREADY_KNOWN_BROADCAST.test(text)) return expected;
-      if (isRetryableHttpStatus(response.status)) {
+      if (
+        isRetryableHttpStatus(response.status) ||
+        (!isRequestRefusal(response.status) && (!NODE_VERDICT.test(text) || VERDICT_ON_NODE_STATE.test(text)))
+      ) {
         ambiguous = true;
         continue;
       }
@@ -272,8 +300,8 @@ class BitcoinEsploraClient {
 
   private async requestJson(path: string, { notFoundAsNull = false } = {}): Promise<unknown> {
     return this.endpoints.run(
-      async (baseUrl) => {
-        const response = await this.fetchWithTimeout(`${baseUrl}${path}`);
+      (baseUrl) => this.withDeadline(async (signal) => {
+        const response = await this.fetchFn(`${baseUrl}${path}`, { signal });
 
         if (notFoundAsNull && response.status === 404) {
           await response.body?.cancel().catch(() => undefined);
@@ -292,7 +320,7 @@ class BitcoinEsploraClient {
         }
 
         return readJson(response);
-      },
+      }),
       {
         isRetryable: isRetryableIndexerError,
         retryAfterMs: (error) => (error instanceof BitcoinIndexerError ? error.retryAfterMs : undefined),
@@ -302,19 +330,19 @@ class BitcoinEsploraClient {
     });
   }
 
-  private fetchWithTimeout(input: string, init?: RequestInit): Promise<Response> {
-    return withTimeout(
-      init ? this.fetchFn(input, init) : this.fetchFn(input),
-      this.requestTimeoutMs,
-      () => new BitcoinIndexerError('bitcoin_indexer_timeout')
-    );
+  private withDeadline<T>(request: (signal: AbortSignal) => Promise<T>): Promise<T> {
+    return withRequestTimeout(request, this.requestTimeoutMs, () => new BitcoinIndexerError('bitcoin_indexer_timeout'));
   }
 }
 
+// A service that turns this client away says nothing about the address or transaction asked for.
+const READ_REFUSALS: ReadonlySet<number | undefined> = new Set([401, 402, 403, 451]);
+
+/** Reads only: the next indexer may answer. A broadcast decides by its own rules. */
 function isRetryableIndexerError(error: unknown): boolean {
   if (error instanceof BitcoinIndexerError) {
     // A proxy error page instead of JSON is an outage of that endpoint.
-    return isRetryableHttpStatus(error.status) || error.message === 'invalid_json' || error.message === 'bitcoin_indexer_timeout';
+    return isRetryableHttpStatus(error.status) || READ_REFUSALS.has(error.status) || error.message === 'invalid_json' || error.message === 'bitcoin_indexer_timeout';
   }
 
   // fetch rejects with TypeError on network failure.
@@ -346,9 +374,9 @@ function normalizeBaseUrl(baseUrl: string): string {
 }
 
 function normalizeAddress(address: string, network: BitcoinNetworkKind): string {
-  if (!isBitcoinAddress(address, network)) throw new BitcoinIndexerError('invalid_address');
+  if (!isBitcoinScanAddress(address, network)) throw new BitcoinIndexerError('invalid_address');
 
-  return encodeURIComponent(address.toLowerCase());
+  return encodeURIComponent(bitcoinAddressKey(address));
 }
 
 function normalizeTxid(txid: string): string {
@@ -367,7 +395,7 @@ function normalizeAddressResponse(response: unknown, requestedAddress: string): 
   if (!isRecord(response)) throw new BitcoinIndexerError('invalid_address_response');
 
   const address = requireString(response.address, 'invalid_address_response');
-  if (address.toLowerCase() !== requestedAddress.toLowerCase()) throw new BitcoinIndexerError('address_mismatch');
+  if (bitcoinAddressKey(address) !== bitcoinAddressKey(requestedAddress)) throw new BitcoinIndexerError('address_mismatch');
 
   return {
     address,

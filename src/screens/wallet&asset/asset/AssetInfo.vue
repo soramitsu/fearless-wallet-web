@@ -22,6 +22,10 @@
 
           <Shimmer v-if="showShimmers" height="14px" width="120px" />
 
+          <div v-else-if="emptySelection" class="asset__balance asset__balance--unpriced">
+            {{ $t('portfolioPage.noBalanceInView') }}
+          </div>
+
           <!-- A balance no provider could load is unknown, not zero. -->
           <div v-else-if="balanceUnavailable" class="asset__balance asset__balance--failed" data-testid="assetBalanceUnavailable">
             {{ $t('portfolioPage.balanceStatus.failed') }}
@@ -38,7 +42,7 @@
 
           <!-- Without a trusted price this says so, as the wallet's list does: never $0.00, which reads as worthless. -->
           <span
-            v-else-if="!balanceUnavailable"
+            v-else-if="hasAmount"
             class="asset__balance asset__balance--fiat"
             :class="{ 'asset__balance--unpriced': !hasPrice }"
             data-testid="fiatAssetBalance"
@@ -46,13 +50,11 @@
             {{ heldFiatBalanceString }}
           </span>
 
-          <div v-if="!balanceUnavailable" class="asset__locked" @click="toggleBalanceDetailsPopup">
+          <div v-if="hasAmount" class="asset__locked" @click="toggleBalanceDetailsPopup">
             <div class="asset__locked-content">
               <span class="asset__locked-title">{{ $t('assets.locked') }}</span>
 
-              <Shimmer v-if="showShimmers" height="14px" width="60px" />
-
-              <span v-else data-testid="lockedBalance">{{ lockedBalanceString }} </span>
+              <span data-testid="lockedBalance">{{ lockedBalanceString }} </span>
 
               <Icon icon="info" class="details-icon" data-testid="lockedDetails" />
             </div>
@@ -62,7 +64,7 @@
     </ContentForm>
 
     <BalanceDetailsPopup
-      v-if="showBalanceDetailsPopup"
+      v-if="showBalanceDetailsPopup && hasAmount"
       :network="pickedNetwork"
       :currency="currency"
       :assetPrice="price"
@@ -80,24 +82,23 @@
     />
 </template>
 <script lang="ts">
-import { defineComponent, type PropType } from 'vue';
+import { defineAsyncComponent, defineComponent, type PropType } from 'vue';
 
 
 import { APIItemState } from '@extension-base/api/types/networks';
 
-import { getSummaryHeldBalanceFilteredByActiveNetworks } from '@/helpers/currencies';
+import { getAssetBalanceTotals, getAssetPageBalances } from '@/helpers/currencies';
 import { formatDecimalString } from '@/helpers/numbers';
 import { FPNumber } from '@/sora/number';
-import { getSummaryLockedBalance, isNetworkGroup } from '@/helpers/common';
-import { isSameString } from '@/helpers';
+import { isNetworkGroup } from '@/helpers/common';
+import { previousFiatValue } from '@/portfolio/assetIdentity';
 import BalanceDetailsPopup from '@/screens/wallet&asset/BalanceDetailsPopup.vue';
-import AccountSettingsPopup from '@/screens/accounts/AccountSettingsPopup.vue';
 import { useAccountsStore } from '@/stores/accounts';
 
 export default defineComponent({ name: 'AssetInfo',
   components: {
     BalanceDetailsPopup,
-    AccountSettingsPopup,
+    AccountSettingsPopup: defineAsyncComponent(() => import('@/screens/accounts/AccountSettingsPopup.vue')),
   },
   props: {
     /**
@@ -115,7 +116,6 @@ export default defineComponent({ name: 'AssetInfo',
       accountsStore: useAccountsStore(),
       showBalanceDetailsPopup: false,
       showDetailsPopup: false,
-      heldAssetBalance: '0',
     };
   },
   computed: {
@@ -123,30 +123,34 @@ export default defineComponent({ name: 'AssetInfo',
       return this.$route.params.selectedNetwork;
     },
     pickedNetwork() {
-      return this.selectedAssetNetwork ?? this.accountsStore.selectedNetwork;
+      return this.selectedAssetNetwork || this.accountsStore.selectedNetwork;
+    },
+    pageBalances() {
+      return getAssetPageBalances(this.currency, this.pickedNetwork);
+    },
+    balanceTotals() {
+      return getAssetBalanceTotals(this.pageBalances.counted);
+    },
+    heldAssetBalance() {
+      return this.balanceTotals.total;
+    },
+    emptySelection() {
+      return Boolean(this.currency?.balances?.length) && !this.pageBalances.selected.length;
+    },
+    hasAmount() {
+      return !this.emptySelection && !this.showShimmers && !this.balanceUnavailable;
     },
     showShimmers() {
-      if (this.balanceFailed) return false;
+      if (this.emptySelection || this.balanceFailed) return false;
 
-      // Another network having loaded does not make this one's amount known.
-      const balances = this.shownBalances.length ? this.shownBalances : this.currency?.balances ?? [];
-
-      return !navigator.onLine || !balances.some(({ state }) => state === APIItemState.READY);
-    },
-    /** This asset's balances on the network on screen (on every network for a network group). */
-    shownBalances() {
-      const balances = this.currency?.balances ?? [];
-
-      return isNetworkGroup(this.pickedNetwork)
-        ? balances
-        : balances.filter(({ name }) => isSameString(name, this.pickedNetwork));
+      return !navigator.onLine || !this.pageBalances.selected.some(({ state }) => state === APIItemState.READY);
     },
     /** Nothing on screen loaded and the last update failed: that is said, not shown as a load that never ends. */
     balanceFailed() {
       return (
         navigator.onLine &&
-        !this.shownBalances.some(({ state }) => state === APIItemState.READY) &&
-        this.shownBalances.some(({ state }) => state === APIItemState.ERROR)
+        !this.pageBalances.selected.some(({ state }) => state === APIItemState.READY) &&
+        this.pageBalances.selected.some(({ state }) => state === APIItemState.ERROR)
       );
     },
     /**
@@ -157,7 +161,7 @@ export default defineComponent({ name: 'AssetInfo',
       if (!this.balanceFailed) return false;
       if (isNetworkGroup(this.pickedNetwork)) return true;
 
-      return this.shownBalances.every(({ transferable, total, free }) =>
+      return this.pageBalances.selected.every(({ transferable, total, free }) =>
         [transferable, total, free].every((value) => value === undefined || value === null)
       );
     },
@@ -176,7 +180,7 @@ export default defineComponent({ name: 'AssetInfo',
       return Number.isFinite(price) && price > 0;
     },
     hasPriceChange(): boolean {
-      return this.hasPrice && Number.isFinite(this.priceChange);
+      return this.hasAmount && this.hasPrice && Number.isFinite(this.priceChange) && this.priceChange > -1;
     },
     priceChange(): number {
       return Number(this.price?.priceChange ?? Number.NaN);
@@ -185,10 +189,9 @@ export default defineComponent({ name: 'AssetInfo',
       return this.$n(this.priceChange, 'percent');
     },
     fiatPriceChangeString() {
-      return `(${this.accountsStore.fiatSymbol}${this.$n(
-            Number(this.heldFiatBalance) * this.priceChange,
-            'price'
-          )})`;
+      const current = new FPNumber(this.heldFiatBalance);
+      const previous = previousFiatValue(current, new FPNumber(this.priceChange));
+      return `(${this.accountsStore.fiatSymbol}${this.$n(Number(current.sub(previous).toString()), 'price')})`;
     },
     changePriceClasses() {
       const classes = ['price-change'];
@@ -202,9 +205,7 @@ export default defineComponent({ name: 'AssetInfo',
       return `1 ${this.selectedAssetUpper} = ${this.accountsStore.fiatSymbol}${this.$n(Number(this.price?.price), 'price')}`;
     },
     lockedBalanceString() {
-      const lockedBalance = getSummaryLockedBalance(this.currency);
-
-          return `${this.$n(lockedBalance, 'decimal')} ${this.selectedAssetUpper}`;
+      return `${this.$n(Number(this.balanceTotals.totalLocked), 'decimal')} ${this.selectedAssetUpper}`;
     },
     // The amount and its value are what the portfolio list shows for this asset: the total, staked and locked funds
     // included, rounded down to 4 decimals with a nonzero amount never shown as 0. They used to show the transferable
@@ -237,19 +238,11 @@ export default defineComponent({ name: 'AssetInfo',
     },
   },
   watch: {
-    "pickedNetwork": 'heldAssetBalanceUpdate',
-    "currency": { handler: 'heldAssetBalanceUpdate', ...{ deep: true } },
-  },
-  mounted() {
-    this.heldAssetBalanceUpdate();
+    hasAmount(available: boolean) {
+      if (!available) this.showBalanceDetailsPopup = false;
+    },
   },
   methods: {
-    heldAssetBalanceUpdate() {
-      this.heldAssetBalance = getSummaryHeldBalanceFilteredByActiveNetworks(
-            this.currency,
-            this.pickedNetwork
-          );
-    },
     toggleBalanceDetailsPopup() {
       this.showBalanceDetailsPopup = !this.showBalanceDetailsPopup;
     },

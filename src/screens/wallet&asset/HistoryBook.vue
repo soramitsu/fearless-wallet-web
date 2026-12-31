@@ -19,7 +19,15 @@
                 </div>
               </div>
 
-              <Icon icon="plus-pink" class="plus" data-testid="setAddress" @click="openEditBook(address)" />
+              <button
+                type="button"
+                class="plus"
+                data-testid="setAddress"
+                :aria-label="$t('assets.createContact')"
+                @click.stop="openEditBook(address)"
+              >
+                <Icon icon="plus-pink" width="15px" height="15px" />
+              </button>
             </div>
           </template>
 
@@ -28,7 +36,7 @@
 
             <div
               v-for="{ name, address } in addressBook"
-              :key="name + address"
+              :key="JSON.stringify([name, address])"
               class="row"
               @click="setRecipient(address)"
             >
@@ -47,7 +55,17 @@
           </template>
         </template>
 
-        <div v-else data-testid="noHistory">{{ $t('assets.noHistory') }}</div>
+        <Loader v-else-if="loadingContacts || loadingHistory" />
+        <div v-else-if="!contactLoadFailed && !historyLoadFailed" data-testid="noHistory">{{ $t('assets.noHistory') }}</div>
+        <div v-if="historyLoadFailed" role="status">
+          {{ $t('assets.historyUnavailable') }}
+          <button type="button" data-testid="retryHistory" :disabled="loadingHistory" @click="loadHistory(true)">
+            {{ $t('ux.retry') }}
+          </button>
+        </div>
+        <button v-if="contactLoadFailed" type="button" data-testid="retryContacts" :disabled="loadingContacts" @click="loadContacts">
+          {{ $t('ux.retry') }}
+        </button>
       </div>
     </Scroll>
 
@@ -57,7 +75,7 @@
       width="100%"
       text="assets.createContact"
       data-testid="createContactBtn"
-      @click="openEditBook"
+      @click="openEditBook()"
     />
   </div>
 </template>
@@ -67,13 +85,16 @@ import { defineComponent } from 'vue';
 
 import { storage } from '@extension-base/stores/Storage';
 import { toSvg } from 'jdenticon';
-import BaseApi from '@/util/BaseApi';
-import { cut, isSameString, isSora } from '@/helpers/';
-import { getType } from '@/helpers/history';
-import { type SoraHistoryElement, TransactionType, type TonEvent } from '@/interfaces/history';
+import type { SoraHistoryElement, TonEvent } from '@/interfaces/history';
+import { usesEthereumAddress } from '@/helpers/addressNetwork';
+import { cut, isSameString, isSora, isTonNetwork } from '@/helpers/';
+import { addressKey, contactAddress, listedContactAddress } from '@/helpers/recipientAddress';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
 import { TON_ICON } from '@/consts/networks';
+import { withTimeout } from '@/util/endpointFailover';
+
+const HISTORY_TIMEOUT_MS = 30_000;
 
 type AddressBookEntry = {
   name: string;
@@ -92,6 +113,12 @@ export default defineComponent({ name: 'HistoryBook' ,
       accountsStore: useAccountsStore(),
       networksStore: useNetworksStore(),
       addressBook: {} as AddressBookMap,
+      loadingContacts: false,
+      contactLoadFailed: false,
+      loadingHistory: false,
+      historyLoadFailed: false,
+      historyRequest: 0,
+      balanceTimer: undefined as ReturnType<typeof setTimeout> | undefined,
       tonIcon: TON_ICON,
     };
   },
@@ -106,87 +133,160 @@ export default defineComponent({ name: 'HistoryBook' ,
       return this.networksStore.getNetwork(this.network)?.addressPrefix;
     },
     book(): AddressBookEntry[] {
-      const addresses = [...(this.addressBook.all ?? []), ...(this.addressBook[this.network ?? ''] ?? [])];
+      const network = this.network;
+      if (!network) return [];
 
-          return Array.from(new Set(addresses));
+      const contacts = new Map<string, AddressBookEntry>();
+      for (const [key, entries] of Object.entries(this.addressBook)) {
+        if (key !== 'all' && !isSameString(key, network)) continue;
+        if (!Array.isArray(entries)) continue;
+        for (const entry of entries) {
+          if (typeof entry?.name !== 'string' || !entry.name.trim()) continue;
+          const address = listedContactAddress(entry.address, network, this.isTonWallet, this.addressPrefix);
+          if (!address) continue;
+          const name = entry.name.trim();
+          const id = JSON.stringify([name, addressKey(address)]);
+          // Network-specific preferences (e.g. TON bounceability) take priority over shared contacts.
+          if (key !== 'all' || !contacts.has(id)) contacts.set(id, { name, address });
+        }
+      }
+      return Array.from(contacts.values());
     },
     isTonWallet() {
-      return this.accountsStore.selectedWallet.isTon;
+      return this.accountsStore.selectedWallet.isTon || isTonNetwork(this.network ?? '');
     },
-    addressByConditions(): string[] {
-      if (!this.network) return [];
-
-          const history = this.networksStore.getHistory(this.assetId, this.network.toLowerCase());
-
-          if (!history) return [];
-
-          if (isSora(this.network)) {
-            return (history.nodes as unknown as SoraHistoryElement[]).flatMap((item) => {
-              if (item.method !== 'transfer') return [];
-
-              return BaseApi.encodeAddress(item.data?.to ?? '', this.addressPrefix) ?? [];
-            });
-          }
-
-          if (this.isTonWallet) {
-            return (history.nodes as unknown as TonEvent[]).flatMap((item) => item.to ?? []);
-          }
-
-          return history?.nodes.flatMap((item) => {
-            if (getType(item) !== TransactionType.transfer) return [];
-
-            return BaseApi.encodeAddress(item.transfer?.to ?? '', this.addressPrefix) ?? [];
-          });
+    historyTarget() {
+      const chain = this.network && this.networksStore.getNetwork(this.network)?.chainId;
+      return JSON.stringify([this.network, chain, this.assetId, this.accountsStore.selectedWallet.address, this.accountsStore.isBalanceLoading]);
+    },
+    history() {
+      if (!this.network || !this.assetId) return;
+      return this.networksStore.getHistory(this.assetId, this.network.toLowerCase());
     },
     historyAddresses(): string[] {
-      return Array.from(new Set(this.addressByConditions as string[]))
-            .filter(
-              (address) =>
-                !this.book.some(({ address: addressFromBook }) => {
-                  if (this.isTonWallet) {
-                    return isSameString(address, addressFromBook);
-                  }
+      const network = this.network;
+      const nodes = this.history?.nodes;
+      if (!network || !Array.isArray(nodes)) return [];
+      const seen = new Set(this.book.map(({ address }) => addressKey(address)));
+      const recent: string[] = [];
+      const normalize = (value?: string) => value ? contactAddress(value, network, this.isTonWallet, this.addressPrefix) : '';
+      const add = (to?: string, sender?: string, owner?: string) => {
+        const address = normalize(to);
+        const key = addressKey(address);
+        if (!address || seen.has(key)) return;
+        const from = normalize(sender);
+        if (!from || key === addressKey(from)) return;
+        if (owner && addressKey(normalize(owner)) !== addressKey(from)) return;
+        seen.add(key);
+        recent.push(address);
+      };
 
-                  return isSameString(BaseApi.encodeAddress(address), BaseApi.encodeAddress(addressFromBook));
-                })
-            )
-            .slice(0, 11);
+      const wallet = this.accountsStore.selectedWallet;
+      const fallback = usesEthereumAddress(network) ? wallet.ethereumAddress : wallet.address;
+      const provider = this.networksStore.getNetwork(network)?.externalApi?.history?.type;
+      const sora = isSora(network) || provider === 'sora' || provider === 'soraSubquery';
+      for (const row of nodes) {
+        if (!row || row.success === false || row.success === null) continue;
+        if (this.isTonWallet) {
+          const item = row as unknown as TonEvent;
+          if (item.method === 'transfer' && item.isOutEvent && item.success) add(item.to, item.from);
+        } else if (sora) {
+          const item = row as unknown as SoraHistoryElement;
+          if (item.method !== 'transfer' || item.execution?.success === false) continue;
+          const owner = item.address || fallback;
+          add(item.data?.to ?? item.dataTo, item.data?.from ?? item.dataFrom ?? owner, owner);
+        } else {
+          // GiantSquid omits the owner. SubQuery can report success on the extrinsic alone.
+          if (row.extrinsic?.success === false || row.extrinsic?.success === null) continue;
+          const owner = row.address || fallback;
+          if (owner) add(row.transfer?.to, row.transfer?.from, owner);
+        }
+        if (recent.length === 11) break;
+      }
+      return recent;
     },
     splitAddressBook() {
-      const sortedAddressBook = [...this.book].sort(({ name: name1 }, { name: name2 }) => name1.localeCompare(name2));
-
-          const splitObj = sortedAddressBook.reduce((result, { address, name }) => {
-            const firstChar = name[0].toUpperCase();
-            const addressByNetwork = BaseApi.encodeAddress(address, this.addressPrefix);
-
-            if (result[firstChar]) result[firstChar].push({ name, address: addressByNetwork });
-            else result[firstChar] = [{ name, address: addressByNetwork }];
-
-            return result;
-          }, {} as AddressBookMap);
-
-          return Object.entries(splitObj);
+      const sorted: AddressBookEntry[] = [...this.book].sort((a, b) => a.name.localeCompare(b.name));
+      const groups: AddressBookMap = {};
+      for (const entry of sorted) {
+        const key = Array.from(entry.name)[0].toUpperCase();
+        (groups[key] ??= []).push(entry);
+      }
+      return Object.entries(groups);
     },
   },
   watch: {
-    "assetId": 'networkWatcher',
-    "selectedNetwork": 'networkWatcher',
+    historyTarget: { immediate: true, handler() { void this.loadHistory(); } },
+    history(page) {
+      // A slow provider may still deliver its page after the deadline.
+      if (page && !page.stale) this.historyLoadFailed = false;
+    },
   },
-  async mounted() {
-    this.loadHistory();
-
-        const { addressBook } = await storage.get(['addressBook']);
-
-        this.addressBook = addressBook;
+  beforeUnmount() {
+    this.historyRequest++;
+    clearTimeout(this.balanceTimer);
+  },
+  mounted() {
+    void this.loadContacts();
   },
   methods: {
-    networkWatcher() {
-      this.loadHistory();
+    async loadContacts() {
+      if (this.loadingContacts) return;
+      this.loadingContacts = true;
+      try {
+        const { addressBook } = await storage.get(['addressBook']);
+        this.addressBook = addressBook ?? {};
+        this.contactLoadFailed = false;
+      } catch {
+        this.contactLoadFailed = true;
+      } finally {
+        this.loadingContacts = false;
+      }
     },
-    loadHistory() {
-      if (this.historyAddresses.length !== 0) return;
-
-          this.networksStore.fetchHistory({ networkName: this.network, assetId: this.assetId });
+    async loadHistory(retry = false) {
+      if (retry && this.loadingHistory) return;
+      const request = ++this.historyRequest;
+      clearTimeout(this.balanceTimer);
+      if (!retry) this.historyLoadFailed = false;
+      this.loadingHistory = false;
+      if (!this.network || !this.assetId) return;
+      const cached = this.history;
+      if (!retry && cached && !cached.stale && cached.timestamp + 30_000 > Date.now()) return;
+      this.loadingHistory = true;
+      if (this.accountsStore.isBalanceLoading) {
+        // Only the matching balance snapshot can start history via historyTarget.
+        const unavailable = () => {
+          if (request !== this.historyRequest) return;
+          clearTimeout(this.balanceTimer);
+          this.loadingHistory = false;
+          this.historyLoadFailed = true;
+        };
+        this.balanceTimer = setTimeout(unavailable, HISTORY_TIMEOUT_MS);
+        if (retry) {
+          try {
+            const { refreshWalletBalances } = await import('@/extension/messaging/balance');
+            if (request === this.historyRequest && !(await refreshWalletBalances())) unavailable();
+          } catch {
+            unavailable();
+          }
+        }
+        return;
+      }
+      let failed = false;
+      try {
+        const result = await withTimeout(
+          this.networksStore.fetchHistory({ networkName: this.network, assetId: this.assetId }),
+          HISTORY_TIMEOUT_MS, () => new Error('History refresh timed out')
+        );
+        failed = result === false;
+      } catch {
+        failed = true;
+      } finally {
+        if (request === this.historyRequest) {
+          this.loadingHistory = false;
+          this.historyLoadFailed = failed && (this.history === cached || !!this.history?.stale);
+        }
+      }
     },
     getJdenticon(address: string) {
       return toSvg(address, 24);
@@ -196,7 +296,7 @@ export default defineComponent({ name: 'HistoryBook' ,
     },
     setRecipient(address: string) {
       this.$emit('setRecipient', address);
-          this.$emit('toggleHistoryBookVisibility');
+      this.$emit('toggleHistoryBookVisibility');
     },
     openEditBook(address: string = '') {
       this.$emit('toggleEditBook', address);
@@ -236,8 +336,12 @@ export default defineComponent({ name: 'HistoryBook' ,
       }
 
       .plus {
-        width: 15px;
-        height: 15px;
+        display: grid;
+        place-items: center;
+        width: 44px;
+        height: 44px;
+        background: transparent;
+        border: 0;
         cursor: pointer;
         opacity: 0.9;
 

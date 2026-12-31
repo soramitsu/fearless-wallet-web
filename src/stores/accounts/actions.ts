@@ -1,3 +1,4 @@
+import { markRaw } from 'vue';
 import type { SetAssetPreference, SetAssetPreferences, SetAutoSelectNode, SetAccountsProps } from './types';
 import type { AccountJson, BalanceJson } from '@extension-base/background/types/types';
 import type { AccountStore } from '@/stores/accounts';
@@ -31,8 +32,12 @@ type Actions = {
 
 export const actions: Actions = {
   setSelectedWallet(account) {
-    if (account?.address !== this.selectedWallet.address) {
-      this.setIsBalanceLoading(true);
+    const changed = (account?.address ?? '') !== this.selectedWallet.address;
+    if (changed) {
+      this.balances = [];
+      this.networkScanStates = {};
+      this.discoveryProgress = null;
+      this.setIsBalanceLoading(!!account?.address);
       this.balanceLoadStartedAt = Date.now();
     }
 
@@ -42,6 +47,7 @@ export const actions: Actions = {
       bitcoinAddress: account?.bitcoinAddress,
       bitcoinTestnetAddress: account?.bitcoinTestnetAddress,
       solanaAddress: account?.solanaAddress,
+      tonAddress: account?.tonAddress,
       irohaAddress: account?.irohaAddress,
       irohaPublicKeyHex: account?.irohaPublicKeyHex,
       walletEcosystem: account?.walletEcosystem,
@@ -55,14 +61,31 @@ export const actions: Actions = {
       isTon: account?.walletEcosystem === WalletEcosystem.Ton,
       hasEthereum: account?.ethereumAddress !== '',
     };
+
+    if (changed) {
+      const pending = this.pendingBalance;
+      this.pendingBalance = null;
+      if (pending && pending.accountAddress === account?.address) this.setBalance(pending);
+    }
   },
 
   setAvailableNfts(nfts) {
     this.availableNfts = { ...this.availableNfts, ...nfts };
   },
 
-  setBalance({ details, scanStates, discovery }) {
-    this.balances = details;
+  setBalance(snapshot) {
+    const { accountAddress, details, scanStates, discovery } = snapshot;
+    if (accountAddress !== undefined && accountAddress !== this.selectedWallet.address) {
+      // The balance subscription can publish before the account selection arrives.
+      // Keep one snapshot for the next selection, without changing the visible wallet.
+      this.pendingBalance = accountAddress ? markRaw(snapshot) : null;
+      return;
+    }
+    this.setIsBalanceLoading(false);
+    // Each message replaces the whole list, and nothing in the popup changes a balance in place, so the list is kept as
+    // it arrived instead of deeply reactive. Proxied, the portfolio's computeds tracked every balance field they read
+    // (~8,200 dependencies per message for the registry's 328 assets, ~2,700 now) and spent ~20% more CPU on it.
+    this.balances = Array.isArray(details) ? markRaw(details) : details;
     if (scanStates) this.networkScanStates = scanStates;
     if (discovery) this.discoveryProgress = discovery;
   },

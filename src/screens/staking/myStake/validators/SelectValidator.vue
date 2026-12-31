@@ -42,6 +42,7 @@
               v-for="validator in filteredValidators"
               :key="validator.address"
               :validator="validator"
+              :disabled="!validator.isSelect && selectedQuantity >= maxNominations"
               @onSelect="onSelect"
               @openValidatorInfo="openValidatorInfo"
             />
@@ -58,6 +59,7 @@
 import { defineComponent } from 'vue';
 
 import type { FWValidatorInfoFull } from '@extension-base/services/staking-service/types';
+import { recommendedValidatorAddresses } from '@/helpers/staking';
 import ValidatorItem from '@/screens/staking/myStake/validators/ValidatorItem.vue';
 import ValidatorInfo from '@/screens/staking/myStake/validators/ValidatorInfo.vue';
 
@@ -77,7 +79,7 @@ export default defineComponent({ name: 'SelectValidator',
     maxNominations: { type: Number },
     stakingNetwork: { type: Object },
     stakingCurrency: { type: Object },
-    selectedValidator: { type: Object },
+    selectedValidator: { type: Object, default: null },
   },
   data() {
     return {
@@ -109,12 +111,15 @@ export default defineComponent({ name: 'SelectValidator',
       return this.filteredValidators.length !== 0;
     },
     sortedValidators() {
-      if (this.step === 4) return this.validators;
-
-          if (this.sortByApy)
-            return [...this.filteredValidatorsBySettings].sort(({ apy: apy1 }, { apy: apy2 }) => +apy2 - +apy1);
-
-          return this.filteredValidatorsBySettings;
+      if (this.step === 4) {
+        // Keep the suggestion list stable when a user unchecks one of its rows.
+        const candidates = this.validators as FWValidatorInfoFull[];
+        const byAddress = new Map(candidates.map((validator) => [validator.address, validator]));
+        const suggested = recommendedValidatorAddresses(candidates, this.maxNominations);
+        return Array.from(suggested, (address) => byAddress.get(address)!);
+      }
+      if (this.sortByApy) return [...this.filteredValidatorsBySettings].sort((left, right) => +right.apy - +left.apy);
+      return this.filteredValidatorsBySettings;
     },
     filteredValidators() {
       if (this.step === 4) return this.sortedValidators;

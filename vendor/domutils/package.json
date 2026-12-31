@@ -1,0 +1,26 @@
+{
+  "name": "domutils",
+  "version": "4.1.2",
+  "private": true,
+  "description": "Fearless wrapper of domutils 4.1.2 that keeps the node checks which domutils 3 re-exported from domhandler",
+  "main": "index.cjs",
+  "types": "index.d.ts",
+  "exports": {
+    ".": {
+      "import": {
+        "types": "./index.d.ts",
+        "default": "./index.mjs"
+      },
+      "require": {
+        "types": "./index.d.ts",
+        "default": "./index.cjs"
+      }
+    },
+    "./package.json": "./package.json"
+  },
+  "dependencies": {
+    "domhandler": "6.0.1",
+    "domutils-upstream": "npm:domutils@4.1.2"
+  },
+  "license": "Apache-2.0"
+}

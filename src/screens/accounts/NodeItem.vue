@@ -2,7 +2,7 @@
   <div :class="nodeItemClasses" data-testid="nodeItem" @click="changeNode">
     <div>
       <div class="name" data-testid="nodeName">{{ name }}</div>
-      <div class="url" data-testid="nodeUrl">{{ url }}</div>
+      <div class="url" data-testid="nodeUrl">{{ shownUrl }}</div>
     </div>
 
     <CircleButton
@@ -20,6 +20,7 @@
 import { defineComponent } from 'vue';
 
 import type { CustomEvent } from '@/interfaces';
+import { nodeUrlLabel } from '@/helpers/nodeUrl';
 
 export default defineComponent({ name: 'NodeItem' ,
   props: {
@@ -35,6 +36,10 @@ export default defineComponent({ name: 'NodeItem' ,
     };
   },
   computed: {
+    // The form in which the user edits the node still shows all of its URL.
+    shownUrl() {
+      return this.isCustomNode ? nodeUrlLabel(this.url ?? '') : this.url;
+    },
     nodeItemClasses() {
       return [
             'node-item',

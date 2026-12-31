@@ -48,6 +48,8 @@ function mockDiscoveryClient(usedIndexes: number[]): BitcoinDiscoveryClient {
   };
 }
 
+declare const __FEARLESS_TEST_BUDGET__: number;
+
 describe('Bitcoin receive address discovery', () => {
   it('scans until the configured unused gap after the last used receive address', async () => {
     const client = mockDiscoveryClient([0, 2]);
@@ -130,7 +132,7 @@ describe('Bitcoin receive address discovery', () => {
 
     expect(result.gapLimit).toBe(UNIVERSAL_WALLET_BITCOIN_NETWORKS.mainnet.defaultGapLimit);
     expect(client.getAddress).toHaveBeenCalledTimes(UNIVERSAL_WALLET_BITCOIN_NETWORKS.mainnet.defaultGapLimit);
-  }, 15_000);
+  }, Math.max(15_000, __FEARLESS_TEST_BUDGET__));
 
   it('derives testnet receive addresses when scanning testnet', async () => {
     const client: BitcoinDiscoveryClient = {

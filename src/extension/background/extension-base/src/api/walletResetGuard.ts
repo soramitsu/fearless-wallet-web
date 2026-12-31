@@ -2,6 +2,15 @@ import type State from '@extension-base/background/handlers/State';
 
 export class WalletResetContextChanged extends Error {
   constructor() { super('Wallet changed during transfer. Start again after unlocking.'); }
+
+  static is(error: unknown): boolean {
+    try {
+      return error instanceof WalletResetContextChanged;
+    } catch {
+      // A revoked proxy can throw even while inspecting its prototype.
+      return false;
+    }
+  }
 }
 
 /** Capture before the first await or secret read. A reset, lock, or new

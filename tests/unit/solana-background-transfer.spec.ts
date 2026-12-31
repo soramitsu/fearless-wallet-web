@@ -3,6 +3,7 @@ import {
   ASSOCIATED_TOKEN_PROGRAM_ADDRESS,
   SPL_TOKEN_PROGRAM_ADDRESS,
   SYSTEM_PROGRAM_ADDRESS,
+  TOKEN_2022_PROGRAM_ADDRESS,
   createSolanaSplTokenTransferTransaction,
   createSolanaSystemTransferTransaction,
   deriveAssociatedTokenAddress,
@@ -24,6 +25,7 @@ import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
 import * as solanaTransaction from '@/util/solanaTransaction';
 import { WalletEcosystem } from '@/interfaces';
+import { getTransferErrorLocaleKey } from '@/helpers/transferErrors';
 import { getSolanaSerializedMessageBase64, parseSolanaSerializedTransaction } from '@/util/solanaTransaction';
 
 const mnemonic = vectors.vectors[0].mnemonic;
@@ -160,6 +162,22 @@ function createClient({
 } = {}): SolanaTransferClient {
   return {
     getAccountInfo: vi.fn(async (address: string) => (accounts[address] ?? null) as never),
+    getMultipleAccounts: vi.fn(async (addresses: string[]) => {
+      const live: Record<string, unknown> = {
+        [tokenMint]: {
+          ...SYSTEM_ACCOUNT, owner: SPL_TOKEN_PROGRAM_ADDRESS, space: 82,
+          data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } },
+        },
+        [sourceTokenAccount]: {
+          ...SYSTEM_ACCOUNT, owner: SPL_TOKEN_PROGRAM_ADDRESS, space: 165,
+          data: { parsed: { type: 'account', info: {
+            mint: tokenMint, owner: solanaAddress, state: 'initialized', tokenAmount: { decimals: 6, amount: '100000000' },
+          } } },
+        },
+        ...accounts,
+      };
+      return addresses.map(address => (live[address] ?? null) as never);
+    }),
     getBalance: vi.fn(async () => balanceLamports),
     getFeeForMessage: vi.fn(async () => ({ context: { slot: 124 }, value: feeLamports })),
     getLatestBlockhash: vi.fn(async () => ({
@@ -187,6 +205,7 @@ const memoryPendingStore = () => {
 
   return {
     list: vi.fn(async () => records as never[]),
+    refuse: vi.fn(async () => {}),
     remove: vi.fn(async (signatures: string[]) => {
       records = records.filter(({ signature }) => !signatures.includes(signature));
     }),
@@ -347,10 +366,8 @@ describe('background Solana transfer adapter', () => {
     expect(getSolanaRpcUrls(mainnet)).toEqual([
       'https://provider.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrls(devnet)).toEqual(['https://node.solana.example', 'https://api.devnet.solana.com']);
     expect(getSolanaRpcUrls(mainnet).some((url) => url.includes('si.soramitsu.io'))).toBe(false);
@@ -372,10 +389,8 @@ describe('background Solana transfer adapter', () => {
       chosen,
       'https://first.solana.example',
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     expect(getSolanaRpcUrl(stored)).toBe(chosen);
   });
@@ -390,10 +405,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(deleted)).toEqual([
       'https://node.solana.example',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
     // A registry node the user picked is listed, so it is still tried first.
     expect(getSolanaRpcUrls(registry)[0]).toBe('https://node.solana.example');
@@ -412,10 +425,8 @@ describe('background Solana transfer adapter', () => {
 
     expect(getSolanaRpcUrls(network)).toEqual([
       'http://localhost:8899',
-      'https://api.mainnet-beta.solana.com',
       'https://solana-rpc.publicnode.com',
       'https://public.rpc.solanavibestation.com',
-      'https://solana.drpc.org',
     ]);
   });
 
@@ -535,7 +546,10 @@ describe('background Solana transfer adapter', () => {
       accounts: {
         [recipient]: SYSTEM_ACCOUNT,
         [recipientTokenAccount]: {
-          data: { parsed: { info: { mint: tokenMint, owner: recipient, state: 'initialized' }, type: 'account' } },
+          data: { parsed: { info: {
+            mint: tokenMint, owner: recipient, state: 'initialized', tokenAmount: { decimals: 6, amount: '0' },
+          }, type: 'account' } },
+          space: 165,
           executable: false,
           lamports: 2_039_280,
           owner: SPL_TOKEN_PROGRAM_ADDRESS,
@@ -594,13 +608,139 @@ describe('background Solana transfer adapter', () => {
     });
   });
 
+  it('revalidates a plain Token-2022 mint and account, then signs TransferChecked with the correct rent and program', async () => {
+    const owner = TOKEN_2022_PROGRAM_ADDRESS;
+    const state = createState({ tokenBalance: standardSolanaTokenBalance({ solanaTokenProgram: 'token-2022', solanaTokenProgramId: owner }) });
+    const mint = { ...SYSTEM_ACCOUNT, owner, space: 82, data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true } } } };
+    const info = { mint: tokenMint, owner: solanaAddress, state: 'initialized', tokenAmount: { decimals: 6, amount: '100000000' },
+      extensions: [{ extension: 'immutableOwner' }] };
+    const source = { ...SYSTEM_ACCOUNT, owner, space: 170, data: { parsed: { type: 'account', info } } };
+    const accounts = { [recipient]: SYSTEM_ACCOUNT, [tokenMint]: mint, [sourceTokenAccount]: source };
+    const client = createClient({ accounts });
+    const prepared = await prepareSolanaTransferForTest(tokenTransferParams(state), client);
+    expect(client.getMinimumBalanceForRentExemption).toHaveBeenCalledWith(170);
+    expect(prepared.token?.tokenProgramId).toBe(owner);
+    const { parsed } = parseCompiledInstructions(prepared.unsignedTransaction);
+    expect(parsed.accountKeys).toContain(owner);
+    expect(parsed.accountKeys).toContain(deriveAssociatedTokenAddress({ mint: tokenMint, tokenProgramId: owner, owner: recipient }));
+    const destination = deriveAssociatedTokenAddress({ mint: tokenMint, tokenProgramId: owner, owner: recipient });
+    const existing = { ...source, data: { parsed: { type: 'account', info: { ...info, owner: recipient } } } };
+    await expect(estimateSolanaTransferFee(tokenTransferParams(state), createClient({ accounts: { ...accounts, [destination]: existing } }))).resolves.toBe('0.000005');
+    for (const change of [
+      { [tokenMint]: { ...mint, space: 278 } },
+      { [tokenMint]: { ...mint, owner: SPL_TOKEN_PROGRAM_ADDRESS } },
+      { [tokenMint]: { ...mint, data: { parsed: { type: 'mint', info: { ...mint.data.parsed.info, extensions: [{ extension: 'transferHook' }] } } } } },
+      { [sourceTokenAccount]: { ...source, data: { parsed: { type: 'account', info: { ...info, owner: recipient } } } } },
+      { [sourceTokenAccount]: { ...source, space: 165 } },
+      { [sourceTokenAccount]: { ...source, data: { parsed: { type: 'account', info: { ...info, state: 'frozen' } } } } },
+      { [destination]: { ...existing, space: 190 } },
+    ]) {
+      await expect(prepareSolanaTransferForTest(tokenTransferParams(state), createClient({ accounts: { ...accounts, ...change } }))).rejects.toThrow();
+    }
+  });
+
+  describe('Token-2022 mints with extensions', () => {
+    const owner = TOKEN_2022_PROGRAM_ADDRESS;
+    const destination = deriveAssociatedTokenAddress({ mint: tokenMint, tokenProgramId: owner, owner: recipient });
+    const noFee = { epoch: 605, maximumFee: 0, transferFeeBasisPoints: 0 };
+    const fee = { epoch: 900, maximumFee: 5_000_000, transferFeeBasisPoints: 25 };
+    const freeFees = { extension: 'transferFeeConfig', state: { newerTransferFee: noFee, olderTransferFee: noFee, withheldAmount: 0 } };
+    const noHook = { extension: 'transferHook', state: { authority: tokenMint, programId: null } };
+    // The extensions PayPal USD carries on mainnet, 2b1kV6DkPAnxd5ixfnxCpjxmKwqjjaYmCZfHsFu24GXo, read 2026-12-31.
+    const paypalUsd = [
+      { extension: 'mintCloseAuthority', state: { closeAuthority: tokenMint } },
+      { extension: 'permanentDelegate', state: { delegate: tokenMint } },
+      freeFees,
+      { extension: 'confidentialTransferMint', state: { autoApproveNewAccounts: false } },
+      { extension: 'confidentialTransferFeeConfig', state: { harvestToMintEnabled: true, withheldAmount: '' } },
+      noHook,
+      { extension: 'metadataPointer', state: { metadataAddress: tokenMint } },
+      { extension: 'tokenMetadata', state: { name: 'PayPal USD', symbol: 'PYUSD' } },
+    ];
+    const immutable = { extension: 'immutableOwner' };
+    const held = (holder: string, extensions: unknown[], space: number, state = 'initialized') => ({
+      ...SYSTEM_ACCOUNT, owner, space,
+      data: { parsed: { type: 'account', info: { mint: tokenMint, owner: holder, state, tokenAmount: { decimals: 6, amount: '100000000' }, extensions } } },
+    });
+    const prepare = (mintExtensions: unknown[], existing?: unknown, source: unknown = held(solanaAddress, [immutable], 170)) => {
+      const client = createClient({ accounts: {
+        [recipient]: SYSTEM_ACCOUNT,
+        [tokenMint]: { ...SYSTEM_ACCOUNT, owner, space: 600, data: { parsed: { type: 'mint', info: { decimals: 6, isInitialized: true, extensions: mintExtensions } } } },
+        [sourceTokenAccount]: source,
+        ...(existing ? { [destination]: existing } : {}),
+      } });
+      // The cached row lists extensions too: only the mint read for this payment decides.
+      const state = createState({ tokenBalance: standardSolanaTokenBalance({
+        solanaTokenProgram: 'token-2022', solanaTokenProgramId: owner, solanaTokenExtensions: ['transferFeeConfig'],
+        solanaTokenTransferFeeConfig: {}, solanaTokenTransferHook: {},
+      }) });
+      return { client, result: prepareSolanaTransferForTest(tokenTransferParams(state), client) };
+    };
+
+    it.each([
+      ['a name stored on the mint', paypalUsd.slice(6), 170],
+      ['PayPal USD', paypalUsd, 187],
+      ['transfers that can be paused', [{ extension: 'pausableConfig', state: { authority: tokenMint, paused: false } }, noHook], 179],
+      ['accounts that start ready', [{ extension: 'defaultAccountState', state: { accountState: 'initialized' } }], 170],
+      ['a fee capped at zero', [{ extension: 'transferFeeConfig', state: { newerTransferFee: { ...fee, maximumFee: 0 }, olderTransferFee: noFee } }], 182],
+    ])('sends a token with %s, at the rent its new account really needs', async (_case, extensions, bytes) => {
+      const { client, result } = prepare(extensions);
+      const prepared = await result;
+
+      expect(client.getMinimumBalanceForRentExemption).toHaveBeenCalledWith(bytes);
+      const { parsed } = parseCompiledInstructions(prepared.unsignedTransaction);
+      expect(parsed.accountKeys).toEqual(expect.arrayContaining([owner, destination]));
+    });
+
+    it.each([
+      ['a fee now', 'solana_token_transfer_fee', [{ extension: 'transferFeeConfig', state: { newerTransferFee: noFee, olderTransferFee: fee } }]],
+      ['a fee from a later epoch', 'solana_token_transfer_fee', [{ extension: 'transferFeeConfig', state: { newerTransferFee: fee, olderTransferFee: noFee } }]],
+      ['an unreadable fee', 'solana_token_transfer_fee', [{ extension: 'transferFeeConfig', state: {} }]],
+      ['a hook program', 'solana_token_transfer_hook', [{ extension: 'transferHook', state: { programId: tokenMint } }]],
+      ['an unreadable hook', 'solana_token_transfer_hook', [{ extension: 'transferHook' }]],
+      ['paused transfers', 'solana_token_paused', [{ extension: 'pausableConfig', state: { paused: true } }]],
+      ['no transfers', 'solana_token_non_transferable', [{ extension: 'nonTransferable' }]],
+      ['a scaled amount', 'solana_token_scaled_amount', [{ extension: 'scaledUiAmountConfig', state: { multiplier: '2' } }]],
+      ['interest in the shown amount', 'solana_token_scaled_amount', [{ extension: 'interestBearingConfig', state: { currentRate: 5 } }]],
+      ['an unknown extension', 'solana_token_rule_unknown', [{ extension: 'unparseableExtension' }]],
+      ['an unknown account state', 'solana_token_rule_unknown', [{ extension: 'defaultAccountState', state: { accountState: 'other' } }]],
+      ['confidential fees without a public fee', 'solana_token_rule_unknown', [paypalUsd[4]]],
+      ['accounts the issuer must approve', 'solana_token_recipient_not_approved', [{ extension: 'defaultAccountState', state: { accountState: 'frozen' } }]],
+      ['the same extension twice', 'unsupported_solana_asset', [noHook, noHook]],
+      ['an unlisted extension', 'unsupported_solana_asset', []],
+    ])('refuses a token with %s, and says why', async (_case, code, extensions) => {
+      const { client, result } = prepare(extensions);
+
+      await expect(result).rejects.toThrow(code);
+      expect(client.getFeeForMessage).not.toHaveBeenCalled();
+      expect(getTransferErrorLocaleKey(code)).toMatch(/^assets\.(solana|unsupportedSolana)/u);
+    });
+
+    it('sends to an account the issuer has already approved', async () => {
+      const frozenFirst = [{ extension: 'defaultAccountState', state: { accountState: 'frozen' } }];
+      await expect(prepare(frozenFirst, held(recipient, [immutable], 170)).result).resolves.toBeDefined();
+      await expect(prepare(frozenFirst, held(recipient, [immutable], 170, 'frozen')).result).rejects.toThrow('solana_recipient_token_account_frozen');
+    });
+
+    it('checks what the existing accounts of both sides carry', async () => {
+      const memo = (required: unknown) => held(recipient, [immutable, { extension: 'memoTransfer', state: { requireIncomingTransferMemos: required } }], 175);
+      const confidential = (open: boolean) => held(recipient, [immutable, { extension: 'confidentialTransferAccount', state: { allowNonConfidentialCredits: open } }], 469);
+      const full = [immutable, { extension: 'transferFeeAmount', state: { withheldAmount: 0 } }, { extension: 'transferHookAccount', state: { transferring: false } }];
+      await expect(prepare(paypalUsd, held(recipient, full, 187), held(solanaAddress, full, 187)).result).resolves.toBeDefined();
+      await expect(prepare(paypalUsd, memo(false)).result).resolves.toBeDefined();
+      await expect(prepare(paypalUsd, memo(true)).result).rejects.toThrow('solana_recipient_requires_memo');
+      await expect(prepare(paypalUsd, memo(undefined)).result).rejects.toThrow('solana_recipient_requires_memo');
+      await expect(prepare(paypalUsd, confidential(true)).result).resolves.toBeDefined();
+      await expect(prepare(paypalUsd, confidential(false)).result).rejects.toThrow('solana_recipient_token_account');
+      await expect(prepare(paypalUsd, undefined, held(solanaAddress, full, 186)).result).rejects.toThrow('unsupported_solana_asset');
+      await expect(prepare(paypalUsd, undefined, held(solanaAddress, [immutable, { extension: 'nonTransferableAccount' }], 174)).result).rejects.toThrow('unsupported_solana_asset');
+    });
+  });
+
   it('fails closed before RPC when SPL token metadata is unsupported or incomplete', async () => {
     const unsupportedBalances = [
       standardSolanaTokenBalance({ solanaTokenProgram: 'token-2022' }),
       standardSolanaTokenBalance({ solanaTokenProgramId: 'TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb' }),
-      standardSolanaTokenBalance({ solanaTokenExtensions: ['transferFeeConfig'] }),
-      standardSolanaTokenBalance({ solanaTokenTransferFeeConfig: {} }),
-      standardSolanaTokenBalance({ solanaTokenTransferHook: {} }),
       standardSolanaTokenBalance({ solanaTokenState: 'frozen' }),
       standardSolanaTokenBalance({ solanaTokenAccountAddress: undefined }),
       standardSolanaTokenBalance({ solanaTokenMint: recipient }),

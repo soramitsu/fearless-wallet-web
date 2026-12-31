@@ -1,6 +1,5 @@
 import type { Asset } from '@/sora/types';
 import { type CodecString } from '@/sora';
-import { type DexId } from '@/sora/types';
 
 enum MarketType {
   SMART = 'SMART',
@@ -12,7 +11,7 @@ type SwapOptions = {
   marketType: MarketType;
   network: string;
   slippage: number;
-  swapDexId: DexId;
+  swapDexId: number;
   assetAId: string;
   assetBId: string;
   amountA: string | CodecString;

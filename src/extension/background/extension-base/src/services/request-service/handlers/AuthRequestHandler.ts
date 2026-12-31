@@ -1,10 +1,12 @@
 import { BehaviorSubject } from 'rxjs';
 import { checkIfDenied } from '@polkadot/phishing';
-import { assert } from '@polkadot/util';
 import { isEthereumAddress } from '@polkadot/util-crypto';
 import AuthorizeStore from '@extension-base/stores/Authorize';
 import { getId } from '@extension-base/utils';
+import { PROVIDER_ERROR } from '@extension-base/utils/jsonRpc';
+import { SiteError } from '@extension-base/utils/siteErrors';
 import { type DAppChainInfoPayload } from '@extension-base/services/request-service/types';
+import { publishRemoval } from '@extension-base/services/request-service/queueUpdates';
 import { type NetworkJson } from '@extension-base/types';
 import { AuthorizationWrites } from './authorizationWrites';
 import type State from '@extension-base/background/handlers/State';
@@ -135,7 +137,7 @@ export class AuthRequestHandler {
     // Explicit replacement (including reset) supersedes an outstanding startup
     // read. Its new grants still remain unavailable until the write commits.
     if (!this.authorizeWrites) this.initializeAuthorizations({});
-    return this.authorizeWrites!.replace(structuredClone(data), true).then(() => { callback?.(); });
+    return this.authorizeWrites!.replace(data, true).then(() => { callback?.(); });
   }
 
   private trackEvmAuthorization(data: AuthUrls, initial = false): void {
@@ -201,7 +203,7 @@ export class AuthRequestHandler {
 
   public getSigningAuthorizationRevision(url: string, protocol: 'substrate' | 'solana', address: string): number {
     const { authorization: entry, revision } = this.getSigningAuthorizationSnapshot(url, protocol);
-    if (!entry || entry.isAllowed !== true) throw new Error(`The source ${url} has not been enabled`);
+    if (!entry || entry.isAllowed !== true) throw new SiteError(`The source ${url} has not been enabled`, PROVIDER_ERROR.UNAUTHORIZED);
     let authorized: boolean;
     if (protocol === 'solana') authorized = !!address && entry.solanaAuthorizedAccount === address;
     else {
@@ -219,7 +221,7 @@ export class AuthRequestHandler {
         }
       });
     }
-    if (!authorized) throw new Error(`The source ${url} is not authorized for the requested signing account`);
+    if (!authorized) throw new SiteError(`The source ${url} is not authorized for the requested signing account`, PROVIDER_ERROR.UNAUTHORIZED);
     return revision;
   }
 
@@ -237,22 +239,36 @@ export class AuthRequestHandler {
     update(await this.getAuthList());
   }
 
-  public async getAuthList(): Promise<AuthUrls> {
-    if (!this.authorizeLoaded) {
-      if (!this.authorizeLoading) {
-        this.authorizeLoading = this.authorizeStore.getAndWait(AUTH_URLS_KEY).then((data) => {
-          if (!this.authorizeLoaded) this.initializeAuthorizations(data ?? {});
-        }).finally(() => { this.authorizeLoading = undefined; });
-      }
-      await this.authorizeLoading;
+  private async loadAuthorizations(): Promise<void> {
+    if (this.authorizeLoaded) return;
+    if (!this.authorizeLoading) {
+      this.authorizeLoading = this.authorizeStore.getAndWait(AUTH_URLS_KEY).then((data) => {
+        if (!this.authorizeLoaded) this.initializeAuthorizations(data ?? {});
+      }).finally(() => { this.authorizeLoading = undefined; });
     }
+    await this.authorizeLoading;
+  }
+
+  public async getAuthList(): Promise<AuthUrls> {
+    if (!this.authorizeLoaded) await this.loadAuthorizations();
     return structuredClone(this.authorizeCached);
+  }
+
+  // Check the effective grant, including pending revocations, in the same turn as the post.
+  public mayPublishAccount(
+    url: string,
+    field: 'evmAuthorizedAccount' | 'solanaAuthorizedAccount' | 'irohaAuthorizedAccount',
+    address: string
+  ): boolean {
+    const grant = this.authorizeCached[stripUrl(url)];
+    return this.authorizeLoaded && !this.keyringService.isResetting && grant?.isAllowed === true &&
+      typeof address === 'string' && address.length > 0 && grant[field] === address;
   }
 
   public async mutateAuthorizations(update: (entries: AuthUrls) => void): Promise<AuthUrls> {
     const resetRevision = this.keyringService.walletResetRevision;
     this.assertWalletAvailable(resetRevision);
-    await this.getAuthList();
+    await this.loadAuthorizations();
     await this.authorizeWrites!.mutate((entries) => { this.assertWalletAvailable(resetRevision); update(entries); });
     return structuredClone(this.authorizeCached);
   }
@@ -267,7 +283,7 @@ export class AuthRequestHandler {
     let approving = false;
     const discard = (error?: Error) => {
       delete this.authRequests[id];
-      this.updateIconAuth(true);
+      publishRemoval(() => this.updateIconAuth(true));
       if (error) reject(error);
     };
     return {
@@ -350,7 +366,7 @@ export class AuthRequestHandler {
     this.assertWalletAvailable(resetRevision);
     // Every connect path ends here, and a site can skip the page's own check.
     if (await checkIfDenied(url)) throw new Error('This site is blocked by the phishing protection');
-    await this.getAuthList();
+    await this.loadAuthorizations();
     this.assertWalletAvailable(resetRevision);
     const authList = this.authorizeCached;
 
@@ -363,7 +379,7 @@ export class AuthRequestHandler {
     // Do not enqueue duplicate authorization requests.
     const isDuplicate = this.authValues.some((request) => request.idStr === idStr);
 
-    assert(!isDuplicate, `The source ${url} has a pending authorization request`);
+    if (isDuplicate) throw new SiteError(`The source ${url} has a pending authorization request`);
 
     const existedAuth = authList[idStr];
     const existedAccountAuthType = existedAuth?.accountAuthType;
@@ -386,7 +402,7 @@ export class AuthRequestHandler {
 
       const inBlackList = !(existedAuth?.isAllowed ?? true);
 
-      if (inBlackList) throw new Error(`The source ${url} is not allowed to interact with this extension`);
+      if (inBlackList) throw new SiteError(`The source ${url} is not allowed to interact with this extension`, PROVIDER_ERROR.UNAUTHORIZED);
 
       const allowedListByRequestType = existedAuth.authorizedAccounts;
 
@@ -412,9 +428,15 @@ export class AuthRequestHandler {
       // A closed page drops its prompt as Reject would. The listener keeps only the id.
       signal?.addEventListener('abort', () => this.authRequests[id]?.reject(new Error('Cancelled')), { once: true });
 
-      this.updateIconAuth();
+      try {
+        this.updateIconAuth();
 
-      if (Object.keys(this.authRequests).length < 2) this.requestService.popupOpen();
+        if (Object.keys(this.authRequests).length < 2) this.requestService.popupOpen();
+      } catch (error) {
+        // The site gets this error, so nothing may stay queued: it could still be approved, and it would refuse the site's
+        // next request.
+        this.authRequests[id].reject(error as Error);
+      }
     });
   }
 
@@ -424,18 +446,18 @@ export class AuthRequestHandler {
 
   public async ensureUrlAuthorized(url: string): Promise<boolean> {
     const idStr = stripUrl(url);
-    await this.getAuthList();
+    await this.loadAuthorizations();
     const entry = this.authorizeCached[idStr];
 
     if (!entry || entry.isAllowed !== true) {
-      throw new Error(`The source ${url} has not been enabled`);
+      throw new SiteError(`The source ${url} has not been enabled`, PROVIDER_ERROR.UNAUTHORIZED);
     }
 
     return true;
   }
 
   public async ensureAccountAuthorized(url: string, address: string): Promise<boolean> {
-    await this.getAuthList();
+    await this.loadAuthorizations();
     this.getSigningAuthorizationRevision(url, 'substrate', address);
     return true;
   }
@@ -454,7 +476,7 @@ export class AuthRequestHandler {
   public resetWallet() {
     for (const request of this.authValues) request.reject(new Error('Reset wallet'));
 
-    this.authSubject.next([]);
+    publishRemoval(() => this.authSubject.next([]));
     return this.setAuthorize({});
   }
 }

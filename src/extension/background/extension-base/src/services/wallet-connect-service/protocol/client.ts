@@ -16,6 +16,7 @@ import {
 } from '@extension-base/utils/jsonRpc';
 import { decrypt, deriveSymKey, encrypt, fromHexKey, generateKeyPair, hashMessage, isHexKey, randomKey, relayAuthToken, topicOf } from './crypto';
 import { getInternalError, getSdkError } from './errors';
+import { permitsMethod } from './methodScope';
 import { RelayConnection, type RelayMessage, type RelaySocketFactory } from './relay';
 import { emptyRecord, WalletConnectStore, type KeyValueStorage, type SentProposal, type WalletConnectRecord } from './store';
 import { formatPairingUri, parsePairingUri } from './uri';
@@ -28,6 +29,7 @@ import {
   readProposalNamespaces,
   readRelay,
   readSessionNamespaces,
+  requiresReconnect,
 } from './validation';
 import { VerifyClient, type FetchLike } from './verify';
 import type {
@@ -112,12 +114,23 @@ class RequestError extends Error {
   }
 }
 
+// Mask a blocked session only on the way out. Keep the original grant intact across restarts.
+function sessionView(session: WcSession): WcSession {
+  const view = structuredClone(session);
+  if (requiresReconnect(session)) {
+    view.requiresReconnect = true;
+    view.namespaces = readSessionNamespaces(session.namespaces) ?? {};
+    for (const grant of Object.values(view.namespaces)) grant.methods = [];
+  }
+  return view;
+}
+
 /** The sessions the client holds, as copies: changing one does not change the client. */
 class SessionView {
   constructor(private readonly client: () => WalletConnectRecord) {}
 
   get values(): WcSession[] {
-    return this.client().sessions.map((session) => structuredClone(session));
+    return this.client().sessions.map(sessionView);
   }
 
   get keys(): string[] {
@@ -129,7 +142,7 @@ class SessionView {
 
     if (!session) throw new Error(getInternalError('NO_MATCHING_KEY', `session: ${topic}`).message);
 
-    return structuredClone(session);
+    return sessionView(session);
   }
 }
 
@@ -198,7 +211,7 @@ export class WalletConnectClient {
       const topics = this.liveTopics();
 
       if (topics.length && !this.closed)
-        void this.relay.subscribe(topics).catch((error) => console.warn('WalletConnect relay is unavailable', error));
+        void this.relay.subscribe(topics).catch(() => console.warn('WalletConnect relay is unavailable'));
     }, delay);
   }
 
@@ -243,8 +256,8 @@ export class WalletConnectClient {
     for (const listener of [...(this.listeners.get(event) ?? [])]) {
       try {
         (listener as (value: WcEvents[E]) => void)(args);
-      } catch (error) {
-        console.error(error);
+      } catch {
+        console.error('A WalletConnect listener failed');
       }
     }
   }
@@ -306,7 +319,7 @@ export class WalletConnectClient {
   }
 
   private respondTo(topic: string, response: JsonRpcResponse, options: PublishOptions): Promise<void> {
-    return this.publish(topic, response, options).catch((error) => console.warn('WalletConnect response was not sent', error));
+    return this.publish(topic, response, options).catch(() => console.warn('WalletConnect response was not sent'));
   }
 
   private waitFor(topic: string, id: number, timeoutMs: number): Promise<JsonRpcResponse> {
@@ -368,6 +381,7 @@ export class WalletConnectClient {
       claimed !== undefined && Number.isSafeInteger(claimed) ? Math.min(claimed, now + THIRTY_DAYS) : now + FIVE_MINUTES;
     const proposal: WcProposal = {
       id: request.id,
+      scopedPermissions: true,
       expiryTimestamp,
       relays: relays as WcProposal['relays'],
       proposer,
@@ -422,6 +436,8 @@ export class WalletConnectClient {
 
     if (!namespaces || sessionProperties === false)
       throw new Error(getInternalError('MISSING_OR_INVALID', 'session namespaces').message);
+    if (requiresReconnect({ ...proposal, namespaces }) || !coversRequired(proposal.requiredNamespaces, namespaces))
+      throw new Error(getInternalError('NON_CONFORMING_NAMESPACES').message);
     if (!this.record.keys[proposal.pairingTopic]) throw new Error(getInternalError('NO_MATCHING_KEY', 'pairing').message);
     const self = generateKeyPair();
     const symKey = deriveSymKey(self.privateKey, proposal.proposer.publicKey);
@@ -436,6 +452,7 @@ export class WalletConnectClient {
       acknowledged: false,
       controller: self.publicKey,
       namespaces,
+      scopedPermissions: proposal.scopedPermissions,
       requiredNamespaces: proposal.requiredNamespaces,
       optionalNamespaces: proposal.optionalNamespaces,
       ...(sessionProperties ? { sessionProperties } : {}),
@@ -517,6 +534,8 @@ export class WalletConnectClient {
 
     if (!session || !this.isWalletSession(session)) throw new Error(getInternalError('NO_MATCHING_KEY', `session: ${topic}`).message);
     if (!isJsonRpcResponse(response)) throw new Error(getInternalError('MISSING_OR_INVALID', 'response').message);
+    if ((!isJsonRpcError(response) || 'result' in response) && requiresReconnect(session))
+      throw new Error('Reconnect the WalletConnect session before signing');
     this.record.requests = this.record.requests.filter((entry) => !(entry.topic === topic && entry.id === response.id));
     await this.persist();
     await this.publish(topic, response, RPC.wc_sessionRequest.res);
@@ -541,6 +560,8 @@ export class WalletConnectClient {
       !isChainId(params.chainId)
     )
       return reply(getSdkError('INVALID_METHOD'));
+    if (requiresReconnect(session)) return reply(getSdkError('UNAUTHORIZED_METHOD', 'Reconnect before signing'));
+    if (!permitsMethod(session.namespaces, params.chainId, body.method)) return reply(getSdkError('UNAUTHORIZED_METHOD'));
     if (this.record.requests.some((entry) => entry.topic === session.topic && entry.id === request.id)) return;
     const now = this.nowSeconds();
     const claimed = body.expiryTimestamp;
@@ -600,7 +621,8 @@ export class WalletConnectClient {
     this.record.keys[pairingTopic] = symKey;
     this.record.keys[self.publicKey] = self.privateKey;
     this.record.pairings.push({ topic: pairingTopic, expiry: expiryTimestamp, relay: relays[0], active: false });
-    this.record.sentProposals.push({ proposal });
+    // Keep the provenance flag off the wire.
+    this.record.sentProposals.push({ proposal: { ...proposal, scopedPermissions: true } });
     await this.persist();
     const approval = new Promise<WcSession>((resolve, reject) => this.approvals.set(proposal.id, { resolve, reject }));
 
@@ -701,6 +723,7 @@ export class WalletConnectClient {
       expiry > now + SEVEN_DAYS + FIVE_MINUTES
     )
       return refuse(getSdkError('INVALID_SESSION_SETTLE_REQUEST'));
+    if (requiresReconnect({ ...sent.proposal, namespaces })) return refuse(getSdkError('UNSUPPORTED_METHODS'));
     if (!coversRequired(sent.proposal.requiredNamespaces, namespaces)) return refuse(getSdkError('UNSUPPORTED_CHAINS'));
     const session: WcSession = {
       topic,
@@ -710,6 +733,7 @@ export class WalletConnectClient {
       acknowledged: true,
       controller: controller.publicKey,
       namespaces,
+      scopedPermissions: sent.proposal.scopedPermissions,
       requiredNamespaces: sent.proposal.requiredNamespaces,
       optionalNamespaces: sent.proposal.optionalNamespaces,
       ...(sessionProperties ? { sessionProperties } : {}),
@@ -737,6 +761,10 @@ export class WalletConnectClient {
       throw new Error(getInternalError('NO_MATCHING_KEY', `session: ${params.topic}`).message);
     if (!isChainId(params.chainId) || typeof params.request?.method !== 'string')
       throw new Error(getInternalError('MISSING_OR_INVALID', 'request').message);
+    if (requiresReconnect(session) || !permitsMethod(session.namespaces, params.chainId, params.request.method)) {
+      const error = getSdkError('UNAUTHORIZED_METHOD', 'Reconnect or review the session permissions');
+      throw new RequestError(error.message, error.code);
+    }
     const lifetime = Math.min(Math.max(params.expiry ?? FIFTEEN_MINUTES, FIVE_MINUTES), SEVEN_DAYS);
     const id = payloadId(this.now());
     const response = this.waitFor(params.topic, id, lifetime * 1000);
@@ -842,7 +870,7 @@ export class WalletConnectClient {
   private enqueue(message: RelayMessage): void {
     this.inbound = this.inbound
       .then(() => this.process(message))
-      .catch((error) => console.warn('WalletConnect message was not handled', error));
+      .catch(() => console.warn('WalletConnect message was not handled'));
   }
 
   private async process({ topic, message, attestation }: RelayMessage): Promise<void> {
@@ -924,7 +952,8 @@ export class WalletConnectClient {
 
         if (!peerIsController)
           return this.respondTo(topic, formatJsonRpcError(request.id, getSdkError('UNAUTHORIZED_UPDATE_REQUEST')), RPC.wc_sessionUpdate.res);
-        if (!namespaces || !coversRequired(session.requiredNamespaces, namespaces))
+        if (!namespaces || requiresReconnect(session) || requiresReconnect({ ...session, namespaces }) ||
+            !coversRequired(session.requiredNamespaces, namespaces))
           return this.respondTo(topic, formatJsonRpcError(request.id, getSdkError('INVALID_UPDATE_REQUEST')), RPC.wc_sessionUpdate.res);
         session.namespaces = namespaces;
         await this.persist();
@@ -995,7 +1024,7 @@ export class WalletConnectClient {
 
     this.sweepTimer = this.timer(() => {
       this.sweepTimer = undefined;
-      this.inbound = this.inbound.then(() => this.sweep()).catch((error) => console.warn('WalletConnect expiry failed', error));
+      this.inbound = this.inbound.then(() => this.sweep()).catch(() => console.warn('WalletConnect expiry failed'));
     }, delay);
   }
 

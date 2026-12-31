@@ -113,7 +113,8 @@ const P1 = 'current master password';
 const P2 = 'new master password';
 const payload = new TextEncoder().encode('Fearless account recovery signing check');
 // Every step is real scrypt (N = 2^15), about 100 ms each on an idle machine and far more on a busy CI runner.
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 // Writes the account as an earlier version left it in storage and loads it, locked, into the keyring.
 function storedAccount(suri: string, type: 'sr25519' | 'ethereum', password: string, meta: Record<string, unknown>): KeyringPair {
@@ -346,6 +347,36 @@ describe('keys left under an earlier master password', SCRYPT_SUITE, () => {
       address: previous.address, walletEcosystem: WalletEcosystem.Substrate, password: P0,
     })).toEqual({ ok: false, code: 'locked' });
     expect(mocks.update).not.toHaveBeenCalled();
+  });
+});
+
+describe('recovery that the wallet locks on while the account is being stored', SCRYPT_SUITE, () => {
+  const relock = (keyring: KeyringService) => {
+    keyring.lockKeyring();
+    expect(keyring.unlockKeyring({ password: P1 })).toBe(true);
+  };
+
+  it.each([
+    ['a legacy password', LEGACY_PASSWORD, {}, (keyring: KeyringService) => { keyring.lockKeyring(); }],
+    ['a legacy password, unlocked again', LEGACY_PASSWORD, {}, relock],
+    ['an earlier master password, unlocked again', P0, { isMasterPassword: true }, relock],
+    ['the recovery phrase, unlocked again', undefined, { isMasterPassword: true }, relock],
+  ])('is kept but not reported as done: %s', async (_name, password, meta, interrupt) => {
+    const pair = storedAccount(MNEMONIC, 'sr25519', password ?? P0, meta);
+    const keyring = unlocked();
+    const store = mocks.update.getMockImplementation()!;
+
+    mocks.update.mockImplementationOnce(async (...args) => {
+      const saved = await store(...args);
+      interrupt(keyring);
+      return saved;
+    });
+
+    const request = { address: pair.address, walletEcosystem: WalletEcosystem.Substrate };
+    expect(password
+      ? await keyring.recoverAccountWithPassword({ ...request, password })
+      : await keyring.recoverAccountWithPhrase({ ...request, phrase: MNEMONIC })).toEqual({ ok: false, code: 'locked' });
+    expect(opensWith(record(pair), P1).address).toBe(pair.address);
   });
 });
 

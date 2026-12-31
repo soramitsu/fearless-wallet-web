@@ -1,6 +1,7 @@
 import type { PortfolioHolding } from '@extension-base/background/types/types';
 import type { AllocationEntity, AllocationFacet, SlotMap } from '@/portfolio/dashboard/allocation';
 import type { WalletPortfolio } from '@/portfolio/dashboard/aggregate';
+import { previousFiatValue } from '@/portfolio/assetIdentity';
 import { FPNumber } from '@/sora/number';
 
 /** A holding with the wallet that holds it. */
@@ -94,6 +95,29 @@ export interface AggregateTokenRow {
 
 const byFiatDescending = (a: { fiat: string }, b: { fiat: string }): number => new FPNumber(b.fiat).sub(new FPNumber(a.fiat)).toNumber();
 
+/** Measure the group's move against the combined prior value of its holdings. */
+export function tokenChangePercent(holdings: readonly Pick<PortfolioHolding, 'fiat' | 'changePercent'>[]): string | null {
+  const first = holdings[0]?.changePercent;
+
+  if (holdings.some(({ changePercent }) =>
+    changePercent === null || !Number.isFinite(Number(changePercent)) || Number(changePercent) <= -100
+  )) return null;
+  if (holdings.every(({ changePercent }) => changePercent === first)) return first ?? null;
+
+  let total = FPNumber.ZERO;
+  let prior = FPNumber.ZERO;
+
+  for (const holding of holdings) {
+    const value = new FPNumber(holding.fiat);
+    const rate = new FPNumber(holding.changePercent ?? '0').div(FPNumber.HUNDRED);
+
+    total = total.add(value);
+    prior = prior.add(previousFiatValue(value, rate));
+  }
+
+  return prior.isGtZero() ? total.sub(prior).div(prior).mul(FPNumber.HUNDRED).toString() : null;
+}
+
 export function buildAggregateTokenRows(refs: readonly HoldingRef[], groupOf: GroupOf): AggregateTokenRow[] {
   const rows = new Map<string, AggregateTokenRow>();
 
@@ -134,8 +158,7 @@ export function buildAggregateTokenRows(refs: readonly HoldingRef[], groupOf: Gr
     .map((row) => {
       const children = [...row.children].sort(byFiatDescending);
 
-      // A group's members share one trusted price, so the largest member that has a change speaks for the row.
-      return { ...row, children, changePercent: children.find((child) => child.changePercent !== null)?.changePercent ?? null };
+      return { ...row, children, changePercent: tokenChangePercent(children) };
     })
     .sort((a, b) => byFiatDescending(a, b) || a.symbol.localeCompare(b.symbol));
 }

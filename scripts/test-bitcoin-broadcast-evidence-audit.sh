@@ -4,6 +4,7 @@ set -euo pipefail
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 AUDIT_SCRIPT="$SCRIPT_DIR/audit-bitcoin-broadcast-evidence.sh"
 negative_count=0
+node "$SCRIPT_DIR/test-bitcoin-transfer-source.mjs"
 
 fail() {
   echo "[bitcoin-broadcast-evidence-test][error] $*" >&2

@@ -9,14 +9,21 @@ import type {
 } from '@extension-base/services/pools-service/types';
 import type { BasicTxResponse } from '@extension-base/background/types/types';
 import { type AccountLiquidity } from '@/sora/types';
-import { sendMessage } from '@/extension/messaging/index';
+import { BackgroundDisconnectedError, sendMessage } from '@/extension/messaging/index';
+import { SoraSubmissionUnknownError, soraSubmissionUnknownResponse } from '@/sora/submission';
+
+// A lost reply after posting an action does not tell us whether it reached the chain.
+function handleLostConfirmation(error: unknown): BasicTxResponse {
+  if (error instanceof BackgroundDisconnectedError) return soraSubmissionUnknownResponse(new SoraSubmissionUnknownError());
+  throw error;
+}
 
 export function getPoolsParams(request: PoolsParamsRequest): Promise<PoolsParamsResponse> {
   return sendMessage('pri(pools.poolsParams)', request);
 }
 
 export function makePool(request: MakePoolsRequest): Promise<BasicTxResponse> {
-  return sendMessage('pri(pools.makePool)', request);
+  return sendMessage('pri(pools.makePool)', request).catch(handleLostConfirmation);
 }
 
 export function getShareOfPool(request: GetShareOfPoolRequest): Promise<string> {
@@ -40,5 +47,5 @@ export function getDemeterPools(): Promise<DemeterPoolsResponse> {
 }
 
 export function mutateDemeter(request: DemeterMutationRequest): Promise<BasicTxResponse> {
-  return sendMessage('pri(pools.demeter.mutate)', request);
+  return sendMessage('pri(pools.demeter.mutate)', request).catch(handleLostConfirmation);
 }

@@ -65,6 +65,8 @@ import { defineComponent } from 'vue';
 import NetworkItem from './NetworkItem.vue';
 import type { Tab } from '@/interfaces/ui';
 import { isNetworkGroup } from '@/helpers/common';
+import { isPopularNetwork } from '@/helpers/networkSelection';
+import { mobileChainMatches } from '@/helpers/mobileChain';
 import { ALL_NETWORKS, FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
 import BaseApi from '@/util/BaseApi';
 import { IS_POPUP } from '@/consts/globalClient';
@@ -102,7 +104,7 @@ export default defineComponent({ name: 'NetworkManagement',
       accountsStore: useAccountsStore(),
       networksStore: useNetworksStore(),
       filterValue: '',
-      pendingFavorites: [] as string[],
+      pendingFavorites: [] as { address: string; network: string }[],
       viewActive: true,
       activeTab: ALL_NETWORKS,
       value: '',
@@ -110,7 +112,7 @@ export default defineComponent({ name: 'NetworkManagement',
   },
   computed: {
     isGroupSelected() {
-      return this.accountsStore.selectedNetwork === this.activeTab;
+      return this.accountsStore.selectedNetwork.toLowerCase() === this.activeTab;
     },
     networkListClasses() {
       return IS_POPUP ? '' : 'container--fullscreen';
@@ -121,19 +123,13 @@ export default defineComponent({ name: 'NetworkManagement',
     filterByGroupNetworks() {
       if (this.activeTab === ALL_NETWORKS) return this.networksStore.selectableNetworks;
 
-          if (this.activeTab === POPULAR_NETWORKS) {
-            return this.networksStore.selectableNetworks
-              .filter(({ rank }) => rank !== undefined)
-              .sort((a, b) => {
-                if (a.rank === undefined || b.rank === undefined) return 0;
+      if (this.activeTab === POPULAR_NETWORKS) {
+        return this.networksStore.selectableNetworks
+          .filter(isPopularNetwork)
+          .sort((a, b) => (a.rank ?? Infinity) - (b.rank ?? Infinity));
+      }
 
-                return a.rank > b.rank ? 1 : -1;
-              });
-          }
-
-          return this.networksStore.selectableNetworks.filter(({ favorite }) =>
-            favorite.some((address) => address === this.accountsStore.selectedWallet.address)
-          );
+      return this.networksStore.selectableNetworks.filter(({ favorite }) => favorite.includes(this.walletAddress));
     },
     sortAvailableNetworks() {
       return [...this.filterByGroupNetworks].sort((a, b) => {
@@ -151,13 +147,21 @@ export default defineComponent({ name: 'NetworkManagement',
     isNetworksExists() {
       return this.filteredOptionsNetworks.length !== 0;
     },
+    walletAddress() {
+      return this.accountsStore.selectedWallet.address;
+    },
     selectedAccount() {
-      return this.accountsStore.accounts.find(({ active }) => active);
+      return this.accountsStore.accounts.find(({ address }) => address === this.walletAddress);
     },
   },
-  async mounted() {
-    if (isNetworkGroup(this.accountsStore.selectedNetwork))
-          this.activeTab = this.accountsStore.selectedNetwork as keyof Tabs;
+  watch: {
+    walletAddress: {
+      immediate: true,
+      handler() {
+        const selection = this.accountsStore.selectedNetwork.toLowerCase();
+        this.activeTab = isNetworkGroup(selection) ? selection as keyof Tabs : ALL_NETWORKS;
+      },
+    },
   },
   beforeUnmount() { this.viewActive = false; },
   methods: {
@@ -175,9 +179,7 @@ export default defineComponent({ name: 'NetworkManagement',
 
             if (!this.selectedAccount.chains) return false;
 
-            const available = this.selectedAccount.chains.some((el) => selectedNetwork.chainId.includes(el));
-
-            return available;
+            return mobileChainMatches(selectedNetwork, this.selectedAccount.chains);
           }
 
           if (!this.accountsStore.selectedWallet.hasEthereum && BaseApi.isEthereumNetwork(network)) return false;
@@ -185,7 +187,7 @@ export default defineComponent({ name: 'NetworkManagement',
           return true;
     },
     isNetworkSelected(name: string) {
-      return this.accountsStore.selectedNetwork === name;
+      return this.accountsStore.selectedNetwork.toLowerCase() === name.toLowerCase();
     },
     updateActiveTab(tab: Tab) {
       this.activeTab = tab.name as keyof Tabs;
@@ -216,9 +218,9 @@ export default defineComponent({ name: 'NetworkManagement',
           this.$notify({ title: prepNotification, message: '', type: 'success' });
     },
     async toggleFavorite(network: string) {
-      if (this.pendingFavorites.includes(network) || !this.viewActive) return;
-      const address = this.accountsStore.selectedWallet.address;
-      this.pendingFavorites.push(network);
+      const address = this.walletAddress;
+      if (!this.viewActive || this.pendingFavorites.some(item => item.address === address && item.network === network)) return;
+      this.pendingFavorites.push({ address, network });
       try {
         const isFavorite = await this.networksStore.toggleFavoriteNetwork({ networkName: network, address });
         if (!this.viewActive || this.accountsStore.selectedWallet.address !== address) return;
@@ -228,7 +230,7 @@ export default defineComponent({ name: 'NetworkManagement',
         if (this.viewActive && this.accountsStore.selectedWallet.address === address)
           this.$notify({ title: this.$t('addWallet.google.somethingWrong'), message: '', type: 'error' });
       } finally {
-        this.pendingFavorites = this.pendingFavorites.filter((name) => name !== network);
+        this.pendingFavorites = this.pendingFavorites.filter(item => item.address !== address || item.network !== network);
       }
     },
   },

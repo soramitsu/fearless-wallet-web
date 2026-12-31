@@ -1,5 +1,8 @@
-import { UNIVERSAL_WALLET_DERIVATION_PATHS } from '@/consts/universalWallet';
+import vectors from '../../docs/universal-wallet-v2-vectors.json';
+import { UNIVERSAL_WALLET_DERIVATION_PATHS, UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
+import { encodeIrohaI105Address, irohaAddressFormat } from '@/util/iroha';
+import { deriveIrohaSigningKey } from '@/util/irohaKeyring';
 import {
   UNIVERSAL_WALLET_IDENTITY_SCHEMA_VERSION,
   UniversalWalletIdentityError,
@@ -86,6 +89,23 @@ describe('Universal Wallet identity model', () => {
     expect(validateUniversalWalletIdentity(wrongSource)).toContain('invalidLegacySource');
     expect(validateUniversalWalletIdentity(missingReason)).toContain('legacyReasonRequired');
     expect(validateUniversalWalletIdentity(activeWithReason)).toContain('legacyReasonNotAllowed');
+  });
+
+  it('accepts the ML-DSA Taira account that 4.2.13 saved, whose address has the format of data model 5', () => {
+    const { publicKeyHex } = deriveIrohaSigningKey({ mnemonic: vectors.vectors[0].mnemonic, algorithm: 'ml-dsa' });
+    const identityWith = (address: string, chainId: string = UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId) => activeIdentity({
+      publicAccounts: defaultAccounts().map((account) => account.ecosystem === WalletEcosystem.Iroha
+        ? { ...account, address, chainId, publicKeyHex }
+        : account),
+    });
+    const saved = encodeIrohaI105Address(publicKeyHex, 'taira', 5);
+
+    expect(irohaAddressFormat(saved, 'taira')).toBe('newer');
+    expect(validateUniversalWalletIdentity(identityWith(saved))).toEqual([]);
+    expect(validateUniversalWalletIdentity(identityWith(encodeIrohaI105Address(publicKeyHex, 'taira')))).toEqual([]);
+    // Not on the other network, and not for another key.
+    expect(validateUniversalWalletIdentity(identityWith(saved, UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId))).toEqual(['invalidAddress']);
+    expect(validateUniversalWalletIdentity(identityWith(encodeIrohaI105Address('11'.repeat(32), 'taira', 5)))).toEqual(['invalidPublicKeyHex']);
   });
 
   it('allows migration-required identities to be partial but not empty', () => {

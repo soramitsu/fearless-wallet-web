@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { resolveActionCapabilities, failClosedActionCapabilities, isActionCapabilityConfigFresh, type MutableAction } from '@extension-base/services/action-capability-service';
+import type { TonConnectNetwork } from '@/util/tonConnect/device';
 import type { HexString } from '@polkadot/util/types';
 import type { EvmRequests, SolanaRequests, TonRequests } from '@extension-base/services/request-service/types';
 import type { TonConnectApprovalRequest, TonConnectSessionView } from '@extension-base/services/ton-connect-service';
@@ -18,6 +19,7 @@ import type {
   ActiveTabAuthorizeStatus,
   ApproveAuthRequest,
   AuthorizeRequest,
+  BasicTxResponse,
   MetadataRequest,
   ResponseAuthorizeList,
   SigningRequest,
@@ -155,12 +157,12 @@ type Actions = {
   subscribeSolanaSignRequests(this: ExtensionStore): Promise<SolanaRequests>;
   subscribeTonSignRequests(this: ExtensionStore): Promise<TonRequests>;
   subscribeTonConnectRequests(this: ExtensionStore): Promise<TonConnectApprovalRequest[]>;
-  approveTonConnect(this: ExtensionStore, payload: { id: string; address: string }): Promise<boolean>;
+  approveTonConnect(this: ExtensionStore, payload: { id: string; address: string; network?: TonConnectNetwork }): Promise<boolean>;
   rejectTonConnect(this: ExtensionStore, id: string): Promise<boolean>;
   subscribeTonConnectSessions(this: ExtensionStore): Promise<TonConnectSessionView[]>;
   disconnectTonConnectSession(this: ExtensionStore, origin: string): Promise<void>;
   signCancel(this: ExtensionStore, payload: ApprovePayload): Promise<void>;
-  approveSign(this: ExtensionStore, payload: ApprovePayload): Promise<boolean>;
+  approveSign(this: ExtensionStore, payload: ApprovePayload): Promise<boolean | BasicTxResponse>;
   subscribeExtensionRequests(this: ExtensionStore): Promise<boolean>;
   fetchTabStatus(this: ExtensionStore): Promise<void>;
   signSignature(
@@ -356,8 +358,8 @@ export const actions: Actions = {
     return subscribeTonConnectRequests(callback);
   },
 
-  async approveTonConnect({ id, address }) {
-    return approveTonConnectRequest(id, address);
+  async approveTonConnect({ id, address, network }) {
+    return approveTonConnectRequest(id, address, network);
   },
 
   async rejectTonConnect(id) {
@@ -375,6 +377,9 @@ export const actions: Actions = {
   async approveSign({ id, kind }) {
     const queue = SIGNING_QUEUES[kind];
     const signed = await approveSign(id, kind);
+
+    // An earlier transfer stopped it: the screen says so, and the request stays.
+    if (typeof signed === 'object') return signed;
 
     removeSigningRequest(this, queue, id);
     routeSigningRequests(this);
@@ -522,8 +527,6 @@ export const actions: Actions = {
   async subscribeWcSessions() {
     const callback = (requests: WalletConnectSessions) => {
       this.setRequest({ type: 'wcSessions', requests });
-
-      console.info(requests, 'WC sessions');
     };
 
     return walletConnectSessionsSubscribe(callback);

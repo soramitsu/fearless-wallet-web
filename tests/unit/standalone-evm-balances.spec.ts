@@ -55,6 +55,7 @@ describe('the balances of an independently imported Ethereum key', () => {
       networkService: { networkMap, assetsMap },
       getSubstrateApiMap: { polkadot: { api: polkadot.api }, moonbeam: { api: moonbeam.api } },
       balanceService: { setBalanceItem },
+      keyringService: { getSubstrateAddress: (address: string) => address },
     };
     const service = new SubstrateBalanceService(state as never);
 
@@ -95,6 +96,7 @@ describe('the balances of an independently imported Ethereum key', () => {
       networkService: { networkMap, assetsMap },
       getSubstrateApiMap: { polkadot: { api: polkadot.api } },
       balanceService: { setBalanceItem },
+      keyringService: { getSubstrateAddress: (address: string) => address },
     };
     const owner = '5GrwvaEF5zXb26Fz9rcQpDWS57CtERHpNehXCPcNoHGKutQY';
 

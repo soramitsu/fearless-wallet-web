@@ -18,11 +18,19 @@ type HistoryElement = {
   id: string;
   address: string;
   timestamp: string;
-  success: boolean;
+  /** null while a transaction is waiting for confirmation. */
+  success: boolean | null;
   name?: string;
   module?: string;
   method?: string;
   type?: 'rewarded' | 'bridge' | 'slashed';
+  // SubQuery nests call metadata. Subsquid returns it alongside entityType.
+  extrinsic?: {
+    module?: string;
+    method?: string;
+    success?: boolean | null;
+    hash?: string;
+  };
   extrinsicIdx?: number;
   extrinsicHash?: string;
   entityType?: 'CALL' | 'EVENT';
@@ -34,6 +42,8 @@ type HistoryElement = {
 
 type SoraHistoryElement = {
   id: string;
+  dataFrom?: string;
+  dataTo?: string;
   address: string;
   timestamp: string;
   blockHash: string;
@@ -126,6 +136,7 @@ type X1HistoryElement = {
 };
 
 interface SubqueryHistory {
+  stale?: boolean;
   timestamp: number;
   nodes: HistoryElement[];
   pageInfo: {
@@ -134,7 +145,8 @@ interface SubqueryHistory {
   };
 }
 
-type HistoryForWalletAddress = Record<NetworkName, SubqueryHistory>;
+// A registry update can reuse the same display name for a different chain.
+type HistoryForWalletAddress = Record<NetworkName, SubqueryHistory & { sourceChainId?: string }>;
 
 type HistoryForAssetId = Record<WalletAddress, HistoryForWalletAddress>;
 
@@ -145,6 +157,7 @@ type GetHistory = (assetName: AssetName, networkName: NetworkName, address?: str
 enum TransactionType {
   transfer = 'transfer',
   reward = 'reward',
+  extrinsic = 'extrinsic',
   sora = 'sora',
   ton = 'ton',
 }
@@ -218,6 +231,13 @@ interface TonEvent {
 
 type TonEventTokens = Record<string, TonEvent[]>;
 
+type TonHistorySnapshot = {
+  events: TonEventTokens;
+  /** Time of the last successful provider response, in milliseconds. */
+  fetchedAt: number | null;
+  stale: boolean;
+};
+
 export {
   TransactionType,
   GetHistory,
@@ -227,6 +247,7 @@ export {
   GiantsquidHistoryItem,
   Reward,
   TonEventTokens,
+  TonHistorySnapshot,
   HistoryElement,
   Transfer,
   SoraHistoryElement,

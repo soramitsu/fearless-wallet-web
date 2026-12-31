@@ -1,7 +1,8 @@
 import { NETWORK_STATUS } from '@extension-base/api/types/networks';
 import type { NetworkJson, Asset, NetworkEcosystem } from '@extension-base/types';
-import { TON_MAINNET } from '@/consts/networks';
-import { UNIVERSAL_WALLET_CHAIN_REGISTRY, UNIVERSAL_WALLET_NATIVE_PRICE_IDS } from '@/consts/universalWallet';
+import { TON_ID } from '@/consts/currencies';
+import { TON_MAINNET, TON_TESTNET } from '@/consts/networks';
+import { UNIVERSAL_WALLET_CHAIN_REGISTRY, UNIVERSAL_WALLET_IROHA_NETWORKS, UNIVERSAL_WALLET_NATIVE_PRICE_IDS } from '@/consts/universalWallet';
 import { WalletEcosystem } from '@/interfaces';
 import { isSameString } from '@/helpers';
 import {
@@ -20,6 +21,7 @@ const OWNED_ICONS_URL = 'https://raw.githubusercontent.com/soramitsu/fearless-wa
 const BUNDLED_ICONS_PATH = '/icons';
 // Icons for registry chains the remote chain catalog does not list yet; other entries keep their symbol.
 const REGISTRY_TOKEN_ICONS: Partial<Record<string, string>> = {
+  TON: `${OWNED_ICONS_URL}/tokens/coloured/TON.svg`,
   BTC: `${OWNED_ICONS_URL}/tokens/coloured/BTC.svg`,
   SOL: `${BUNDLED_ICONS_PATH}/tokens/coloured/SOL.svg`,
   XOR: `${OWNED_ICONS_URL}/tokens/coloured/XOR.svg`,
@@ -33,6 +35,7 @@ const REGISTRY_TOKEN_ASSETS: Readonly<Partial<Record<string, readonly Asset[]>>>
   ],
 });
 const REGISTRY_NETWORK_ICONS: Partial<Record<string, string>> = {
+  [WalletEcosystem.Ton]: `${OWNED_ICONS_URL}/chains/white/tonchain.svg`,
   [WalletEcosystem.Bitcoin]: REGISTRY_TOKEN_ICONS.BTC,
   [WalletEcosystem.Iroha]: `${OWNED_ICONS_URL}/chains/white/SORA.svg`,
   [WalletEcosystem.Solana]: REGISTRY_TOKEN_ICONS.SOL,
@@ -57,22 +60,46 @@ function mergeUniversalWalletRegistryNetworks(
 ): void {
   for (const registryNetwork of createUniversalWalletRegistryNetworks(registry)) {
     const existingKey = findExistingNetworkKey(networkMap, registryNetwork);
-    const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name];
+    const minamoto = registryNetwork.chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.chainId;
+    const storedNetwork = storedNetworks?.[existingKey ?? registryNetwork.name] ?? storedNetworks?.[registryNetwork.name]
+      ?? (minamoto ? storedNetworks?.['SORA Nexus'] : undefined);
 
-    if (!existingKey) {
-      networkMap[registryNetwork.name] = {
-        ...registryNetwork,
-        currentProvider: storedNetwork?.currentProvider || registryNetwork.currentProvider,
-        customNodes: storedNetwork?.customNodes ?? registryNetwork.customNodes,
-        customProviders: storedNetwork?.customProviders ?? registryNetwork.customProviders,
-        isManual: storedNetwork?.isManual,
-        favorite: storedNetwork?.favorite ?? registryNetwork.favorite,
-      };
-
+    if (registryNetwork.chainId === 'ton:testnet') {
+      // Old v13 rows point to the mainnet explorer and price feed. Keep only the user's favorites.
+      const old = existingKey ? networkMap[existingKey] : undefined;
+      if (existingKey && existingKey !== registryNetwork.name) delete networkMap[existingKey];
+      networkMap[registryNetwork.name] = { ...registryNetwork, favorite: storedNetwork?.favorite ?? old?.favorite ?? [] };
       continue;
     }
 
-    networkMap[existingKey] = mergeRegistryNetworkDefaults(networkMap[existingKey], registryNetwork, storedNetwork);
+    if (minamoto) {
+      // Retire the offline-only catalog row. Preserve favorites and discovered tokens, but never
+      // reuse an old placeholder asset, provider or testnet metadata for this deployment.
+      const old = existingKey ? networkMap[existingKey] : undefined;
+      const tokens = old?.assets.filter((asset) => !asset.isNative && !asset.isUtility &&
+        asset.id !== UNIVERSAL_WALLET_IROHA_NETWORKS.nexus.nativeAsset.id) ?? [];
+      if (existingKey && existingKey !== registryNetwork.name) delete networkMap[existingKey];
+      networkMap[registryNetwork.name] = {
+        ...registryNetwork,
+        assets: [...registryNetwork.assets, ...tokens],
+        favorite: storedNetwork?.favorite ?? old?.favorite ?? [],
+      };
+      continue;
+    }
+
+    const key = existingKey ?? registryNetwork.name;
+    const merged = existingKey
+      ? mergeRegistryNetworkDefaults(networkMap[key], registryNetwork, storedNetwork)
+      : {
+          ...registryNetwork,
+          currentProvider: storedNetwork?.currentProvider || registryNetwork.currentProvider,
+          customNodes: storedNetwork?.customNodes ?? registryNetwork.customNodes,
+          customProviders: storedNetwork?.customProviders ?? registryNetwork.customProviders,
+          isManual: storedNetwork?.isManual,
+          favorite: storedNetwork?.favorite ?? registryNetwork.favorite,
+        };
+
+    networkMap[key] = migrateSolanaRegistryNode(merged, registryNetwork);
   }
 }
 
@@ -108,7 +135,9 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
   const nativeAsset = entry.nativeAsset ? [createNativeAsset(entry)] : [];
   // A copy per network, as the native asset is, so no network shares an asset object with another.
   const tokenAssets = (REGISTRY_TOKEN_ASSETS[entry.chainId] ?? []).map((asset) => ({ ...asset }));
-  const active = entry.enabledByDefault && nodes.length > 0;
+  // Bitcoin uses Esplora directly. Its indexer must never enter the RPC node picker.
+  const hasIndexer = entry.ecosystem === WalletEcosystem.Bitcoin && entry.endpoints.some(({ kind }) => kind === 'indexer');
+  const active = entry.enabledByDefault && (nodes.length > 0 || hasIndexer);
 
   return {
     key: name,
@@ -120,7 +149,7 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
     customProviders: {},
     genesisHash: `0x${entry.chainId}`,
     ss58Format: DEFAULT_ADDRESS_PREFIX,
-    disabled: !entry.enabledByDefault,
+    disabled: !entry.enabledByDefault && entry.id !== 'ton-testnet',
     networkStatus: active ? NETWORK_STATUS.DISCONNECTED : undefined,
     chainId: entry.chainId,
     name,
@@ -133,6 +162,24 @@ function createNetworkFromRegistryEntry(entry: UniversalWalletChainRegistryEntry
     types: { name, url: '' },
     options: getRuntimeOptions(entry),
     favorite: [],
+  };
+}
+
+// Older builds stored this node in both the cached catalog and user preferences. It refuses extension origins.
+function migrateSolanaRegistryNode(network: NetworkJson, registry: NetworkJson): NetworkJson {
+  if (registry.chainId !== 'solana:mainnet') return network;
+  const old = 'https://api.mainnet-beta.solana.com';
+  const replacement = registry.nodes.find((node) => node.name === 'solana-mainnet-rpc');
+  if (!replacement || replacement.url === old) return network;
+  const isRetired = (node: NetworkJson['nodes'][number]) => node.name === replacement.name && node.url === old;
+  const replaceSelected = network.currentProvider === old &&
+    !network.customNodes?.some((node) => node.url === old) && !Object.values(network.customProviders ?? {}).includes(old);
+  if (!replaceSelected && !network.nodes.some(isRetired)) return network;
+  return {
+    ...network,
+    nodes: network.nodes.map((node) => isRetired(node) ? replacement : node),
+    providers: { ...network.providers, [replacement.name]: replacement.url },
+    currentProvider: replaceSelected ? replacement.url : network.currentProvider,
   };
 }
 
@@ -230,7 +277,7 @@ function createNativeAsset(entry: UniversalWalletChainRegistryEntry): Asset {
   const symbol = nativeAsset?.symbol ?? 'UNKNOWN';
 
   return {
-    id: nativeAsset?.id ?? symbol,
+    id: ecosystem === WalletEcosystem.Ton ? TON_ID : nativeAsset?.id ?? symbol,
     type: ecosystem as Asset['type'],
     name: nativeAsset?.name ?? symbol,
     symbol,
@@ -273,6 +320,13 @@ function createNodes(endpoints: UniversalWalletRegistryEndpoint[]): NetworkJson[
 }
 
 function createExternalApi(entry: UniversalWalletChainRegistryEntry): NetworkJson['externalApi'] {
+  if (entry.ecosystem === WalletEcosystem.Ton) {
+    const host = entry.id === 'ton-testnet' ? 'testnet.tonviewer.com' : 'tonviewer.com';
+    return {
+      history: { type: 'ton', url: getHistoryEndpoint(entry)?.url ?? entry.endpoints[0].url },
+      explorers: [{ type: 'tonviewer', types: ['tonAccount', 'tonTransaction'], url: `https://${host}/{type}/{value}` }],
+    } as NetworkJson['externalApi'];
+  }
   const historyEndpoint = getHistoryEndpoint(entry);
 
   if (!historyEndpoint) return undefined;
@@ -292,6 +346,7 @@ function getHistoryEndpoint(entry: UniversalWalletChainRegistryEntry): Universal
     );
   }
 
+  if (entry.chainId === 'solana:devnet') return entry.endpoints.find(({ kind }) => kind === 'rpc');
   return entry.endpoints.find(({ kind }) => kind === 'indexer');
 }
 
@@ -306,6 +361,7 @@ function getHistoryType(ecosystem: string): NonNullable<NonNullable<NetworkJson[
 
 function getRuntimeNetworkName(entry: UniversalWalletChainRegistryEntry): string {
   if (entry.id === 'ton-mainnet') return TON_MAINNET;
+  if (entry.id === 'ton-testnet') return TON_TESTNET;
   if (entry.id === 'taira-testnet') return TAIRA_TESTNET_NETWORK_NAME;
 
   return entry.displayName;

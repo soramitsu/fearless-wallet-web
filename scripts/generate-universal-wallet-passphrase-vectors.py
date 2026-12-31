@@ -382,17 +382,36 @@ def i105(canonical: bytes, sentinel: str) -> str:
     return sentinel + ''.join(I105_ALPHABET[d] for d in digits + checksum)
 
 
+def account_id(public: bytes) -> bytes:
+    # Data model 5 (specs/account_id_commitment.md): the ID commits to the key. The preimage is the ID of data
+    # model 4, which holds the key, with the new header.
+    digest = hashlib.blake2b(bytes([0x04, 0x00, 0x01, 0x20]) + public, digest_size=48, person=b'iroha:acct:id:v1')
+    return bytes([0x04, 0x01]) + digest.digest()
+
+
+# Networks whose pinned ledger runs data model 5: neither, since taira.sora.org answers for its October 2026 ledger. A
+# network named here also gets 'retired', the same key's address before it moved.
+DATA_MODEL_5_NETWORKS = frozenset()
+
+
 def iroha(seed: bytes):
     path = "m/44'/617'/0'/0'"
     public = ed_public_key(slip10_ed25519(seed, path))
-    canonical = bytes([0x02, 0x00, 0x01, 0x20]) + public
-    entry = lambda sentinel, discriminant: {
-        'publicKeyHex': public.hex(),
-        'canonicalHex': '0x' + canonical.hex(),
-        'i105': i105(canonical, sentinel),
-        'chainDiscriminant': discriminant,
-    }
-    return {'derivationPath': path, 'taira': entry('test', 369), 'nexus': entry('sora', 753)}
+    embedded = bytes([0x02, 0x00, 0x01, 0x20]) + public
+
+    def entry(network: str, sentinel: str, discriminant: int):
+        moved = network in DATA_MODEL_5_NETWORKS
+        canonical = account_id(public) if moved else embedded
+        retired = {'canonicalHex': '0x' + embedded.hex(), 'i105': i105(embedded, sentinel)}
+        return {
+            'publicKeyHex': public.hex(),
+            'canonicalHex': '0x' + canonical.hex(),
+            'i105': i105(canonical, sentinel),
+            'chainDiscriminant': discriminant,
+            **({'retired': retired} if moved else {}),
+        }
+
+    return {'derivationPath': path, 'taira': entry('taira', 'test', 369), 'nexus': entry('nexus', 'sora', 753)}
 
 
 def solana(seed: bytes):

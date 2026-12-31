@@ -1,0 +1,30 @@
+.connection-review {
+  box-sizing: border-box;
+  width: 100%;
+  min-width: 0;
+  flex: none;
+  padding: 14px 16px;
+  background: var(--fw-raised);
+  border: 1px solid var(--fw-stroke-control);
+  border-radius: 16px;
+  text-align: left;
+  line-height: 1.45;
+  font-size: 0.875rem;
+  color: var(--fw-text-1);
+  overflow-wrap: anywhere;
+
+  h3, h4, p, ul, dl, dd { margin: 0; }
+  h3, h4 { font-weight: 650; font-size: 0.94rem; }
+  p, dt { margin-top: 5px; color: var(--fw-text-2); }
+  ul { padding-left: 1.2em; margin-top: 8px; }
+  li + li { margin-top: 3px; }
+  dd, &__address { font-family: var(--fw-font-mono); font-size: 0.8rem; unicode-bidi: isolate; }
+  &__address, &__origin { display: block; margin-top: 3px; }
+  &__origin { font-weight: 600; }
+  &__group, details { margin-top: 12px; padding-top: 10px; border-top: 1px solid var(--fw-divider); }
+  p.connection-review__warning { color: var(--fw-warning, var(--fw-text-1)); font-weight: 600; margin-top: 8px; }
+  p.connection-review__boundary { margin-top: 8px; }
+  summary { cursor: pointer; font-weight: 600; padding-block: 4px; }
+  summary:focus-visible { outline: 2px solid var(--fw-focus); outline-offset: 3px; }
+  details h4 { margin-top: 12px; }
+}

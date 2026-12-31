@@ -17,7 +17,7 @@
         <div class="value" data-testid="operationValue">{{ value }}</div>
       </div>
 
-      <Icon icon="chevron-right" className="chevron" data-testid="operationDetails" @click="openDetails" />
+      <Icon icon="chevron-right" className="chevron" data-testid="operationDetails" />
     </div>
   </div>
 </template>
@@ -51,33 +51,33 @@ export default defineComponent({ name: 'HistoryItem' ,
     method() {
       return this.history.method;
     },
+    assetId() {
+      return this.method === 'rewarded' ? this.rewardedAssetId : this.stakingAssetId;
+    },
     historyValue() {
-      return getHistoryValue(this.history, this.stakingAssetId, this.network, this.address, true);
+      return getHistoryValue(this.history, this.assetId, this.network, this.address, true);
     },
     amount() {
+      if (this.historyValue.value === null) return '—';
       return `${this.historyValue.signTransfer}${this.$n(this.historyValue.value, 'decimalPrecise')}`;
     },
     networkFee() {
       return this.history.networkFee;
     },
     symbol() {
-      if (this.method === 'rewarded') return this.rewardedCurrency?.symbol;
-
-          return this.currency?.symbol;
+      return this.currency?.symbol;
     },
     date() {
       return getFormattedDate(this.history.timestamp);
     },
     currency() {
-      return this.accountsStore.balances.find(({ groupId }) => groupId === this.stakingAssetId);
+      return this.accountsStore.balances.find(({ groupId }) => groupId === this.assetId);
     },
-    rewardedCurrency() {
-      return this.accountsStore.balances.find(({ groupId }) => groupId === this.rewardedAssetId);
-    },
-    assetPrice() {
-      const priceId = this.currency?.priceId ?? '';
-
-          return this.networksStore.getAssetPrice(priceId).price;
+    assetPrice(): number | null {
+      const priceId = this.currency?.priceId;
+      if (!priceId) return null;
+      const quote = this.networksStore.getAssetPrice(priceId);
+      return quote.isExist && Number.isFinite(quote.price) && quote.price > 0 ? quote.price : null;
     },
     address() {
       if (BaseApi.isEthereumNetwork(this.network.toLowerCase())) return this.accountsStore.selectedWallet.ethereumAddress;
@@ -87,9 +87,10 @@ export default defineComponent({ name: 'HistoryItem' ,
           return BaseApi.encodeAddress(this.accountsStore.selectedWallet.address, network.addressPrefix);
     },
     value() {
+      if (this.historyValue.value === null || this.assetPrice === null) return '—';
       const value = this.historyValue.value * this.assetPrice;
 
-          return `${this.accountsStore.fiatSymbol}${this.$n(value, 'price')}`;
+      return `${this.accountsStore.fiatSymbol}${this.$n(value, 'price')}`;
     },
   },
   methods: {

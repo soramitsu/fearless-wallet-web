@@ -68,7 +68,8 @@ type Backups = typeof backups306;
 type BackupWallet = Backups['wallets'][number] & { ethereumBackup?: KeyringPair$Json };
 
 const DEVICE_PASSWORD = 'Master password on the new device';
-const SCRYPT_SUITE = { timeout: 180_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(180_000, __FEARLESS_TEST_BUDGET__) };
 const [import12, default24] = vectors.vectors;
 const [trezor, unicode] = passphraseVectors.vectors;
 

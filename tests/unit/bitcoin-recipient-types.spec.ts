@@ -1,5 +1,6 @@
 import * as bitcoin from 'bitcoinjs-lib';
 import * as ecc from 'tiny-secp256k1';
+import { vi } from 'vitest';
 
 import { normalizeRecipient } from '@extension-base/api/bitcoin/transfer';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
@@ -9,6 +10,7 @@ import {
   isBitcoinAddress,
   isBitcoinRecipientAddress,
 } from '@/util/bitcoin';
+import * as keyring from '@/util/bitcoinKeyring';
 import {
   buildBitcoinP2wpkhTransaction,
   estimateBitcoinTransactionVSize,
@@ -61,6 +63,69 @@ describe('Bitcoin recipient address types', () => {
     expect(decodeBitcoinRecipient(address.toUpperCase(), 'mainnet')?.type).toBe('p2wpkh');
     expect(decodeBitcoinRecipient(`${address.slice(0, 6).toUpperCase()}${address.slice(6)}`, 'mainnet')).toBeNull();
     expect(normalizeRecipient(address.toUpperCase(), 'mainnet')).toBe(address);
+  });
+
+  it.each([
+    ['mainnet', bitcoin.networks.bitcoin],
+    ['testnet', bitcoin.networks.testnet],
+  ] as const)('requires a valid x-only output key for %s Taproot recipients', (kind, network) => {
+    const p = 2n ** 256n - 2n ** 32n - 977n;
+    const samples = [
+      [0n, false],
+      [1n, true],
+      [5n, false],
+      [p - 3n, true],
+      [p - 1n, false],
+      [p, false],
+      [p + 1n, false], // Reducing this modulo p would incorrectly accept x=1.
+      [2n ** 256n - 1n, false],
+    ] as const;
+
+    for (const [x, valid] of samples) {
+      const program = Buffer.from(x.toString(16).padStart(64, '0'), 'hex');
+      const address = bitcoin.address.toBech32(program, 1, network.bech32);
+
+      expect(ecc.isXOnlyPoint(program)).toBe(valid);
+      for (const text of [address, address.toUpperCase()]) {
+        expect(isBitcoinRecipientAddress(text, kind)).toBe(valid);
+        if (valid) {
+          expect(normalizeRecipient(text, kind)).toBe(address);
+          expect(Buffer.from(decodeBitcoinRecipient(text, kind)!.scriptPubKey).toString('hex')).toBe(
+            bitcoin.address.toOutputScript(address, network).toString('hex')
+          );
+        } else {
+          expect(decodeBitcoinRecipient(text)).toBeNull();
+          expect(() => normalizeRecipient(text, kind)).toThrow('invalid_bitcoin_recipient');
+        }
+      }
+
+      // A v0 script hash is an opaque 32-byte value, even if it cannot encode a point.
+      const scriptHash = bitcoin.address.toBech32(program, 0, network.bech32);
+      expect(decodeBitcoinRecipient(scriptHash, kind)?.type).toBe('p2wsh');
+    }
+  });
+
+  it('rejects an invalid second Taproot output before deriving a signing key', () => {
+    const derive = vi.spyOn(keyring, 'deriveBitcoinKey').mockImplementation(() => {
+      throw new Error('unexpected key derivation');
+    });
+    try {
+      const invalid = bitcoin.address.toBech32(Buffer.alloc(32), 1, 'bc');
+      expect(() =>
+        buildBitcoinP2wpkhTransaction({
+          feeSat: 900,
+          inputs: [{ txid: '11'.repeat(32), value: 2_900, vout: 0 }],
+          mnemonicOrSeed: 'unused synthetic fixture',
+          outputs: [
+            { address: RECIPIENTS.mainnet.p2tr, value: 1_000 },
+            { address: invalid, value: 1_000 },
+          ],
+        })
+      ).toThrow('invalid_output_address');
+      expect(derive).not.toHaveBeenCalled();
+    } finally {
+      derive.mockRestore();
+    }
   });
 
   it('keeps case-sensitive Base58 recipients exactly as entered', () => {

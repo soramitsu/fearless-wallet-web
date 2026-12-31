@@ -1,4 +1,4 @@
-// The wallet's two transfer sounds (brand kit v3: audio/send.m4a, audio/receive.m4a, synthesised for the kit). Only
+// The Yatagarasu send call and the receive chime ship with the wallet. Only
 // visible wallet pages import this module; the background worker never plays anything.
 //
 // The files ship inside this chunk and are decoded ahead of the first use with an OfflineAudioContext, so neither the
@@ -81,6 +81,9 @@ export async function playSound(name: SoundName): Promise<SoundOutcome> {
       await Promise.race([context.resume().catch(() => undefined), new Promise((resolve) => setTimeout(resolve, RESUME_WAIT_MS))]);
     }
     if (context.state !== 'running') return report({ played: false, name, reason: 'blocked' });
+    // Decoding or resuming may have yielded while the user muted the wallet or switched tabs.
+    if (!soundEffectsEnabled()) return report({ played: false, name, reason: 'off' });
+    if (globalThis.document?.hidden) return report({ played: false, name, reason: 'hidden' });
     const source = context.createBufferSource();
     source.buffer = buffer;
     source.connect(context.destination);

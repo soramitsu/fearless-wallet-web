@@ -37,6 +37,15 @@ const groupOf: GroupOf = (key) => (key === DOT_RELAY.key || key === DOT_HUB.key 
 describe('buildTokenLocations', () => {
   const dot = buildTokenLocations('group:dot', REFS, groupOf, '2120')!;
 
+  it('combines the prior values of every holding when daily changes differ', () => {
+    const refs = holdingRefs([wallet('Main', [
+      { ...DOT_RELAY, fiat: '200', changePercent: '100' },
+      { ...DOT_HUB, fiat: '50', changePercent: '-50' },
+    ])]);
+
+    expect(buildTokenLocations('group:dot', refs, groupOf, '250')!.changePercent).toBe('25');
+  });
+
   it('gathers a group across every wallet and network, and sums it', () => {
     expect(dot).toMatchObject({ key: 'group:dot', symbol: 'DOT', name: 'Polkadot', amount: '24', fiat: '120', changePercent: '2.5' });
     expect(dot.holdings).toHaveLength(3);

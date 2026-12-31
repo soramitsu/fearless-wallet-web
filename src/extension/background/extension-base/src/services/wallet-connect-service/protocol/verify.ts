@@ -128,8 +128,8 @@ export class VerifyClient {
         context.verified.isScam = attested.isScam;
         context.verified.validation = attested.origin === originOf(params.metadata.url) ? 'VALID' : 'INVALID';
       }
-    } catch (error) {
-      console.warn('WalletConnect verification is unavailable', error);
+    } catch {
+      console.warn('WalletConnect verification is unavailable');
     }
 
     return context;

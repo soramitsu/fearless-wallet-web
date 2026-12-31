@@ -80,6 +80,7 @@ vi.mock('@polkadot/phishing', () => ({ checkIfDenied: vi.fn(async () => false) }
 vi.mock('@/sora/cosigner', () => ({ decryptForCosigner: vi.fn(), encryptForCosigners: vi.fn() }));
 // Extension is exercised through its prototype; its services are never built.
 vi.mock('@extension-base/services', () => ({}));
+vi.mock('@extension-base/stores/Storage', () => import('./helpers/memoryStorage'));
 vi.mock('@extension-base/background/handlers', () => ({ state: {}, extension: {}, handlers: vi.fn() }));
 vi.mock('@extension-base/utils/crossenv', () => ({
   chrome: { runtime: { getURL: (path: string) => `chrome-extension://fixture/${path}` } },
@@ -90,6 +91,7 @@ import { accountStorageKey } from '@extension-base/services/keyring-service/Acco
 import { TonSeedVault } from '@extension-base/services/keyring-service/TonSeedVault';
 import { captureWalletConnectSigningContext } from '@extension-base/services/wallet-connect-service/signingContext';
 import Extension from '@extension-base/background/handlers/Extension';
+import { storedItems } from './helpers/memoryStorage';
 import type State from '@extension-base/background/handlers/State';
 import type { KeyringPair, KeyringPair$Json } from '@polkadot/keyring/types';
 import { CURRENT_WALLET_SECURITY_GENERATION } from '@/util/walletSecurity';
@@ -102,7 +104,8 @@ const CHILD_PASSWORD = '2.6.3 child json password';
 const MASTER = 'current master password';
 const TOPIC = 'wc-topic';
 // Every step is real scrypt (N = 2^15).
-const SCRYPT_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const SCRYPT_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 function storedAccount(
   suri: string,
@@ -152,6 +155,7 @@ beforeAll(async () => {
 });
 
 beforeEach(() => {
+  storedItems.clear();
   mocks.backend = new Keyring({ type: 'sr25519' });
   mocks.stored.clear();
   mocks.hash = MASTER;
@@ -180,6 +184,8 @@ function qualifyWcRequest(
     acknowledged: true,
     expiry: Math.floor(Date.now() / 1000) + 600,
     peer: { publicKey: 'public-peer', metadata: { url: 'https://public.example' } },
+    requiredNamespaces: { eip155: { chains: ['eip155:1'], methods: [request.request.params.request.method], events: [] } },
+    optionalNamespaces: {},
     namespaces: {
       eip155: { accounts: [`eip155:1:${address}`], methods: [request.request.params.request.method], events: [] },
     },

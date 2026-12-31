@@ -9,6 +9,7 @@ import { hasWalletConnectData } from '@extension-base/services/wallet-connect-se
 import { isWalletSession, walletConnectClient } from '@extension-base/services/wallet-connect-service/client';
 import WalletConnectRetiredSessions from '@extension-base/stores/WalletConnectRetiredSessions';
 import { isSameAddress } from '@extension-base/utils';
+import { siteError } from '@extension-base/utils/siteErrors';
 import { sessionAuthority } from './sessionAuthority';
 import { readSessionKey } from './sessionKey';
 import type { WalletConnectClient } from '@extension-base/services/wallet-connect-service/protocol/client';
@@ -74,7 +75,7 @@ export class WalletConnectService {
     this.eip155RequestHandler = new Eip155RequestHandler(this.state, this);
     this.polkadotRequestHandler = new PolkadotHandler(this.state, this);
 
-    this.initClient().catch(console.error);
+    this.initClient().catch(() => console.error('Could not start WalletConnect'));
   }
 
   // The client also holds Fearless's mobile pairings, where Fearless is the dApp. They are never listed or signed here.
@@ -166,7 +167,7 @@ export class WalletConnectService {
       await this.authority.approve(approved.topic, assertCurrent);
     } catch (error) {
       await this.retireSession(approved.topic);
-      void this.client!.disconnect({ topic: approved.topic, reason: getSdkError('USER_DISCONNECTED') }).catch(console.error);
+      void this.client!.disconnect({ topic: approved.topic, reason: getSdkError('USER_DISCONNECTED') }).catch(() => console.error('Could not tell the relay a WalletConnect session ended'));
       throw error;
     }
 
@@ -186,7 +187,7 @@ export class WalletConnectService {
     void Promise.resolve().then(() => this.client?.disconnect({
       topic,
       reason: getSdkError('USER_DISCONNECTED'),
-    })).catch(console.error);
+    })).catch(() => console.error('Could not tell the relay a WalletConnect session ended'));
 
     this.updateSessions();
   }
@@ -200,7 +201,7 @@ export class WalletConnectService {
     }
     await retirement;
     for (const topic of topics)
-      void this.client?.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') }).catch(console.error);
+      void this.client?.disconnect({ topic, reason: getSdkError('USER_DISCONNECTED') }).catch(() => console.error('Could not tell the relay a WalletConnect session ended'));
     this.updateSessions();
   }
 
@@ -226,7 +227,7 @@ export class WalletConnectService {
   private onSessionProposal(proposal: WcSessionProposalEvent) {
     this.checkClient();
     if (this.state.keyringService.isResetting) {
-      void this.rejectSession(proposal.id).catch(console.error);
+      void this.rejectSession(proposal.id).catch(() => console.error('Could not refuse the WalletConnect proposal'));
       return;
     }
 
@@ -245,21 +246,21 @@ export class WalletConnectService {
       else if (chainId.startsWith('polkadot:')) this.polkadotRequestHandler.handleRequest(requestEvent);
       else throw Error(getSdkError('UNSUPPORTED_NAMESPACE_KEY').message);
     } catch (e) {
-      console.info(e);
+      console.info('A WalletConnect request could not be handled');
 
       try {
         const requestSession = this.getSession(topic);
         const notSupportRequest = convertNotSupportRequest(requestEvent, requestSession.peer.metadata.url);
 
         this.requestService.addNotSupportWCRequest(notSupportRequest);
-      } catch (e) {
-        console.info(e);
+      } catch {
+        console.info('A WalletConnect request could not be listed as unsupported');
       }
 
       this.responseRequest({
         topic,
-        response: formatJsonRpcError(id, (e as Error).message),
-      }).catch(console.error);
+        response: formatJsonRpcError(id, siteError(e, this.state, params)),
+      }).catch(() => console.error('Could not answer a WalletConnect request'));
     }
   }
 
@@ -273,10 +274,8 @@ export class WalletConnectService {
     this.client?.on('session_proposal', (event) => this.onSessionProposal(event));
     this.client?.on('session_request', (event) => this.onSessionRequest(event));
     this.client?.on('session_request_expire', ({ id }) => this.expiredRequestIds.add(id));
-    this.client?.on('session_delete', ({ topic }) => this.retireSession(topic).catch(console.error));
-    this.client?.on('session_expire', ({ topic }) => this.retireSession(topic).catch(console.error));
-    this.client?.on('session_ping', (data: unknown) => console.info('ping', data));
-    this.client?.on('session_event', (data: unknown) => console.info('event', data));
+    this.client?.on('session_delete', ({ topic }) => this.retireSession(topic).catch(() => console.error('Could not end a deleted WalletConnect session')));
+    this.client?.on('session_expire', ({ topic }) => this.retireSession(topic).catch(() => console.error('Could not end an expired WalletConnect session')));
     this.client?.on('session_update', ({ topic }) => this.sessionChanged(topic));
     this.client?.on('session_extend', ({ topic }) => this.sessionChanged(topic));
   }

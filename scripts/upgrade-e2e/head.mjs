@@ -3,7 +3,7 @@
 import { Keyring } from '@polkadot/keyring';
 import { u8aToHex, u8aWrapBytes } from '@polkadot/util';
 import { cryptoWaitReady, decodeAddress, signatureVerify } from '@polkadot/util-crypto';
-import { Address, Cell, loadMessage } from '@ton/core';
+import { Address, Cell, loadMessage, loadMessageRelaxed } from '@ton/core';
 import { signVerify } from '@ton/crypto';
 import { HDNodeWallet, Wallet, verifyMessage } from 'ethers';
 import { cdp, devtools, sleep, waitFor } from './chrome.mjs';
@@ -266,9 +266,9 @@ export async function signThroughDapp({ port, popup, dappUrl, kind, address, mes
 /**
  * A6: a TON wallet v4 external message as the build sent it to TI: it is addressed to the sender's wallet, carries the
  * seqno TI reported, and its Ed25519 signature over the rest of the body verifies against the public key stored with
- * the account.
+ * the account. The TON payment inside carries exactly the given text comment, or none.
  */
-export function verifyTonTransfer(boc, { from, publicKeyHex, seqno }) {
+export function verifyTonTransfer(boc, { from, publicKeyHex, seqno, tonMemo = '' }) {
   try {
     const message = loadMessage(Cell.fromBase64(boc).beginParse());
     if (message.info.type !== 'external-in') return { ok: false, reason: message.info.type };
@@ -281,7 +281,11 @@ export function verifyTonTransfer(boc, { from, publicKeyHex, seqno }) {
     const sentSeqno = fields.loadUint(32);
     const valid = signVerify(signed.hash(), signature, Buffer.from(publicKeyHex, 'hex'));
     const to = message.info.dest.equals(Address.parse(from));
-    return { ok: valid && to && sentSeqno === seqno, valid, to, seqno: sentSeqno };
+    fields.loadUint(16); // operation and send mode
+    const payment = loadMessageRelaxed(fields.loadRef().beginParse()).body.beginParse();
+    // A text comment is 32 zero bits and the text; a payment without one has an empty body.
+    const memo = payment.remainingBits === 0 ? '' : payment.loadUint(32) === 0 ? payment.loadStringTail() : undefined;
+    return { ok: valid && to && sentSeqno === seqno && memo === tonMemo, valid, to, seqno: sentSeqno, memo };
   } catch (error) {
     return { ok: false, reason: String(error?.message ?? error) };
   }

@@ -21,7 +21,7 @@ import type {
   UniversalWalletPasswordStatus,
   UniversalWalletPasswordSwitchResult,
 } from '@extension-base/background/types/types';
-import type { DerivationPath, NetworkName, TonEventTokens } from '@/interfaces';
+import type { DerivationPath, NetworkName, TonEventTokens, TonHistorySnapshot } from '@/interfaces';
 import type { WordCount } from '@extension-base/services';
 import type { TonImportChoice } from '@/util/tonKeyring';
 import type { SubstratePasswordRule } from '@extension-base/services/keyring-service/SubstratePassword';
@@ -101,8 +101,8 @@ export function substratePasswordAccounts(suri: string, type: KeypairType): Prom
   return sendMessage('pri(keyring.substratePasswordAccounts)', { suri, type });
 }
 
-export function universalWalletPasswordDiscovery(mnemonic: string): Promise<UniversalWalletPasswordDiscoveryItem[]> {
-  return sendMessage('pri(keyring.universalWalletPasswordDiscovery)', { mnemonic });
+export function universalWalletPasswordDiscovery(mnemonic: string, skipLegacyIroha = false): Promise<UniversalWalletPasswordDiscoveryItem[]> {
+  return sendMessage('pri(keyring.universalWalletPasswordDiscovery)', { mnemonic, skipLegacyIroha });
 }
 
 export function universalWalletPasswordStatus(address: string): Promise<UniversalWalletPasswordStatus> {
@@ -177,8 +177,10 @@ export function getPortfolioHoldings(request: RequestPortfolioHoldings | null = 
   return sendMessage('pri(accounts.portfolioHoldings)', request);
 }
 
-export function getHistory(address: string, network: NetworkName): Promise<TonEventTokens> {
-  return sendMessage('pri(accounts.getHistory)', { address, network });
+export function getHistory(address: string, network: NetworkName): Promise<TonEventTokens>;
+export function getHistory(address: string, network: NetworkName, includeStatus: true): Promise<TonEventTokens | TonHistorySnapshot>;
+export function getHistory(address: string, network: NetworkName, includeStatus?: boolean) {
+  return sendMessage('pri(accounts.getHistory)', includeStatus ? { address, network, includeStatus } : { address, network });
 }
 
 export function getRecoveryRecords(): Promise<RecoveryRecordSummary[]> {

@@ -198,7 +198,7 @@ describe('legacy encrypted account upgrade', () => {
     const parent = pair(SUBSTRATE, true, 'master-password');
     const child = pair(EVM, false, 'separate-evm-password');
     mocks.master = 'master-password';
-    const keyring = service();
+    const keyring = service(true);
     expect(keyring.unlockPair(SUBSTRATE)).toBe(true);
     expect(parent.isLocked).toBe(false);
     expect(child.decodePkcs8).not.toHaveBeenCalled();

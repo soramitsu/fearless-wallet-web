@@ -1,3 +1,4 @@
+import { UNIVERSAL_WALLET_IROHA_NETWORKS } from '@/consts/universalWallet';
 import { isSendCapabilityVetoed, type SendCapabilityVetoes } from '@/util/sendKillSwitch';
 
 export function isBitcoinTransfersEnabled(): boolean {
@@ -13,19 +14,24 @@ export function isIrohaTransfersEnabled(): boolean {
   return process.env.VUE_APP_ENABLE_IROHA_TRANSFERS === 'true';
 }
 
-// IrohaConnect signs dApp-supplied bytes without decoding them, so release
-// builds keep it compiled off until decoded-payload signing ships. Only the
-// exact reviewed `true` enables it, and the Vite config refuses that value in
-// production mode.
+// The release manifest has transfer evidence only for Taira. A readable deployment
+// does not inherit another deployment's authorization to spend.
+export function isIrohaSendNetwork(chainId?: string): boolean {
+  return chainId === UNIVERSAL_WALLET_IROHA_NETWORKS.taira.chainId && isIrohaTransfersEnabled();
+}
+
+// IrohaConnect ships enabled: every dApp transaction is decoded, rebuilt byte for byte and shown before the account
+// key signs its hash, and raw requests are never signed with the account key. An explicit build-time `false` still
+// compiles it off as a kill switch.
 export function isIrohaConnectEnabled(): boolean {
-  return process.env.VUE_APP_ENABLE_IROHA_CONNECT === 'true';
+  return process.env.VUE_APP_ENABLE_IROHA_CONNECT !== 'false';
 }
 
 // Bitcoin and Solana sends are compiled on for this release. The remote kill
 // switch can only veto a compiled-on send; it can never enable one. Iroha sends
 // follow the reviewed release evidence.
 export function isNetworkTransferEnabled(
-  network: { ecosystem?: string } | null | undefined,
+  network: { ecosystem?: string; chainId?: string } | null | undefined,
   vetoes?: SendCapabilityVetoes
 ): boolean {
   if (network?.ecosystem === 'bitcoin') {
@@ -34,7 +40,7 @@ export function isNetworkTransferEnabled(
   if (network?.ecosystem === 'solana') {
     return isSolanaTransfersEnabled() && !isSendCapabilityVetoed('solanaSend', vetoes);
   }
-  if (network?.ecosystem === 'iroha') return isIrohaTransfersEnabled();
+  if (network?.ecosystem === 'iroha') return isIrohaSendNetwork(network.chainId);
 
   return true;
 }

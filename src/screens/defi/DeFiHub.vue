@@ -89,7 +89,7 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onActivated, onBeforeUnmount, ref, watch } from 'vue';
+import { computed, nextTick, onActivated, onBeforeUnmount, onDeactivated, ref, watch } from 'vue';
 import { useRouter } from 'vue-router';
 import { Components } from '@/router/routes';
 import { useStakingStore } from '@/stores/staking';
@@ -116,7 +116,7 @@ const poolsStore = usePoolsStore();
 const dashboard = ref<PositionDashboard>({ rows: [], status: 'ready' });
 const loading = ref(true);
 let requestId = 0;
-let loadedWallet = '';
+let active = true;
 const stakingCapability = computed(() =>
   accountsStore.selectedWallet.isSubstrate ? t('defiHub.availableNetworks') : t('defiHub.addSubstrateAccount')
 );
@@ -131,25 +131,31 @@ const polkamarktCapability = computed(() =>
 const open = (name: Components) => router.push({ name });
 
 async function loadPositions() {
+  if (!active) return;
   const id = ++requestId;
   const wallet = accountsStore.selectedWallet.address;
-  if (wallet !== loadedWallet) {
-    dashboard.value = { rows: [], status: 'ready' };
-    loadedWallet = wallet;
-  }
-  loading.value = true;
+  const current = () => active && id === requestId && wallet === accountsStore.selectedWallet.address;
+  dashboard.value = { rows: [], status: wallet ? 'ready' : 'unavailable' };
+  loading.value = Boolean(wallet);
+  // Invalidate immediately, but only request the final wallet selected this tick.
+  await nextTick();
+  if (!current()) return;
+
+  // Staking merges each response into the previous rows, including wallet-specific fields.
+  stakingStore.$reset();
+  poolsStore.clearPoolsParams();
+  if (!wallet) return;
+
   let result: PositionDashboard;
   try {
     result = await loadPositionDashboard({
-      staking: async () => {
-        const positions = await getStakingParams({ networks: [SORA_NETWORK_NAME] });
-        if (id === requestId) stakingStore.updateStakingParams(positions);
-        return positions;
+      staking: () => getStakingParams({ networks: [SORA_NETWORK_NAME], requirePositions: true }),
+      pools: () => getPoolsParams({ networks: [SORA_NETWORK_NAME], requirePositions: true }),
+      onStaking: (positions) => {
+        if (current()) stakingStore.updateStakingParams(positions);
       },
-      pools: async () => {
-        const positions = await getPoolsParams({ networks: [SORA_NETWORK_NAME] });
-        if (id === requestId) poolsStore.updatePoolsParams(positions);
-        return positions;
+      onPools: (positions) => {
+        if (current()) poolsStore.updatePoolsParams(positions);
       },
       stakingSymbol: () => 'XOR',
       farming: getDemeterPools,
@@ -158,22 +164,22 @@ async function loadPositions() {
   } catch {
     result = { rows: [], status: 'unavailable' };
   }
-  if (id !== requestId || wallet !== accountsStore.selectedWallet.address) return;
+  if (!current()) return;
   dashboard.value = result;
   loading.value = false;
 }
-watch(
-  () => accountsStore.selectedWallet.address,
-  () => {
-    void loadPositions();
-  },
-  { immediate: true }
-);
-onActivated(() => {
-  if (!loading.value) void loadPositions();
-});
-onBeforeUnmount(() => {
+watch(() => accountsStore.selectedWallet.address, loadPositions, { immediate: true, flush: 'sync' });
+
+function suspend() {
+  active = false;
   requestId++;
+}
+onDeactivated(suspend);
+onBeforeUnmount(suspend);
+onActivated(() => {
+  if (active) return;
+  active = true;
+  void loadPositions();
 });
 </script>
 

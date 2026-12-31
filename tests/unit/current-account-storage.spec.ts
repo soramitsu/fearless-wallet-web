@@ -293,6 +293,14 @@ describe('selection races through actual mobile pairing', () => {
     const session = {
       topic, acknowledged: true, expiry: Math.floor(Date.now() / 1000) + 600,
       peer: { publicKey: 'public-peer', metadata: { name: 'Public mobile', url: 'https://public.example', icons: [], description: '' } },
+      requiredNamespaces: {},
+      optionalNamespaces: {
+        polkadot: {
+          chains: [`polkadot:${'11'.repeat(16)}`],
+          methods: ['polkadot_signMessage', 'polkadot_signTransaction'],
+          events: [],
+        },
+      },
       namespaces: { polkadot: { methods: ['polkadot_signMessage', 'polkadot_signTransaction'], accounts: [`polkadot:${'11'.repeat(16)}:${address}`], events: [] } },
     } as unknown as WcSession;
     let approve!: (session: WcSession) => void;

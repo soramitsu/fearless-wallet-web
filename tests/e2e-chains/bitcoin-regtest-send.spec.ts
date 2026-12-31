@@ -8,14 +8,21 @@
  */
 import { makeBitcoinTransfer, quoteBitcoinTransfer } from '@extension-base/api/bitcoin/transfer';
 import { BitcoinBroadcastError, BitcoinEsploraClient } from '@extension-base/services/bitcoin-indexer-service';
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import vectors from '../../docs/universal-wallet-v2-vectors.json';
 import { createBitcoindRpc } from '../../scripts/local-chains/bitcoind-rpc.mjs';
 import { toRegtestAddress, toTestnetAddress } from '../../scripts/local-chains/esplora-regtest-shim.mjs';
 import type { BitcoinPendingSend } from '@extension-base/api/bitcoin/pendingSends';
 import type State from '@extension-base/background/handlers/State';
 import type { NetworkJson } from '@extension-base/types';
+import { setBitcoinRecovery } from '@/util/bitcoinRecovery';
 import { WalletEcosystem } from '@/interfaces';
 import { deriveBitcoinReceiveAddress, getBitcoinReceivePath } from '@/util/bitcoinKeyring';
+
+vi.mock('@extension-base/stores/Storage', () => {
+  const settings: Record<string, unknown> = {};
+  return { storage: { get: async () => settings, set: async (value: object) => Object.assign(settings, value) } };
+});
 
 // Modules see Vite's `process` polyfill; the runner's variables live on Node's own process.
 const env = (globalThis as { process?: { env: Record<string, string | undefined> } }).process?.env ?? {};
@@ -27,7 +34,7 @@ const SATS = 100_000_000;
 type RpcTx = {
   confirmations?: number;
   txid: string;
-  vin: Array<{ sequence: number; txid: string; vout: number }>;
+  vin: Array<{ scriptSig: { hex: string }; sequence: number; txid: string; vout: number }>;
   vout: Array<{ n: number; scriptPubKey: { address?: string }; value: number }>;
   vsize: number;
 };
@@ -110,7 +117,7 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
   const decode = async (txHex: string): Promise<RpcTx> => rpc.call('decoderawtransaction', [txHex]);
   const send = async (to: string, amount: string, client: BitcoinEsploraClient, extra: Record<string, unknown> = {}) =>
     makeBitcoinTransfer(
-      { amount, approvedMaxFee: (await quote(to, amount)).fee, callback: vi.fn(), from: 'e2e-account', networkKey: NETWORK_KEY, state, to, ...extra },
+      { amount, approvedMaxFee: (await quote(to, amount)).fee, callback: vi.fn(() => NOTHING_TO_TELL), from: 'e2e-account', networkKey: NETWORK_KEY, state, to, ...extra },
       client,
       discovery,
       pendingStore
@@ -231,8 +238,14 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     expect(pendingRecords).toHaveLength(1);
 
     await mine(1);
-    // The indexer now proves the first transaction landed, so the record is
-    // resolved and the next, deliberate payment is not blocked.
+    // The indexer now proves the first transaction landed. The next send says so once, sends nothing, and the
+    // deliberate payment after it is not blocked.
+    const stopped = recording();
+
+    await expect(send(second, '0.005', stopped.client)).rejects.toThrow('bitcoin_previous_send_confirmed');
+    expect(stopped.broadcasts).toEqual([]);
+    expect(pendingRecords).toEqual([]);
+
     await send(second, '0.005', recording().client);
     expect(pendingRecords).toEqual([]);
 
@@ -267,7 +280,24 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     });
 
     await mine(1);
-    // Confirmed: the record is resolved and a deliberate new payment goes through.
+    // Confirmed: the next send says so and sends nothing. The record stays, and the one after says it again, until a
+    // page has shown it.
+    const [{ txid }] = pendingRecords;
+    const stopped = recording();
+    const unseen = vi.fn(() => ({ onScreen: new Promise<void>(() => {}) }));
+    let show!: () => void;
+    const seen = vi.fn(() => ({ onScreen: new Promise<void>((resolve) => { show = resolve; }) }));
+
+    for (const callback of [unseen, seen]) {
+      await expect(send(first, '0.001', stopped.client, { callback })).rejects.toThrow('bitcoin_previous_send_confirmed');
+      expect(callback).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ status: false, transactionHash: txid }));
+      expect(pendingRecords).toEqual([expect.objectContaining({ txid })]);
+    }
+    show();
+    await vi.waitFor(() => expect(pendingRecords).toEqual([]));
+    expect(stopped.broadcasts).toEqual([]);
+
+    // A deliberate new payment goes through.
     await send(first, '0.001', recording().client);
     expect(pendingRecords).toEqual([]);
 
@@ -296,5 +326,43 @@ describe.skipIf(!ESPLORA_URL)('Bitcoin send on local regtest', () => {
     await mine(1);
     expect(await received(recipient)).toBe(maxSats);
     expect((await quote(recipient, '0')).spendable).toBe('0');
+  });
+
+  it('recovers both BIP49 branches, requires fresh approval, then spends mixed inputs with native change', async () => {
+    const recipient = await newRecipient('bech32');
+    for (const change of [0, 1]) {
+      const address = deriveBitcoinReceiveAddress({
+        mnemonicOrSeed: mnemonic, network: 'testnet', path: getBitcoinReceivePath('testnet', 2, change, 49),
+      });
+      await rpc.call('sendtoaddress', [address, 0.04], 'miner');
+    }
+    await rpc.call('sendtoaddress', [toRegtestAddress(walletAddress), 0.04], 'miner');
+    await mine();
+    const { broadcasts, client } = recording();
+    const amount = '0.1';
+    expect((await quote(recipient, amount)).includesWrapped).toBeUndefined();
+    await setBitcoinRecovery(walletAddress, true);
+    try {
+      const reviewed = await quote(recipient, amount);
+      expect(reviewed).toMatchObject({ includesWrapped: true, spendable: '0.12' });
+      await expect(send(recipient, amount, client)).rejects.toThrow('transfer_fee_approval_required');
+      expect(broadcasts).toHaveLength(0);
+      await send(recipient, amount, client, {
+        bitcoinIncludeWrapped: true, bitcoinFeeRateSatPerVbyte: reviewed.feeRateSatPerVbyte,
+      });
+      const tx = await decode(broadcasts[0]);
+      expect(tx.vin).toHaveLength(3);
+      expect(tx.vin.filter((input) => /^160014[0-9a-f]{40}$/u.test(input.scriptSig.hex))).toHaveLength(2);
+      expect(tx.vin.filter((input) => !input.scriptSig.hex)).toHaveLength(1);
+      const change = tx.vout.find(({ scriptPubKey }) => scriptPubKey.address !== toRegtestAddress(recipient))!;
+      expect(changeAddresses).toContain(change.scriptPubKey.address);
+      const fee = toSats(0.02) - toSats(change.value);
+      expect(fee).toBe(toSats(Number(reviewed.fee)));
+      expect(fee / tx.vsize).toBeGreaterThanOrEqual(reviewed.feeRateSatPerVbyte);
+      await mine();
+      expect(await received(recipient)).toBe(toSats(0.1));
+    } finally {
+      await setBitcoinRecovery(walletAddress, false);
+    }
   });
 });

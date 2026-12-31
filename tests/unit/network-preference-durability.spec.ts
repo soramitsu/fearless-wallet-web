@@ -19,10 +19,13 @@ vi.mock('@extension-base/stores/NetworkMap', () => ({ default: class {
   }
 } }));
 vi.mock('@extension-base/stores/SelectedNetworkStore', () => ({ default: class {
-  get(_key: string, update: (value: unknown) => void) { update({}); }
+  async getAndWait() { return {}; }
+  set() {}
 } }));
 vi.mock('@extension-base/services/network-service/handlers/EvmApiHandler', () => ({ EvmApiHandler: class {} }));
-vi.mock('@extension-base/services/network-service/handlers/SubstrateApiHandler', () => ({ SubstrateApiHandler: class {} }));
+vi.mock('@extension-base/services/network-service/handlers/SubstrateApiHandler', () => ({ SubstrateApiHandler: class {
+  initApi = vi.fn();
+} }));
 vi.mock('@extension-base/services/network-service/handlers/TonApiHandler', () => ({ TonApiHandler: class {} }));
 
 const create = () => new NetworkService({ getAllMainAccounts: () => [] } as never, {} as never);
@@ -35,6 +38,27 @@ describe('network preference durability', () => {
     io.read.mockResolvedValue(undefined);
     io.write.mockResolvedValue(undefined);
     vi.mocked(axios.get).mockRejectedValue(new Error('offline'));
+  });
+
+  it.each([true, false])('moves a retired built-in provider after a catalog refresh (manual=%s)', async (isManual) => {
+    const before = readSnapshot().find(({ name }) => name === 'Polkadot')!;
+    const previous = 'wss://retired.example';
+    io.read.mockResolvedValue({ Polkadot: { ...before, nodes: [{ name: 'Old RPC', url: previous }], currentProvider: previous, isManual } });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ ...before, nodes: [{ name: 'New RPC', url: 'wss://new.example' }] }] });
+    const service = create();
+    await service.initNetworkMap();
+    expect(service.networkMap.Polkadot).toMatchObject({ currentProvider: 'wss://new.example', isManual: false });
+    expect(io.write).toHaveBeenCalled();
+  });
+
+  it('preserves a manually saved custom URL that also appeared in the old catalog', async () => {
+    const before = readSnapshot().find(({ name }) => name === 'Polkadot')!;
+    const custom = before.nodes[0];
+    io.read.mockResolvedValue({ Polkadot: { ...before, currentProvider: custom.url, customNodes: [custom], isManual: true } });
+    vi.mocked(axios.get).mockResolvedValue({ data: [{ ...before, nodes: [{ name: 'New RPC', url: 'wss://new.example' }] }] });
+    const service = create();
+    await service.initNetworkMap();
+    expect(service.networkMap.Polkadot).toMatchObject({ currentProvider: custom.url, isManual: true });
   });
 
   it('does not announce or apply a custom provider until storage acknowledges it', async () => {
@@ -51,6 +75,17 @@ describe('network preference durability', () => {
     acknowledge();
     await pending;
     expect(service.networkMap.Bitcoin.currentProvider).toBe('https://personal.invalid');
+  });
+
+  it('persists a custom Solana node without opening a Substrate connection', async () => {
+    const service = create();
+    await service.initNetworkMap();
+    const customNode = { name: 'My node', url: 'https://solana.example/rpc' };
+    const selection = { currentProvider: customNode.url, customNodes: [customNode], isManual: true };
+    await service.upsertNetworkMap({ ...service.networkMap.Solana, ...selection });
+    expect(service.networkMap.Solana).toMatchObject(selection);
+    expect(io.write).toHaveBeenCalledWith('NetworkMap', expect.objectContaining({ Solana: expect.objectContaining(selection) }));
+    expect(service.substrateApiHandler.initApi).not.toHaveBeenCalled();
   });
 
   it('rejects an edit while the existing settings cannot be read and preserves runtime preferences', async () => {

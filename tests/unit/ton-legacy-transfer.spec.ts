@@ -1,8 +1,9 @@
+import { NOTHING_TO_TELL } from '@extension-base/utils/onceShown';
 import { Address, Cell, fromNano, loadMessage, loadMessageRelaxed } from '@ton/core';
 import { signVerify } from '@ton/crypto';
 import CryptoJS from 'crypto-js';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
-import { makeTonTransfer } from '@extension-base/api/ton/transfer';
+import { makeTonTransfer, quoteTonTransfer } from '@extension-base/api/ton/transfer';
 import { TonKeyringService } from '@extension-base/services/keyring-service/TonKeyring';
 import { TonProviderRouter, type TonProviderOptions } from '@extension-base/services/ton-provider';
 import legacyVectors from '../fixtures/ton/ton-bip39-3.0.5-vectors.json';
@@ -15,6 +16,8 @@ import type { NetworkJson } from '@extension-base/types';
 import type { TonStoreAccount } from '@extension-base/stores/TonStore';
 
 const mocks = vi.hoisted(() => ({ records: [] as TonStoreAccount[] }));
+vi.mock('@extension-base/api/ton/pendingSends', async (importOriginal) =>
+  (await import('./helpers/tonPendingSends')).tonPendingSendsWithMemoryDefault(importOriginal));
 // Like chrome.storage, the stored TON records arrive after the keyring service is constructed.
 vi.mock('@extension-base/stores/TonStore', () => ({
   tonStore: {
@@ -59,12 +62,16 @@ async function upgradedState({ status = 'active', globalId = -239, provider = {}
     blockchain: { getBlockchainMasterchainHead: vi.fn().mockResolvedValue({ globalId }), sendBlockchainMessage },
     wallet: { getAccountSeqno },
   } as unknown as TonApiClientLike;
-  const keyringService = { getPassword: () => MASTER_PASSWORD } as { getPassword: () => string; tonKeyring: TonKeyringService };
+  const keyringService = { getPassword: () => MASTER_PASSWORD, getSubstrateAddress: (a: string) => a } as {
+    getPassword: () => string; tonKeyring: TonKeyringService; getSubstrateAddress: (a: string) => string;
+  };
   keyringService.tonKeyring = new TonKeyringService(keyringService as never);
   await vi.waitFor(() => expect(Object.keys(keyringService.tonKeyring.accountSubject.value)).toHaveLength(mocks.records.length));
   const decodeMnemonicVerified = vi.spyOn(keyringService.tonKeyring, 'decodeMnemonicVerified');
 
   const state = {
+    networkService: { networkMap: { [NETWORK_KEY]: tonMainnet } },
+    balanceService: { balanceMap: {} },
     getTonApiMap: {
       [NETWORK_KEY.toLowerCase()]: {
         api: new TonProviderRouter(tonMainnet, {
@@ -81,19 +88,17 @@ async function upgradedState({ status = 'active', globalId = -239, provider = {}
   return { decodeMnemonicVerified, getAccountSeqno, sendBlockchainMessage, state };
 }
 
-function transfer(state: State, amount = '0.5', balance = { walletAddress: undefined } as unknown as BalanceItem, callback = vi.fn()) {
-  return makeTonTransfer(
-    {
-      balance,
-      networkKey: NETWORK_KEY,
-      from: account.address,
-      to: recipient.address,
-      amount,
-      assetId: 'ton',
-      callback,
-    },
-    state
-  );
+async function transfer(state: State, amount = '0.5', balance?: BalanceItem, callback = vi.fn(() => NOTHING_TO_TELL)) {
+  const jetton = Boolean(balance?.walletAddress);
+  const assetId = jetton ? new Address(0, Buffer.alloc(32, 123)).toString() : tonMainnet.assets[0].id;
+  const request = { networkKey: NETWORK_KEY, from: account.address, to: recipient.address, amount, assetId };
+  state.balanceService.balanceMap[account.address] = [{ balances: [{
+    type: jetton ? 'jetton' : 'normal', id: assetId, name: NETWORK_KEY, isUtility: !jetton, address: account.address,
+    walletAddress: balance?.walletAddress, precision: jetton ? balance?.precision : 9, state: 'ready',
+  }] }] as never;
+  const { tonTransferPlan } = quoteTonTransfer(request, state);
+
+  await makeTonTransfer({ ...request, tonTransferPlan, callback }, state);
 }
 
 function sentMessage(sendBlockchainMessage: ReturnType<typeof vi.fn>) {
@@ -110,7 +115,7 @@ describe('TON accounts imported from BIP39 phrases in 3.0.x', () => {
   it('sign transfers with the stored key after the upgrade', async () => {
     mocks.records = [legacyRecord(account)];
     const { sendBlockchainMessage, state } = await upgradedState();
-    const callback = vi.fn();
+    const callback = vi.fn(() => NOTHING_TO_TELL);
 
     await transfer(state, '0.5', undefined, callback);
 

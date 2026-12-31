@@ -7,7 +7,7 @@ import type { AccountAuthType, AuthType, RequestTypes } from '@extension-base/ba
 vi.mock('@/consts/global', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/consts/global')>(), IS_EXTENSION: true, IS_EXTENSION_SMOKE: false,
 }));
-vi.mock('@/sora', () => ({}));
+vi.mock('@/sora', () => ({ api: { answering: (_shown: unknown, operation: () => Promise<unknown>) => operation() } }));
 vi.mock('@extension-base/api/evm/transfer', () => ({}));
 vi.mock('@extension-base/api/bitcoin/transfer', () => ({}));
 vi.mock('@extension-base/api/iroha/transfer', () => ({}));

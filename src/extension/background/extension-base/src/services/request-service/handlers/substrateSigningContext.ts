@@ -21,9 +21,53 @@ export type SubstrateSigningContext =
       network: SubstrateNetworkSnapshot;
       catalog: { name: string; genesisHash: string; ecosystem: string } | null;
       metadata: MetadataDef | null;
+      /** The wallet's runtime verified FRAME AuthorizeCall contributes no bytes. */
+      authorizeCall?: true;
       /** The call as the wallet's own runtime decodes it, with every cross-chain transfer in it. */
       callReview: SubstrateCallReview;
     };
+
+// Older polkadot-js registries do not know FRAME's AuthorizeCall. Check the original metadata
+// (v14/v15 use additionalSigned, v16 uses implicit) before treating it as an empty extension.
+function verifyAuthorizeCall(state: State, networkName: string | undefined, payload: SignerPayloadJSON): void {
+  const api = networkName && state.getSubstrateApiMap?.[networkName.toLowerCase()]?.api;
+  if (!api || api.isConnected === false || api.genesisHash.toHex().toLowerCase() !== payload.genesisHash.toLowerCase() ||
+      BigInt(api.runtimeVersion.specVersion.toString()) !== BigInt(payload.specVersion) ||
+      BigInt(api.runtimeVersion.transactionVersion.toString()) !== BigInt(payload.transactionVersion)) {
+    throw new Error('Refresh the network runtime before signing this transaction');
+  }
+
+  const metadata = api.runtimeMetadata;
+  const extensions = (() => {
+    if (metadata.version === 14) return metadata.asV14.extrinsic.signedExtensions;
+    if (metadata.version === 15) return metadata.asV15.extrinsic.signedExtensions;
+    if (metadata.version === 16) {
+      const { transactionExtensions, transactionExtensionsByVersion } = metadata.asV16.extrinsic;
+      // Signed v4 uses the default transaction extension set (version 0).
+      const indices = [...transactionExtensionsByVersion].find(([version]) => version.toNumber() === 0)?.[1];
+      return indices?.map((index) => transactionExtensions[index.toNumber()]);
+    }
+    return undefined;
+  })();
+  if (!extensions || extensions.length !== payload.signedExtensions.length ||
+      extensions.some((entry, index) => entry?.identifier.toString() !== payload.signedExtensions[index])) {
+    throw new Error('Signed extensions do not match the network runtime');
+  }
+  const entry = extensions[payload.signedExtensions.indexOf('AuthorizeCall')];
+  const explicit = api.registry.lookup.getSiType(entry.type);
+  const implicit = api.registry.lookup.getSiType('implicit' in entry ? entry.implicit : entry.additionalSigned);
+  if (explicit.path.join('::') !== 'frame_system::extensions::authorize_call::AuthorizeCall' ||
+      !explicit.def.isComposite || explicit.def.asComposite.fields.length ||
+      !implicit.def.isTuple || implicit.def.asTuple.length) {
+    throw new Error('Unsupported AuthorizeCall encoding');
+  }
+}
+
+function signingExtensions(metadata: MetadataDef | null, authorizeCall?: boolean) {
+  return authorizeCall
+    ? { ...metadata?.userExtensions, AuthorizeCall: { extrinsic: {}, payload: {} } }
+    : metadata?.userExtensions;
+}
 
 export function captureSubstrateSigningContext(
   state: State,
@@ -60,9 +104,12 @@ export function captureSubstrateSigningContext(
   if (
     !Array.isArray(payload.signedExtensions) ||
     payload.signedExtensions.some((name) => typeof name !== 'string') ||
-    new Set(payload.signedExtensions).size !== payload.signedExtensions.length ||
-    findUnknownExtensions(payload.signedExtensions, metadata?.userExtensions).length
+    new Set(payload.signedExtensions).size !== payload.signedExtensions.length
   )
+    throw new Error('Unknown or ambiguous Substrate signed extensions');
+  const authorizeCall = payload.signedExtensions.includes('AuthorizeCall');
+  if (authorizeCall) verifyAuthorizeCall(state, network?.name, payload);
+  if (findUnknownExtensions(payload.signedExtensions, signingExtensions(metadata, authorizeCall)).length)
     throw new Error('Unknown or ambiguous Substrate signed extensions');
   // Cached metadata is not live-runtime evidence. Custom byte definitions must
   // at least name the requested runtime version; otherwise request fresh metadata.
@@ -75,6 +122,7 @@ export function captureSubstrateSigningContext(
     network: { genesisHash, ...(network || metadata ? { name: network?.name ?? metadata?.chain } : {}) },
     catalog: network ? { name: network.name, genesisHash, ecosystem: network.ecosystem } : null,
     metadata: metadata ?? null,
+    ...(authorizeCall ? { authorizeCall: true as const } : {}),
     callReview: reviewSubstrateCall(state, network, payload),
   });
   // Fail unsupported codecs at admission, before presenting a signable request.
@@ -116,7 +164,7 @@ export function createSubstrateSigningRegistry(
   const registry = new TypeRegistry();
   if (context.kind === 'extrinsic') {
     if (!('genesisHash' in payload)) throw new Error('Substrate signing payload does not match its context');
-    registry.setSignedExtensions(payload.signedExtensions, structuredClone(context.metadata?.userExtensions));
+    registry.setSignedExtensions(payload.signedExtensions, structuredClone(signingExtensions(context.metadata, context.authorizeCall)));
     if (context.metadata) registry.register(structuredClone(context.metadata.types));
   }
   return registry;

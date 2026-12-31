@@ -11,8 +11,12 @@ import { root } from './config.mjs';
 
 export const REGISTRY_HOST = 'raw.githubusercontent.com';
 export const TI_HOST = 'ti.soramitsu.io';
-// The production registry path (src/consts/urls.ts CHAINS), served from the snapshot the 3.0.5 fixtures were made with.
-const CHAINS_PATH = '/soramitsu/shared-features-utils/master/chains/v13/chains.json';
+// Replay the same registry snapshot before and after the wallet's registry host path changed.
+const CHAINS_PATHS = new Set([
+  '/soramitsu/shared-features-utils/master/chains/v13/chains.json',
+  '/soramitsu/fearless-wallet-web/master/remote-config/production/chains/v13/chains.json',
+  '/soramitsu/fearless-wallet-web/master/remote-config/development/chains/v13/chains_dev.json',
+]);
 const TI_CAPABILITIES = ['account-balance', 'account-state', 'account-transactions', 'run-get-method'];
 
 function certificate(dir) {
@@ -74,7 +78,7 @@ export async function startMockServices({ dir, tonBalance = '5000000000' }) {
         return;
       }
       if (host === REGISTRY_HOST) {
-        if (url.pathname === CHAINS_PATH) json(response, 200, JSON.parse(chains));
+        if (CHAINS_PATHS.has(url.pathname)) json(response, 200, JSON.parse(chains));
         else json(response, 404, { error: 'not served by the upgrade E2E' });
         return;
       }

@@ -29,7 +29,7 @@ vi.mock('vue-router', () => ({
 }));
 vi.mock('@/router/routes', () => ({ Components: { Wallet: 'Wallet', Authorize: 'Authorize' } }));
 vi.mock('@/consts/globalClient', () => ({ IS_POPUP: true }));
-vi.mock('@/util/iroha', () => ({ encodeIrohaI105Address: () => '' }));
+vi.mock('@/util/iroha', () => ({ encodeIrohaI105Address: () => '', irohaAddressPublicKey: () => undefined }));
 vi.mock('@/locales/useI18n', () => ({
   useI18n: () => ({
     t: (key: string) => (key === 'authorize.authWarningMessage' ? 'Application {name} from {link}' : key),

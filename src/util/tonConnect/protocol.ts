@@ -8,7 +8,7 @@
  */
 import { sha256 } from '@noble/hashes/sha2';
 import { Address, Cell, beginCell, loadStateInit, storeStateInit, type StateInit } from '@ton/core';
-import { TON_CONNECT_MAX_MESSAGES, TON_CONNECT_MAINNET } from './device';
+import { TON_CONNECT_MAX_MESSAGES, TON_CONNECT_MAINNET, type TonConnectNetwork } from './device';
 
 export * from './device';
 
@@ -45,7 +45,7 @@ const MAX_SIGN_DATA_BYTES = 64 * 1024;
 const MAX_SCHEMA_LENGTH = 8 * 1024;
 /** Coins are VarUInteger 16: at most 120 bits. */
 const MAX_COINS = (1n << 120n) - 1n;
-/** A wallet message that stays valid longer than this is refused; dApps ask for minutes. */
+/** A later `valid_until` is read as this one. The wallet's message expires within minutes of its signing in any case. */
 const MAX_VALID_FOR_SECONDS = 24 * 60 * 60;
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 const BASE64URL_RE = /^[A-Za-z0-9_-]*={0,2}$/;
@@ -194,7 +194,7 @@ export function rawTonAddress(address: Address): string {
 }
 
 /** Raw or friendly: `from` may be either. A friendly address for a test network is refused on mainnet. */
-export function parseAnyTonAddress(value: unknown): Address {
+export function parseAnyTonAddress(value: unknown, network: TonConnectNetwork = TON_CONNECT_MAINNET): Address {
   if (typeof value !== 'string' || value.length === 0 || value.length > 128)
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid address');
 
@@ -202,7 +202,7 @@ export function parseAnyTonAddress(value: unknown): Address {
     if (Address.isFriendly(value)) {
       const parsed = Address.parseFriendly(value);
 
-      if (parsed.isTestOnly) throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The address belongs to a test network');
+      if (parsed.isTestOnly && network === TON_CONNECT_MAINNET) throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The address belongs to a test network');
 
       return parsed.address;
     }
@@ -241,20 +241,19 @@ export function walletStateInitBase64(init: StateInit): string {
 // ---------------------------------------------------------------------------------------------------------------
 // Network and sender checks shared by sendTransaction and signData
 
-function assertNetwork(network: unknown): string | undefined {
+function assertNetwork(network: unknown, approved: TonConnectNetwork): string | undefined {
   if (network === undefined) return undefined;
   if (typeof network !== 'string' || !/^-?\d{1,11}$/.test(network))
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid network');
-  // The wallet sends and signs on TON mainnet only. A request for another network is refused, never sent there.
-  if (network !== TON_CONNECT_MAINNET)
-    throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Fearless Wallet uses TON mainnet; the request names another network');
+  if (network !== approved)
+    throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The request names a different TON network than the approved connection');
 
   return network;
 }
 
-function assertFrom(from: unknown, account: Address): string | undefined {
+function assertFrom(from: unknown, account: Address, approved: TonConnectNetwork): string | undefined {
   if (from === undefined) return undefined;
-  if (!parseAnyTonAddress(from).equals(account))
+  if (!parseAnyTonAddress(from, approved).equals(account))
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The request names another sender than the connected wallet');
 
   return from as string;
@@ -283,7 +282,7 @@ export type TonConnectTransaction = {
   messages: TonConnectMessage[];
 };
 
-function parseMessage(value: unknown): TonConnectMessage {
+function parseMessage(value: unknown, approved: TonConnectNetwork): TonConnectMessage {
   if (!isRecord(value)) throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid message');
 
   const { address, amount, payload, stateInit, extra_currency: extraCurrency } = value;
@@ -300,7 +299,7 @@ function parseMessage(value: unknown): TonConnectMessage {
   } catch {
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The destination must be a user-friendly address');
   }
-  if (friendly.isTestOnly)
+  if (friendly.isTestOnly && approved === TON_CONNECT_MAINNET)
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'The destination belongs to a test network');
   if (friendly.address.workChain !== 0 && friendly.address.workChain !== -1)
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Unknown workchain');
@@ -350,7 +349,9 @@ function normalizeValidUntil(value: unknown, now: number): number | undefined {
   return Math.min(seconds, now + MAX_VALID_FOR_SECONDS);
 }
 
-export function parseSendTransactionParams(params: unknown[], account: Address, now: number): TonConnectTransaction {
+export function parseSendTransactionParams(
+  params: unknown[], account: Address, now: number, approved: TonConnectNetwork = TON_CONNECT_MAINNET
+): TonConnectTransaction {
   if (params.length !== 1 || typeof params[0] !== 'string' || params[0].length > MAX_TRANSACTION_JSON_LENGTH)
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid transaction');
 
@@ -374,9 +375,9 @@ export function parseSendTransactionParams(params: unknown[], account: Address, 
 
   return {
     validUntil: normalizeValidUntil(payload.valid_until, now),
-    network: assertNetwork(payload.network),
-    from: assertFrom(payload.from, account),
-    messages: messages.map(parseMessage),
+    network: assertNetwork(payload.network, approved),
+    from: assertFrom(payload.from, account, approved),
+    messages: messages.map((message) => parseMessage(message, approved)),
   };
 }
 
@@ -394,7 +395,9 @@ export type ParsedSignData = {
   echo: Record<string, string>;
 };
 
-export function parseSignDataParams(params: unknown[], account: Address): ParsedSignData {
+export function parseSignDataParams(
+  params: unknown[], account: Address, approved: TonConnectNetwork = TON_CONNECT_MAINNET
+): ParsedSignData {
   if (params.length !== 1 || typeof params[0] !== 'string' || params[0].length > MAX_SIGN_DATA_JSON_LENGTH)
     throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid sign data request');
 
@@ -407,8 +410,8 @@ export function parseSignDataParams(params: unknown[], account: Address): Parsed
   }
   if (!isRecord(payload)) throw new TonConnectError(RPC_ERROR.BAD_REQUEST, 'Invalid sign data request');
 
-  const network = assertNetwork(payload.network);
-  const from = assertFrom(payload.from, account);
+  const network = assertNetwork(payload.network, approved);
+  const from = assertFrom(payload.from, account, approved);
   const echo: Record<string, string> = {};
   let data: TonConnectSignData;
 

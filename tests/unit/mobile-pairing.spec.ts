@@ -58,6 +58,11 @@ beforeEach(async () => {
       publicKey: 'public-peer',
       metadata: { name: 'Public mobile wallet', url: 'https://public.example', description: '', icons: [] },
     },
+    requiredNamespaces: {},
+    optionalNamespaces: {
+      eip155: { chains: ['eip155:10'], methods: ['personal_sign', 'eth_sendTransaction'], events: [] },
+      polkadot: { chains: [caip], methods: ['polkadot_signTransaction', 'polkadot_signMessage'], events: [] },
+    },
     namespaces: {
       polkadot: {
         methods: ['polkadot_signMessage', 'polkadot_signTransaction'],

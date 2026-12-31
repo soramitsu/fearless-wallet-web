@@ -11,7 +11,7 @@ export default defineConfig(({ mode }) => {
     console.info(`Using ${workerOverride} test worker(s) from FEARLESS_TEST_WORKERS`);
   }
   // On a host busy with other work, the default limits (5 s per test, 10 s per hook) can fail correct tests. These raise
-  // the defaults only; limits a test sets itself stay. A release run that sets them records them.
+  // the defaults. Slow signing and wallet recovery tests also honor longer test budgets. Release runs record these settings.
   const limit = (name: string): number | undefined => {
     const value = process.env[name];
     if (value === undefined) return undefined;
@@ -31,6 +31,8 @@ export default defineConfig(({ mode }) => {
 
   return {
     ...config,
+    // The browser build supplies a process shim. Pass only the validated number into test code.
+    define: { ...config.define, __FEARLESS_TEST_BUDGET__: String(testTimeout ?? 0) },
     test: {
       globals: true,
       include: ['tests/**/*.{test,spec}.{js,ts,jsx,tsx}'],
@@ -47,6 +49,8 @@ export default defineConfig(({ mode }) => {
             // Exercise the installed keyring in storage tests through the same compatibility
             // transforms and scrypt parameters as the extension build.
             '@iroha/iroha-js',
+            '@iroha/iroha-js-dm5',
+            '@iroha/iroha-js-legacy',
             '@subwallet/ui-keyring',
             '@subwallet/keyring',
             /\/node_modules\/@(?:subwallet|polkadot)\/keyring\/pair\/encode\.js$/,

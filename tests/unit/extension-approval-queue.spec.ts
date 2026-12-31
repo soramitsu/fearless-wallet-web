@@ -172,6 +172,21 @@ describe.each(queueActions)('$action queue completion', (testCase) => {
   });
 });
 
+describe('an approval that an earlier transfer stopped', () => {
+  it('answers with that and keeps the request, until the user approves it again', async () => {
+    const store = useExtensionStore();
+    const stopped = { status: false, outcome: 'unknown', transactionHash: 'ab'.repeat(32), errors: [{ message: 'ton_previous_send_processed' }] };
+    store.signTonRequests = { [first]: { id: first } } as never;
+    mocks.approveSign.mockResolvedValueOnce(stopped);
+    expect(await store.approveSign({ id: first, kind: 'ton' })).toBe(stopped);
+    expect(Object.keys(store.signTonRequests)).toEqual([first]);
+    expect(mocks.push).not.toHaveBeenCalled();
+    mocks.approveSign.mockResolvedValueOnce(true);
+    expect(await store.approveSign({ id: first, kind: 'ton' })).toBe(true);
+    expect(store.signTonRequests).toEqual({});
+  });
+});
+
 describe('authorization popup queue', () => {
   it('keeps the next dApp visible after approval and resets accounts for its ecosystem', async () => {
     vi.useFakeTimers();

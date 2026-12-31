@@ -108,8 +108,14 @@ async function readClipboard(): Promise<string> {
   return getClipboard();
 }
 
-function setClipboard(str: string) {
-  if ('clipboard' in navigator) navigator.clipboard.writeText(str);
+async function setClipboard(str: string): Promise<boolean> {
+  try {
+    if (!navigator.clipboard?.writeText) return false;
+    await navigator.clipboard.writeText(str);
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function getJettonAssetId(name: string, symbol: string) {

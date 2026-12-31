@@ -16,10 +16,14 @@ recorded in `docs/release/brand-asset-provenance.json`.
 | `crest-badge.svg`, `crest-badge-small.svg` | Round slots (logo, loader, QR centre, WalletConnect wallet, portfolio sun) |
 | `hero/popup-*` | The animated crow on the onboarding start, framed for the 561x600 popup |
 | `hero/popup-launch-ignite.webm`, `hero/launch-timeline.json` | The launch: the crow's Ignite and the dive into the wallet (kit v3) |
-| `audio/send.m4a`, `audio/receive.m4a` | The send and receive sounds (kit v3) |
+| `audio/send.m4a`, `audio/receive.m4a` | Yatagarasu send call and receive chime |
 | `solar-geometry.json` | The solar geometry as strokes and their draw order: the send ignite and the wallet home's rings (kit v3) |
 | `sky/sky-card.webp` | The sunset sky behind the wallet home's balance (kit v3) |
 | `shikiban.json` | The instrument's numbers: the launch flight, the mirror, the sync dial, the seal, the loader, the lattice (kit v4) |
+
+The 740 ms send call blends the [National Park Service bald eagle at Yellowstone](https://www.nps.gov/subjects/sound/sounds-bald-eagle.htm)
+([public domain](https://www.nps.gov/subjects/sound/gallery.htm)) and [Crows #2 by Joseph Sardin](https://bigsoundbank.com/crows-2-s0956.html)
+([CC0](https://creativecommons.org/publicdomain/zero/1.0/)). The mix adjusts pitch and timing and adds short reflections.
 
 Rules:
 - Use the primary crest at 64 px and above and the small crest below.
@@ -79,8 +83,10 @@ formulas are `src/feel/shikiban.ts`, held to the kit's sampled keyframes by `tes
   that have answered, ember for those that gave up, a cyan comet and the count ("9 / 14") while any are outstanding.
   The card's tick ring turns 14 times faster meanwhile.
 - The seal (`SealFigure.vue`, in `ConfirmationPasswordPopup.vue`): every operation there (sends, swaps, staking, pools)
-  draws the solar geometry by its stages. The popup learns only the outcome, so it shows the rings and the comet, then
-  closes and ignites on acceptance, or breaks. Two tokens get a larger figure; only a send plays the send sound.
+  draws the solar geometry by its stages. Swaps show the current check and elapsed time, then draw the signed and
+  sent strokes as SORA reports progress. A swap closes and ignites only after final confirmation. Operations without
+  intermediate updates keep the rings and comet until the outcome. Two tokens get a larger figure. Only a send plays
+  the send sound.
 - The loader (`MirrorLoader.vue`, behind `Loader` and `Loading`): three comets on the mirror's rim, or the rim filling to
   a known share.
 - The value tick (`valueTick.ts`): a row's fiat value or the total that changes on screen draws a line under itself in

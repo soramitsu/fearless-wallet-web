@@ -34,5 +34,5 @@ export const extractMetadata = (store: MetadataStore): void => {
     removals.forEach((key) => store.remove(key));
 
     Object.values(defs).forEach(({ def }) => addMetadata(def));
-  }).catch((error) => console.error('Stored chain metadata could not be read', error));
+  }).catch(() => console.error('Stored chain metadata could not be read'));
 };

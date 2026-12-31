@@ -1,6 +1,6 @@
 import type { PortfolioHolding } from '@extension-base/background/types/types';
 import { FPNumber } from '@/sora/number';
-import { tokenKeyOf, type GroupOf, type HoldingRef } from '@/portfolio/dashboard/facets';
+import { tokenChangePercent, tokenKeyOf, type GroupOf, type HoldingRef } from '@/portfolio/dashboard/facets';
 
 /** One holding of the token, with the wallet that holds it. */
 export interface LocationHolding {
@@ -123,7 +123,7 @@ export function buildTokenLocations(
     name: group?.name ?? first.name,
     amount: amount.toString(),
     fiat: total.toString(),
-    changePercent: holdings.find((holding) => holding.changePercent !== null)?.changePercent ?? null,
+    changePercent: tokenChangePercent(holdings),
     portfolioShare: percentOf(total, fp(portfolioTotal)),
     networks,
     holdings,

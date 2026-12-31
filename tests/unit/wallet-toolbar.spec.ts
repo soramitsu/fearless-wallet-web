@@ -63,10 +63,10 @@ function balances(): TokenGroup[] {
   return groups;
 }
 
-const mountWallet = ({ push = vi.fn(() => Promise.resolve()) } = {}) =>
+const mountWallet = ({ push = vi.fn(() => Promise.resolve()), route = 'currencies' } = {}) =>
   mount(Wallet, {
     global: {
-      mocks: { $t: translate, $route: { name: 'currencies', params: {} }, $router: { push, replace: vi.fn() } },
+      mocks: { $t: translate, $route: { name: route, params: {} }, $router: { push, replace: vi.fn() } },
       stubs: {
         ContentForm: { template: '<div><slot /></div>' },
         'router-view': true,
@@ -125,6 +125,19 @@ describe('the wallet toolbar and the filtered header caption', () => {
     expect(setAssetPreference).not.toHaveBeenCalled();
     expect(setAssetPreferences).not.toHaveBeenCalled();
     expect(storage.getItem('account_asset-preferences-v1')).toBeNull();
+    wrapper.unmount();
+  });
+
+  it('opens the NFT filters in the current view and closes them on wallet switch', async () => {
+    const push = vi.fn(() => Promise.resolve());
+    const wrapper = mountWallet({ push, route: 'nfts' });
+    await wrapper.get('[data-testid="nftFilterBtn"]').trigger('click');
+    expect(wrapper.vm.showAssetsManagementForm).toBe(true);
+    expect(push).not.toHaveBeenCalled();
+    useAccountsStore().setSelectedWallet(undefined);
+    await nextTick();
+    expect(wrapper.vm.showAssetsManagementForm).toBe(false);
+    expect(wrapper.find('[data-testid="nftFilterBtn"]').exists()).toBe(false);
     wrapper.unmount();
   });
 

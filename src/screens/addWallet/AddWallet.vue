@@ -30,7 +30,7 @@
       </div>
     </div>
 
-    <div class="content-wrapper" :class="{ 'phrase-step': showCreateForm }">
+    <div class="content-wrapper" :class="{ 'phrase-step': showCreateForm || showNicknameForm }">
       <div class="content">
         <div class="content-header" data-testid="header">{{ header }}</div>
 
@@ -40,6 +40,17 @@
           :readonly="readonlyNickname"
           @update:nickname="setNickname"
         />
+
+        <NexusKeyChoice
+          v-if="showNicknameForm && usesNexusKey"
+          v-model="irohaAlgorithm"
+          :restoring="isImportWallet"
+          :disabled="isLoading"
+        />
+        <p
+          v-if="usesNexusKey && (showNicknameForm || showCreateForm) && hasNexusPassword"
+          class="nexus-password-hint" role="status"
+        >{{ $t('nexusKey.pathPassword') }}</p>
 
         <CreateWallet
           v-if="showCreateForm"
@@ -86,7 +97,7 @@
         />
 
         <p v-if="generationExpired" role="alert" data-testid="generationExpired" :lang="$i18n.locale === 'ru-RU' ? 'ru' : 'en'">{{ generationExpiredMessage }}</p>
-        <p v-if="flowError" role="alert" data-testid="accountFailure">{{ $t('ux.accountSetupFailed') }}</p>
+        <p v-if="flowError" role="alert" data-testid="accountFailure">{{ $t(nexusKeyConflict ? 'nexusKey.conflict' : 'ux.accountSetupFailed') }}</p>
         <p v-if="isLoading" role="status">{{ $t('ux.settingUpWallet') }}</p>
         <RestoredWalletPathForm
           v-if="restoredPathAddress"
@@ -151,6 +162,7 @@ import type { DerivationPaths, ValidateJsonResult } from '@/interfaces';
 import type { SubstratePasswordAccountInfo, TonImportCandidateInfo } from '@extension-base/background/types/types';
 import type { SubstratePasswordRule } from '@extension-base/services/keyring-service/SubstratePassword';
 import type { KeyringPair$Json } from '@subwallet/keyring/types';
+import type { IrohaKeyAlgorithm } from '@/util/iroha';
 import { isWalletGenerationExpired } from '@/util/walletSecurity';
 import { walletGenerationExpiredMessage } from '@/locales/walletSecurity';
 
@@ -170,6 +182,7 @@ import BaseApi from '@/util/BaseApi';
 import { Components } from '@/router/routes';
 import { INITIAL_DERIVATION_PATHS, ETHEREUM_DEFAULT_DERIVATION_PATH } from '@/consts/derivationPath';
 import { UNIVERSAL_WALLET_DEFAULT_WORD_COUNT } from '@/consts/universalWallet';
+import NexusKeyChoice from '@/screens/addWallet/NexusKeyChoice.vue';
 import { deriveUniversalWalletKeyringFields } from '@/util/universalWalletKeyringFields';
 import {
   resolveUniversalWalletPassphrase,
@@ -201,6 +214,7 @@ type AddWalletField = 'mnemonic' | 'ethereumRawSeed' | 'substrateRawSeed' | 'sub
 
 export default defineComponent({ name: 'AddWallet',
   components: {
+    NexusKeyChoice,
     FinishForm,
     CreateWallet,
     ImportWallet,
@@ -218,6 +232,7 @@ export default defineComponent({ name: 'AddWallet',
       accountsStore: useAccountsStore(),
       step: 1,
       nickname: '',
+      irohaAlgorithm: 'ed25519' as IrohaKeyAlgorithm,
       mnemonic: '',
       passwordSubstrateJson: '',
       passwordEthereumJson: '',
@@ -234,6 +249,7 @@ export default defineComponent({ name: 'AddWallet',
       address: null,
       isLoading: false,
       flowError: false,
+      nexusKeyConflict: false,
       generationExpired: false,
       savedSuccessfully: false,
       // TON import: every address the typed text opens, the text they were derived from, and the pick.
@@ -328,6 +344,18 @@ export default defineComponent({ name: 'AddWallet',
             text: `${mainPath}.text`,
             subtext: `${mainPath}.subtext`,
           };
+    },
+    // Only Ed25519 was present before passphrase support. A legacy Ed25519 probe must
+    // never select or move a different algorithm's password-protected address.
+    discoveryNetworks() {
+      return UNIVERSAL_WALLET_PASSWORD_NETWORKS.filter((network) => network !== 'iroha' || this.irohaAlgorithm === 'ed25519');
+    },
+    usesNexusKey() {
+      return !this.isOnlyEthereumAccount && this.typeImport === 'mnemonic' && (!this.isTonImport || this.tonDerivation === 'universal');
+    },
+    hasNexusPassword() {
+      return !this.isTonImport && (this.derivationPaths.substrate.value.includes('///') ||
+        (this.isSubstrate && this.derivationPaths.ethereum.value.includes('///')));
     },
     showNicknameForm() {
       return (this.isImportWallet && this.step === 3) || (this.isCreateWallet && this.step === 1);
@@ -531,6 +559,7 @@ export default defineComponent({ name: 'AddWallet',
       this.derivationPaths = derivationPaths;
     },
     reset() {
+      this.irohaAlgorithm = 'ed25519';
       this.mnemonic = '';
           this.substrateRawSeed = '';
           this.ethereumRawSeed = '';
@@ -604,12 +633,14 @@ export default defineComponent({ name: 'AddWallet',
       if (this.isLoading || this.savedSuccessfully) return;
       this.isLoading = true;
       this.flowError = false;
+      this.nexusKeyConflict = false;
       try {
         const address = await this.saveKeypair();
         if (!this.isOnlyEthereumAccount && address && this.typeImport === 'json') await this.askRestoredPath(address);
         this.savedSuccessfully = true;
         if (this.isOnlyEthereumAccount) this.$router.push({ name: Components.Wallet });
       } catch (error) {
+        this.nexusKeyConflict = String(error).includes('nexus_key_choice_conflict');
         if (isWalletGenerationExpired(error)) {
           this.generationExpired = true;
           this.mnemonic = '';
@@ -640,6 +671,7 @@ export default defineComponent({ name: 'AddWallet',
       if (this.step === 4 && !this.savedSuccessfully) return this.completeSave();
       this.isLoading = true;
       this.flowError = false;
+      this.nexusKeyConflict = false;
       try {
         if (this.isCreateWallet) await this.createFlow();
         else await this.importFlow();
@@ -810,11 +842,11 @@ export default defineComponent({ name: 'AddWallet',
             // Imported words may already hold funds at the addresses they open without the password: those stay.
             const legacyNetworks = passphrase && !this.isCreateWallet ? await this.universalWalletLegacyNetworks() : [];
 
-            Object.assign(meta, deriveUniversalWalletKeyringFields(this.mnemonic, passphrase, legacyNetworks));
+            Object.assign(meta, deriveUniversalWalletKeyringFields(this.mnemonic, passphrase, legacyNetworks, this.irohaAlgorithm));
             if (legacyNetworks.length) meta.universalWalletLegacyNetworks = legacyNetworks;
             // Old addresses found empty stay watched: funds can still reach them after the protected ones show.
             const watched = passphrase && !this.isCreateWallet
-              ? UNIVERSAL_WALLET_PASSWORD_NETWORKS.filter((network) => !legacyNetworks.includes(network))
+              ? this.discoveryNetworks.filter((network) => !legacyNetworks.includes(network))
               : [];
             if (watched.length) meta.universalWalletWatchedNetworks = watched;
           }
@@ -851,13 +883,15 @@ export default defineComponent({ name: 'AddWallet',
     // TON chooser, nothing is guessed when the network cannot answer.
     async universalWalletLegacyNetworks(): Promise<UniversalWalletPasswordNetwork[]> {
       try {
-        const found = await universalWalletPasswordDiscovery(this.mnemonic);
+        const found = this.irohaAlgorithm === 'ed25519'
+          ? await universalWalletPasswordDiscovery(this.mnemonic)
+          : await universalWalletPasswordDiscovery(this.mnemonic, true);
 
-        return UNIVERSAL_WALLET_PASSWORD_NETWORKS.filter(
+        return this.discoveryNetworks.filter(
           (network) => found.find((item) => item.network === network)?.funds !== 'empty'
         );
       } catch {
-        return [...UNIVERSAL_WALLET_PASSWORD_NETWORKS];
+        return this.discoveryNetworks;
       }
     },
     // Saves the address picked on the import screen; the background refuses any other.
@@ -867,7 +901,7 @@ export default defineComponent({ name: 'AddWallet',
           if (!choice || this.tonCandidatesText !== this.mnemonic) throw new Error('ton_import_choice_missing');
 
           // Only the universal key shares the phrase's Universal Wallet accounts; a native TON phrase has none.
-          if (choice.derivation === 'universal') Object.assign(meta, deriveUniversalWalletKeyringFields(this.tonPhrase));
+          if (choice.derivation === 'universal') Object.assign(meta, deriveUniversalWalletKeyringFields(this.tonPhrase, '', [], this.irohaAlgorithm));
 
           // The background stores the phrase that opens the chosen address, tidied or exactly as typed.
           return addAccount(this.mnemonic, this.derivationPaths.substrate.keypairType, meta, this.walletEcosystem, choice);
@@ -911,6 +945,7 @@ export default defineComponent({ name: 'AddWallet',
     back() {
       if (this.isLoading) return;
       this.flowError = false;
+      this.nexusKeyConflict = false;
       // From an address choice, Back returns to the phrase.
       if (this.showTonAddressChoice || this.showSubstrateAddressChoice) {
         this.showTonAddressChoice = false;
@@ -980,6 +1015,14 @@ export default defineComponent({ name: 'AddWallet',
 
     .content {
       width: 100%;
+
+      .nexus-password-hint {
+        color: $simple-orange-color;
+        font-size: 0.875rem;
+        line-height: 1.45;
+        margin: 12px 0;
+        text-align: left;
+      }
 
       .selected-network {
         margin-bottom: 16px;

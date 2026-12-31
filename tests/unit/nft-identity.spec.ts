@@ -71,5 +71,24 @@ describe('NFT canonical network identity', () => {
     expect(buildNftCollectionKey('evm', '1', '0xABCD')).toBe('evm:1:0xabcd');
     expect(buildAvailableNftKey('1', '0xABCD')).toBe('1:0xabcd');
     expect(findNftCollection(nfts, [network('Ethereum', '1')], '1', '0xabcd')?.address).toBe('0xABCD');
+    const detail = findNftCollection(nfts, [network('Ethereum', '1')], '1', '0xabcd');
+    expect(detail?.ownedNfts.map(({ id }) => id)).toEqual(['1', '2']);
+    expect(nfts['1'].first.ownedNfts).toHaveLength(1);
+  });
+
+  it('excludes another account’s cached items and preserves spam and stale flags across shards', () => {
+    const old = collection('0xabc', 'Ethereum', '3');
+    old.ownedNfts[0].ownedBy = '0xprevious';
+    const nfts = { '1': {
+      first: collection('0xAbC', 'Ethereum', '1'),
+      second: collection('0xABC', 'Ethereum', '2', { isSpam: true, syncStale: true }),
+      old,
+    } };
+    const networks = [network('Ethereum', '1')];
+    const [section] = buildNftNetworkSections({ address: '0xOWNER', networks, nfts });
+    expect(section.collections[0].ownedNfts.map(({ id }) => id)).toEqual(['1', '2']);
+    expect(section.collections[0]).toMatchObject({ isSpam: true, syncStale: true });
+    expect(buildNftNetworkSections({ address: '0xunrelated', networks, nfts })).toEqual([]);
+    expect(buildNftNetworkSections({ address: '', networks, nfts })).toEqual([]);
   });
 });

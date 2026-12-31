@@ -4,10 +4,8 @@ import type { TransformStoredRecords } from './StoreMutation';
 type StoreValue = Record<string, unknown>;
 type Queue = { tail: Promise<void> };
 
-const lastError = (type: string): void => {
-  const error = chrome.runtime.lastError;
-
-  if (error) console.error(`BaseExtensionStore.${type}:: runtime.lastError:`, error);
+const lastError = (): void => {
+  if (chrome.runtime.lastError) console.error('BaseExtensionStore.get:: runtime.lastError');
 };
 
 export default abstract class BaseExtensionStore<T> {
@@ -96,7 +94,7 @@ export default abstract class BaseExtensionStore<T> {
       // A failed read is not an absent record: the password store must never report
       // "no master password" because storage could not be read.
       if (chrome.runtime.lastError) {
-        lastError('get');
+        lastError();
 
         return;
       }
@@ -112,11 +110,11 @@ export default abstract class BaseExtensionStore<T> {
         if (error) reject(new Error(error.message || 'Wallet account removal failed.'));
         else resolve();
       });
-    })).then(() => update?.()).catch(console.error);
+    })).then(() => update?.()).catch(() => console.error('An extension storage record could not be removed'));
   }
 
   public set(key: string, value: T, update?: () => void): void {
-    void this.setAndWait(key, value).then(() => update?.()).catch(console.error);
+    void this.setAndWait(key, value).then(() => update?.()).catch(() => console.error('An extension storage record could not be saved'));
   }
 
   private write(key: string, value: T): Promise<void> {

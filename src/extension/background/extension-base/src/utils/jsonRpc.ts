@@ -17,7 +17,7 @@ export interface JsonRpcRequest<T = any> {
 export interface JsonRpcErrorObject {
   code: number;
   message: string;
-  data?: string;
+  data?: unknown;
 }
 
 export interface JsonRpcResult<T = any> {
@@ -40,6 +40,12 @@ export type JsonRpcPayload<P = any, R = any> = JsonRpcRequest<P> | JsonRpcRespon
 
 /** JSON-RPC's code for an implementation-defined server error, used when only a message is known. */
 export const JSON_RPC_SERVER_ERROR = -32000;
+
+/** JSON-RPC's code for a failure the caller is told nothing more about. */
+export const JSON_RPC_INTERNAL_ERROR = -32603;
+
+/** The EIP-1193 codes the wallet answers with. */
+export const PROVIDER_ERROR = { USER_REJECTED: 4001, UNAUTHORIZED: 4100, UNSUPPORTED_METHOD: 4200 } as const;
 
 let lastPayloadId = 0;
 

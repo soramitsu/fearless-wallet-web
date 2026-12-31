@@ -1,5 +1,6 @@
 import { decodeAddress, isEthereumAddress } from '@polkadot/util-crypto';
 import { u8aToHex } from '@polkadot/util';
+import { requiresReconnect } from './protocol/validation';
 import type { WcSession, WcSessionNamespaces } from '@extension-base/services/wallet-connect-service/protocol/types';
 
 type SessionReader = {
@@ -57,6 +58,7 @@ export function captureSessionSigningContext(service: SessionReader, intent: Int
     !session.peer.publicKey
   )
     throw new Error('WalletConnect session is unavailable or expired');
+  if (requiresReconnect(session)) throw new Error('Reconnect the WalletConnect session before signing');
   const chains = new Set<string>();
   for (const [key, grant] of Object.entries(session.namespaces)) {
     if (!Array.isArray(grant.methods) || !grant.methods.includes(intent.method) || !Array.isArray(grant.accounts))

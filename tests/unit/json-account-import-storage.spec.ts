@@ -122,7 +122,10 @@ function backup(type: KeypairType = 'sr25519', suri = PHRASE) {
   return keyring.createFromUri(suri, { name: 'Public JSON backup' }, type).toJson(P2);
 }
 
-describe('JSON backup import durability with real crypto and Chrome store', { timeout: 60_000 }, () => {
+declare const __FEARLESS_TEST_BUDGET__: number;
+const storageTimeout = Math.max(60_000, __FEARLESS_TEST_BUDGET__);
+
+describe('JSON backup import durability with real crypto and Chrome store', { timeout: storageTimeout }, () => {
   it.each(['sr25519', 'ed25519', 'ecdsa', 'ethereum'] as const)('acknowledges encrypted %s storage before publishing or selecting', async (type) => {
     const file = backup(type);
     const original = structuredClone(file);

@@ -16,6 +16,47 @@ describe('WalletConnect storage in the web worker', () => {
     await expect(new WalletConnectStorage().getItem('session')).resolves.toEqual({ topic: 'public-session' });
     expect(get).toHaveBeenCalledWith('fwWalletConnectSdk:session');
   });
+  it('reads only the requested SDK keys in order after a queued write commits', async () => {
+    const store = new WalletConnectStorage();
+    const put = vi.fn();
+    const write = { objectStore: () => ({ put }), oncomplete: undefined as (() => void) | undefined };
+    const stored = { topic: 'public-session' };
+    const get = vi.fn((key: string) => ({ result: key === 'fwWalletConnectSdk:session' ? stored : undefined }));
+    const read = { objectStore: () => ({ get }), oncomplete: undefined as (() => void) | undefined };
+    const transaction = vi.fn().mockReturnValueOnce(write).mockReturnValueOnce(read);
+    vi.spyOn(BaseWebStore.prototype, 'openDatabase').mockResolvedValue({ transaction } as unknown as IDBDatabase);
+    const writing = store.setItem('session', stored);
+    const keys = ['absent', 'session', 'session'];
+    const received = vi.fn();
+    const reading = store.getItems(keys).then(received);
+    keys[0] = 'different';
+    await vi.waitFor(() => expect(put).toHaveBeenCalledOnce());
+    expect(get).not.toHaveBeenCalled();
+    write.oncomplete!();
+    await writing;
+    await vi.waitFor(() => expect(get).toHaveBeenCalledTimes(3));
+    expect(get.mock.calls.flat()).toEqual(['fwWalletConnectSdk:absent', 'fwWalletConnectSdk:session', 'fwWalletConnectSdk:session']);
+    expect(transaction.mock.calls).toEqual([['fw-wallet', 'readwrite'], ['fw-wallet', 'readonly']]);
+    expect(received).not.toHaveBeenCalled();
+    read.oncomplete!();
+    await reading;
+    expect(received).toHaveBeenCalledExactlyOnceWith([undefined, stored, stored]);
+  });
+  it('rejects an aborted batch and releases the read queue for the next request', async () => {
+    const tx = { objectStore: () => ({ get: () => ({ result: [] }) }), error: new Error('Read aborted'),
+      onabort: undefined as (() => void) | undefined, oncomplete: undefined as (() => void) | undefined };
+    const transaction = vi.fn(() => tx);
+    vi.spyOn(BaseWebStore.prototype, 'openDatabase').mockResolvedValue({ transaction } as unknown as IDBDatabase);
+    const store = new WalletConnectStorage();
+    const failed = expect(store.getItems(['session'])).rejects.toThrow('Read aborted');
+    const retry = store.getItems(['session']);
+    await vi.waitFor(() => expect(transaction).toHaveBeenCalledOnce());
+    tx.onabort!();
+    await failed;
+    await vi.waitFor(() => expect(transaction).toHaveBeenCalledTimes(2));
+    tx.oncomplete!();
+    await expect(retry).resolves.toEqual([[]]);
+  });
   it.each(['getKeys', 'getEntries'] as const)('enumerates %s without exposing wallet-key records to the SDK', async (method) => {
     vi.spyOn(BaseWebStore.prototype, 'getAllItemsWithKeys').mockResolvedValue([
       { key: 'fw:account:public-key', value: { encoded: 'public-fixture-ciphertext' } },

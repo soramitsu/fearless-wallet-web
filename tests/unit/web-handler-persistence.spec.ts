@@ -14,6 +14,7 @@ vi.mock('@extension-base/background/handlers/State', () => ({
 }));
 
 import { handlers } from '@extension-base/background/handlers';
+import { rememberWebClient } from '@extension-base/utils/webReplies';
 
 function deferred() {
   let resolve!: () => void;
@@ -22,10 +23,14 @@ function deferred() {
   return { promise, resolve, reject };
 }
 
+// Request ids name the asking window's session (utils getId).
+const ID = 'fw.window-a.1.pri(accounts.list)';
+const postMessage = vi.fn();
+rememberWebClient(ID, { id: 'window-a', postMessage });
+
 describe('web handler persistence boundary', () => {
-  const postMessage = vi.fn();
   const close = vi.fn();
-  const request = { id: 'fixture', message: 'pri(accounts.list)', request: undefined } as Parameters<typeof handlers>[0];
+  const request = { id: ID, message: 'pri(accounts.list)', request: undefined } as Parameters<typeof handlers>[0];
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -33,7 +38,6 @@ describe('web handler persistence boundary', () => {
     mocks.handle.mockResolvedValue('completed');
     mocks.accountsFlush.mockResolvedValue(undefined);
     mocks.passwordFlush.mockResolvedValue(undefined);
-    vi.stubGlobal('BroadcastChannel', class { postMessage = postMessage; close = close; });
   });
   afterEach(() => vi.unstubAllGlobals());
 
@@ -43,7 +47,7 @@ describe('web handler persistence boundary', () => {
       mocks.readOnly = true;
       await handlers({ ...request, message } as Parameters<typeof handlers>[0]);
       expect(mocks.handle).not.toHaveBeenCalled();
-      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: 'fixture', error: 'Wallet storage needs repair.' });
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: ID, error: 'Wallet storage needs repair.' });
     });
 
   it.each(['pri(accounts.subscribe)', 'pri(keyring.unlock)', 'pri(keyring.export.mnemonic)', 'pri(accounts.export.json)'])(
@@ -51,7 +55,7 @@ describe('web handler persistence boundary', () => {
       mocks.readOnly = true;
       await handlers({ ...request, message } as Parameters<typeof handlers>[0]);
       expect(mocks.handle).toHaveBeenCalledOnce();
-      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: 'fixture', response: 'completed' });
+      expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: ID, response: 'completed' });
     });
 
   it('replies only after account and password storage have both settled', async () => {
@@ -66,8 +70,7 @@ describe('web handler persistence boundary', () => {
     expect(postMessage).not.toHaveBeenCalled();
     password.resolve();
     await pending;
-    expect(postMessage).toHaveBeenCalledWith({ id: 'fixture', response: 'completed' });
-    expect(close).toHaveBeenCalledOnce();
+    expect(postMessage).toHaveBeenCalledWith({ id: ID, response: 'completed' });
   });
 
   it('waits for queued persistence even when the handler itself fails', async () => {
@@ -79,7 +82,7 @@ describe('web handler persistence boundary', () => {
     expect(postMessage).not.toHaveBeenCalled();
     accounts.resolve();
     await pending;
-    expect(postMessage).toHaveBeenCalledWith({ id: 'fixture', error: 'operation failed' });
+    expect(postMessage).toHaveBeenCalledWith({ id: ID, error: 'operation failed' });
   });
 
   it('reports account persistence failure after the other store finishes, without a success response', async () => {
@@ -94,6 +97,23 @@ describe('web handler persistence boundary', () => {
     expect(postMessage).not.toHaveBeenCalled();
     password.resolve();
     await pending;
-    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: 'fixture', error: 'account commit failed' });
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: ID, error: 'account commit failed' });
+  });
+
+  it('answers only the window that asked, never a channel every same-origin window reads', async () => {
+    const channel = vi.fn();
+    vi.stubGlobal('BroadcastChannel', class { constructor(name: string) { channel(name); } postMessage = vi.fn(); close = close; });
+    const other = { id: 'window-b', postMessage: vi.fn() };
+    const exportId = 'fw.window-a.2.pri(keyring.export.mnemonic)';
+    rememberWebClient('fw.window-b.1.pri(accounts.list)', other);
+    // Another window naming window A's session does not take over its replies.
+    rememberWebClient(exportId, other);
+    mocks.handle.mockResolvedValue({ seed: 'public fixture phrase' });
+
+    await handlers({ id: exportId, message: 'pri(keyring.export.mnemonic)', request: {} } as Parameters<typeof handlers>[0]);
+
+    expect(postMessage).toHaveBeenCalledExactlyOnceWith({ id: exportId, response: { seed: 'public fixture phrase' } });
+    expect(other.postMessage).not.toHaveBeenCalled();
+    expect(channel).not.toHaveBeenCalled();
   });
 });

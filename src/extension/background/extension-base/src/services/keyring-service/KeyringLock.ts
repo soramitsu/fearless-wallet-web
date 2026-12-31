@@ -74,10 +74,11 @@ export class KeyringLockService extends TimeoutService {
     this.lockIfExpired();
     // A lock, the deadline, a newer session or a wallet reset (which clears the password without a lock) ends it.
     if (session !== this.session || this.deadline === undefined || !this.state.keyringService.getPassword()) return;
-    Promise.resolve().then(this.keepAlive).catch((error: unknown) => {
+    Promise.resolve().then(this.keepAlive).catch(() => {
       if (session !== this.session) return;
       // Chrome may now end the worker at any moment: lock at once rather than at an unknown time.
-      console.error('Could not keep the unlocked wallet', error);
+      // The browser's error text can name extension paths, so only a fixed line is logged.
+      console.error('Could not keep the unlocked wallet');
       this.state.keyringService.lockKeyring();
       this.clearLockTimer();
     });

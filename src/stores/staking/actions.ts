@@ -61,8 +61,12 @@ export const actions: Actions = {
     const address = accountsStore.selectedWallet.address;
     const request = Symbol();
     paramsRequests.set(this, request);
-    const isCurrent = () => accountsStore.selectedWallet.address === address && paramsRequests.get(this) === request;
     this.clearStakingParams();
+    // Pinia keeps the store instance (and the WeakMap key) across an Earn reset.
+    // A full refresh may only publish into the catalog it started loading.
+    const catalog = this.allStakingNetworks;
+    const isCurrent = () => accountsStore.selectedWallet.address === address &&
+      paramsRequests.get(this) === request && this.allStakingNetworks === catalog;
 
     await delay(props.delay);
     if (!isCurrent()) return;
@@ -80,13 +84,16 @@ export const actions: Actions = {
   async getMyStakingInfo({ network }) {
     const accountsStore = useAccountsStore();
     const address = accountsStore.selectedWallet.address;
+    const row = this.allStakingNetworks.find((item) => isSameString(item.network, network));
+    if (!row) return;
     const paramsRequest = paramsRequests.get(this);
     const requests = infoRequests.get(this) ?? new Map<NetworkName, symbol>();
     infoRequests.set(this, requests);
     const request = Symbol();
     requests.set(network, request);
     const isCurrent = () => accountsStore.selectedWallet.address === address &&
-      requests.get(network) === request && paramsRequests.get(this) === paramsRequest;
+      requests.get(network) === request && paramsRequests.get(this) === paramsRequest &&
+      this.allStakingNetworks.includes(row);
 
     await delay(SEC1 * 10);
     if (!isCurrent()) return;

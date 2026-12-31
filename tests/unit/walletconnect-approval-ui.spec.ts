@@ -3,6 +3,7 @@ import { reactive } from 'vue';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import WalletConnectAuthConfirmation from '@/screens/walletConnect/WalletConnectAuthConfirmation.vue';
 import WalletChooseForm from '@/screens/walletConnect/WalletChooseForm.vue';
+import { WALLET_RECOVERY_ONLY_ERROR } from '@/util/walletRecoveryPolicy';
 const boundary = vi.hoisted(() => ({ accounts: null as any, extension: null as any, approve: vi.fn(), reject: vi.fn(), push: vi.fn(), back: vi.fn(), notify: vi.fn() }));
 vi.mock('@/stores/accounts', () => ({ useAccountsStore: () => boundary.accounts }));
 vi.mock('@/stores/extension', () => ({ useExtensionStore: () => boundary.extension }));
@@ -32,6 +33,39 @@ describe('WalletConnect proposal approval UI', () => {
     const wrapper = form(); expect(wrapper.text()).toContain('Alice'); expect(wrapper.text()).toContain('walletConnect.permissions.viewAddress');
     expect(wrapper.getComponent({ name: 'WalletConnectHeader' }).props()).toEqual({ title: 'Public app', url: 'https://public.example' }); expect(wrapper.findAll('external-logo-stub')).toHaveLength(2);
   });
+  it('shows per-network signing limits, origin mismatch and the exact wallet before approval', async () => {
+    const request = boundary.extension.wcConnectRequests[0].request;
+    request.verifyContext = { verified: { validation: 'INVALID', origin: 'https://pretend.example@actual.example/callback' } };
+    request.params.expiryTimestamp = 2_000_000_000;
+    const wrapper = form();
+    const access = wrapper.get('[data-testid="walletConnectAccess"]');
+    expect(access.text()).toContain('https://public.example');
+    expect(access.get('[role="alert"]').text()).toContain('https://actual.example');
+    expect(access.text()).not.toContain('pretend.example');
+    expect(access.text()).toContain('access.proposalExpiry');
+    const groups = access.findAll('.connection-review__group');
+    expect(groups).toHaveLength(2);
+    expect(groups[0].text()).toContain('Ethereum');
+    expect(groups[0].text()).toContain('access.message');
+    expect(groups[1].text()).toContain('Polygon');
+    expect(groups[1].text()).toContain('access.noSigning');
+    expect(access.text()).toContain('access.required');
+    expect(access.text()).toContain('access.optional');
+    expect(access.text()).toContain('personal_sign');
+    expect(access.text()).not.toContain('eth_sendTransaction');
+    expect(access.text()).not.toContain('access.typed');
+    expect(access.text()).toContain('eip155:137:' + boundary.accounts.accounts[0].ethereumAddress);
+    expect(access.text()).not.toContain('eip155:999:');
+    expect(boundary.approve).not.toHaveBeenCalled();
+    await wrapper.get('.wallet').trigger('click');
+    const picker = wrapper.getComponent(WalletChooseForm);
+    picker.vm.$emit('onSelect', boundary.accounts.accounts[1].ethereumAddress);
+    picker.vm.$emit('onClose');
+    await flushPromises();
+    expect(wrapper.text()).not.toContain(boundary.accounts.accounts[0].ethereumAddress);
+    expect(wrapper.text()).toContain(boundary.accounts.accounts[1].ethereumAddress);
+  });
+
   it('approves the selected wallet and reports the result before navigating', async () => {
     const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises();
     expect(boundary.approve).toHaveBeenCalledWith({ accounts: ['0x1111111111111111111111111111111111111111'], id: 'proposal' }); expect(boundary.notify).toHaveBeenCalledWith({ message: 'approved', title: 'title', type: 'success' }); expect(boundary.push).toHaveBeenCalledWith('Wallet');
@@ -41,8 +75,8 @@ describe('WalletConnect proposal approval UI', () => {
     picker.vm.$emit('onSelect', '0x2222222222222222222222222222222222222222'); picker.vm.$emit('onClose'); await flushPromises();
     expect(wrapper.text()).toContain('Bob'); await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.approve).toHaveBeenCalledWith({ accounts: ['0x2222222222222222222222222222222222222222'], id: 'proposal' });
   });
-  it('requires an extra acknowledgement for unsupported methods', async () => {
-    boundary.extension.wcConnectRequests[0].request.params.requiredNamespaces.eip155.methods = ['unknown_method'];
+  it('requires an extra acknowledgement for an explicitly required network RPC', async () => {
+    boundary.extension.wcConnectRequests[0].request.params.requiredNamespaces.eip155.methods = ['wallet_switchEthereumChain'];
     const wrapper = form(); await approve(wrapper).trigger('click'); expect(boundary.approve).not.toHaveBeenCalled();
     wrapper.getComponent({ name: 'NotificationPopup' }).vm.$emit('handlerAccept'); await flushPromises(); expect(boundary.approve).toHaveBeenCalledOnce();
   });
@@ -57,8 +91,10 @@ describe('WalletConnect proposal approval UI', () => {
   });
   it('counts a method as supported only in its own namespace', async () => {
     boundary.extension.wcConnectRequests[0].request.params.requiredNamespaces.eip155.methods = ['personal_sign', 'polkadot_signMessage'];
-    const wrapper = form(); await approve(wrapper).trigger('click'); expect(boundary.approve).not.toHaveBeenCalled();
-    expect(wrapper.findComponent({ name: 'NotificationPopup' }).exists()).toBe(true);
+    const wrapper = form();
+    expect(approve(wrapper)).toBeUndefined();
+    expect(wrapper.text()).toContain('access.requiredMethod');
+    expect(boundary.approve).not.toHaveBeenCalled();
   });
   it('ignores the methods of optional namespaces the wallet does not approve', async () => {
     Object.assign(boundary.extension.wcConnectRequests[0].request.params, { requiredNamespaces: {}, optionalNamespaces: {
@@ -91,6 +127,16 @@ describe('WalletConnect proposal approval UI', () => {
     boundary.approve.mockRejectedValueOnce(new Error('relay offline'));
     const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.push).not.toHaveBeenCalled(); expect(boundary.notify).toHaveBeenCalledWith(expect.objectContaining({ type: 'warning' }));
     await approve(wrapper).trigger('click'); await flushPromises(); expect(boundary.approve).toHaveBeenCalledTimes(2);
+  });
+  it.each([
+    ['any other error', new Error('request to https://node.example/v3/KEY failed'), ''],
+    ['a thrown text', 'request to https://node.example/v3/KEY failed', ''],
+    ['the wallet’s own advice', new Error(WALLET_RECOVERY_ONLY_ERROR), WALLET_RECOVERY_ONLY_ERROR],
+  ])('shows no text of an error but the wallet’s own advice: %s', async (_, error, message) => {
+    boundary.approve.mockRejectedValueOnce(error); boundary.reject.mockRejectedValueOnce(error);
+    const wrapper = form(); await approve(wrapper).trigger('click'); await flushPromises();
+    await wrapper.findAll('button').find(button => button.text() === 'common.reject')!.trigger('click'); await flushPromises();
+    expect(boundary.notify.mock.calls).toEqual(Array(2).fill([{ message, title: 'walletConnect.walletConnectErrorAlertTitle', type: 'warning' }]));
   });
   it('uses warning feedback for an unsuccessful approval response', async () => {
     boundary.approve.mockResolvedValueOnce({ message: 'expired', title: 'Expired', status: false });
@@ -169,7 +215,7 @@ describe('WalletConnect proposal settlement ownership', () => {
     boundary.reject.mockRejectedValueOnce(new Error('public relay unavailable'));
     const wrapper = form();
     await reject(wrapper).trigger('click'); await flushPromises();
-    expect(boundary.notify).toHaveBeenCalledWith(expect.objectContaining({ message: 'public relay unavailable', type: 'warning' }));
+    expect(boundary.notify).toHaveBeenCalledWith({ message: '', title: 'walletConnect.walletConnectErrorAlertTitle', type: 'warning' });
     expect(boundary.back).not.toHaveBeenCalled();
     expect(approve(wrapper).attributes('disabled')).toBeUndefined();
     await reject(wrapper).trigger('click'); await flushPromises();

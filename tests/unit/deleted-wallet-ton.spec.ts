@@ -58,7 +58,8 @@ const TON_BIP39 = 'UQC-UdqQ66NWBZO-TGQ3YBfis8kz37HNFju2aKWBNESTSb44';
 const TON_NATIVE = 'UQCG65A1CoCyKH3Xet8GNkEcfyGiZolh2DG2zc8rXRVHSPJ0';
 const SHIPPED = MASTER_305.storage[`fw:ton:${TON_BIP39}`];
 // tonweb checks a 3.0.5 phrase with 100 000 PBKDF2 rounds.
-const PBKDF2_SUITE = { timeout: 120_000 };
+declare const __FEARLESS_TEST_BUDGET__: number;
+const PBKDF2_SUITE = { timeout: Math.max(120_000, __FEARLESS_TEST_BUDGET__) };
 
 /** A new service worker: fresh modules, the same chrome.storage.local. */
 async function startWorker() {
@@ -124,6 +125,27 @@ describe('a TON wallet from 3.0.5, deleted and restored', () => {
     expect(Object.keys(third.service.tonKeyring.accountSubject.value).sort()).toEqual([TON_BIP39, TON_NATIVE].sort());
     const phrase = await third.service.tonKeyring.vault.decryptVerified(TON_BIP39, () => MASTER_305.provenance.masterPassword);
     expect(phrase.split(' ').length).toBeGreaterThanOrEqual(12);
+  });
+
+  it('refuses a copy whose TON row names another address, and keeps the copy', PBKDF2_SUITE, async () => {
+    const first = await startWorker();
+    await first.service.forgetAccount(TON_BIP39);
+    await first.settle();
+    const [[entryKey, entry]] = deletedEntries() as [string, { ton: { address: string } }][];
+    // The key and the wallet address still agree; only the row's own address differs.
+    hoisted.storage.set(entryKey, { ...entry, ton: { ...entry.ton, address: TON_NATIVE } });
+    const damaged = structuredClone(hoisted.storage.get(entryKey));
+
+    const second = await startWorker();
+    vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    expect(await second.service.restoreDeletedWallet(entryKey.slice('fw:deletedWallet:'.length))).toEqual({
+      ok: false,
+      code: 'storage_failed',
+    });
+    await second.settle();
+    expect(stored()[`fw:ton:${TON_BIP39}`]).toBeUndefined();
+    expect(stored()[entryKey]).toEqual(damaged);
+    expect(Object.keys(second.service.tonKeyring.accountSubject.value)).toEqual([TON_NATIVE]);
   });
 
   it('never writes over a wallet that was imported again, and keeps the copy', PBKDF2_SUITE, async () => {

@@ -86,11 +86,11 @@ async function native(type: KeypairType = 'sr25519', ecosystem = WalletEcosystem
   if (!('value' in outcome)) throw outcome.error;
   return outcome.value;
 }
-async function mobile() {
+async function mobile(ethereumAddress?: string) {
   const pair = keyring.createFromUri('//Alice//removal-storage');
   const address = pair.address;
   pair.lock();
-  const result = track(service.saveAddress(address, { name: 'Public mobile', isMobile: true, wcTopic: 'public-remove-topic' }, 'address'));
+  const result = track(service.saveAddress(address, { name: 'Public mobile', isMobile: true, wcTopic: 'public-remove-topic', ethereumAddress }, 'address'));
   await drain();
   expect(await result).toHaveProperty('value');
   return address;
@@ -277,7 +277,7 @@ describe('acknowledged wallet removal with actual keyring and Chrome storage', {
     expect(cleanup).not.toHaveBeenCalled();
     await drain();
     expect(await result).toEqual({ value: true });
-    expect(cleanup).toHaveBeenCalledWith(address);
+    expect(cleanup).toHaveBeenCalledExactlyOnceWith(address, undefined);
   });
   it('snapshots the latest acknowledged metadata and prevents a queued rename from resurrecting the account', async () => {
     const address = await native();
@@ -415,7 +415,8 @@ describe('acknowledged wallet removal with actual keyring and Chrome storage', {
 
   it.each([false, true])('clears saved SS58-alias mobile context and applies deletion fallback (remaining wallet: %s)', async (withFallback) => {
     const fallback = withFallback ? await native() : undefined;
-    const address = await mobile();
+    const ethereumAddress = '0x' + '33'.repeat(20);
+    const address = await mobile(ethereumAddress);
     const selected = await select(address);
     const { state } = handler();
     const alias = encodeAddress(address, 0);
@@ -434,7 +435,7 @@ describe('acknowledged wallet removal with actual keyring and Chrome storage', {
     expect(state.currentAccount?.address).toBe(fallback);
     expect(fixture.data['fwcurrent_account:CurrentAccountInfo']).toEqual(state.currentAccount);
     expect(service.getAddress(address)).toBeUndefined();
-    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(address);
+    expect(state.cleanupDeletedAccount).toHaveBeenCalledWith(address, ethereumAddress);
   });
 
   it('does not clear a rebound mobile wallet when an obsolete session deletion waits in the vault queue', async () => {

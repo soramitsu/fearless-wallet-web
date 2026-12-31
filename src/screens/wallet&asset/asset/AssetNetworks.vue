@@ -65,9 +65,9 @@ import { APIItemState } from '@extension-base/api/types/networks';
 import HistoryItem from './HistoryItem.vue';
 import AssetRow from '@/screens/wallet&asset/asset/AssetRow.vue';
 import { Components } from '@/router/routes';
-import { FAVORITE_NETWORKS, POPULAR_NETWORKS } from '@/consts/networks';
+import { getAssetPageBalances } from '@/helpers/currencies';
 import { fetchEvmBalance } from '@/extension/messaging';
-import { getBalancePrice } from '@/portfolio/assetIdentity';
+import { getBalancePrice, holdingBalance } from '@/portfolio/assetIdentity';
 import BaseApi from '@/util/BaseApi';
 import { useNetworksStore } from '@/stores/networks';
 import { useAccountsStore } from '@/stores/accounts';
@@ -121,32 +121,21 @@ export default defineComponent({ name: 'AssetNetworks',
       return this.accountsStore.selectedWallet.isTon ? 266 + MENU_HEIGHT : 266;
     },
     filteredNetworks() {
-      const baseFilter = this.currency.balances?.filter(({ name, state }) => {
-            const network = this.networksStore.getNetwork(name);
-
-            if (!network || state !== APIItemState.READY) return false;
-
-            if (this.accountsStore.selectedNetwork === POPULAR_NETWORKS) return network.rank !== undefined;
-
-            if (this.accountsStore.selectedNetwork === FAVORITE_NETWORKS)
-              return (network.favorite ?? []).some((address) => address === this.accountsStore.selectedWallet.address);
-
-            return this.networksStore.getNetwork(name).active;
-          });
-
-          if (this.activeTabName === 'MyAssets')
-            return (baseFilter ?? []).filter(({ transferable }) => transferable && +transferable > 0);
-
-          return baseFilter ?? [];
+      const { selected } = getAssetPageBalances(this.currency, this.accountsStore.selectedNetwork);
+      return selected.filter((balance) =>
+        balance.state === APIItemState.READY &&
+        this.networksStore.getNetwork(balance.name)?.active &&
+        (this.activeTabName !== 'MyAssets' || Number(holdingBalance(balance)) > 0)
+      );
     },
     sortedNetworks() {
       return this.filteredNetworks
         ? [...this.filteredNetworks].sort((a, b) => {
             if (this.filterValue === 'fiat') {
-              const value1 = +(a.transferable ?? 0);
-              const value2 = +(b.transferable ?? 0);
+              const left = this.getFiatBalanceInNetwork(a.name) ?? 0;
+              const right = this.getFiatBalanceInNetwork(b.name) ?? 0;
 
-              return value2 - value1;
+              return right - left || Number(holdingBalance(b)) - Number(holdingBalance(a));
             }
 
             if (this.filterValue === 'popularity') {
@@ -190,10 +179,8 @@ export default defineComponent({ name: 'AssetNetworks',
       return `${this.$n(this.getBalanceInNetwork(network), 'decimal')} ${this.currency.symbol.toUpperCase()}`;
     },
     getBalanceInNetwork(network: string) {
-      const balance = this.currency.balances.find((el) => el.name === network)?.transferable;
-          const prepBalance = balance ? Number(balance) : 0;
-
-          return prepBalance;
+      const balance = this.currency.balances?.find((el) => el.name === network);
+      return balance ? Number(holdingBalance(balance)) : 0;
     },
     /**
      * The price the portfolio trusts for the asset on this network, as the wallet's list shows it, or `null`. Each

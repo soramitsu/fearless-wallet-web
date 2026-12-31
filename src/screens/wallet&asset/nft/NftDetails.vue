@@ -18,7 +18,7 @@
           <InfoRow text="common.network" data-testid="network" :value="network" />
           <InfoRow text="nft.type" data-testid="type" :value="nft.type" />
 
-          <Tooltip text="common.copied" target=".share" trigger="click" :arrow="true" />
+          <span v-if="copyStatus" role="status">{{ $t(copyStatus) }}</span>
         </div>
 
         <div class="send-btn">
@@ -58,7 +58,8 @@ import { useRouter, useRoute } from 'vue-router';
 import { computed, onMounted } from 'vue';
 import type { FearlessNft, NftCollection } from '@extension-base/services/nft-service/types';
 import fallbackNftImage from '@/assets/image-placeholder.svg';
-import { cut, setClipboard } from '@/helpers';
+import { cut } from '@/helpers';
+import { useNftMetadata } from '@/portfolio/useNftMetadata';
 import { Components } from '@/router/routes';
 import { buildAvailableNftKey, findNftCollection } from '@/portfolio/nftIdentity';
 import { useAccountsStore } from '@/stores/accounts';
@@ -75,15 +76,18 @@ const routeParam = (value: string | string[] | undefined): string => (Array.isAr
 const id = computed(() => routeParam(route.params.id));
 const contract = computed(() => routeParam(route.params.contract));
 const chainId = computed(() => routeParam(route.params.chainId));
+const owner = computed(() => selectedWallet.value.ethereumAddress ?? '');
+const availableKey = computed(() => buildAvailableNftKey(chainId.value, contract.value, owner.value));
+const { copyStatus, copyMetadata } = useNftMetadata(() => `${availableKey.value}:${id.value}`);
 const collection = computed<NftCollection>(
   () =>
-    findNftCollection(accountsStore.nfts, networksStore.allNetworks, chainId.value, contract.value) ??
+    findNftCollection(accountsStore.nfts, networksStore.allNetworks, chainId.value, contract.value, owner.value) ??
     { ownedNfts: [], address: '', network: '' }
 );
 
 const nft = computed<Partial<FearlessNft>>(() => {
   const nftCollectionFromStore =
-    accountsStore.availableNfts[buildAvailableNftKey(chainId.value, contract.value)]?.collection ?? [];
+    accountsStore.availableNfts[availableKey.value]?.collection ?? [];
 
   const ownedNfts = collection.value.ownedNfts ?? [];
 
@@ -121,14 +125,14 @@ const onShare = () => {
   const dataToShare = {
     'My public address to recieve NFTs:': selectedWallet.value.ethereumAddress,
     collection: contract.value,
-    owned: selectedWallet.value.ethereumAddress,
+    owned: nft.value.ownedBy ?? '',
     creator: nft.value.creator,
     network: nft.value.network,
     'token Id': id.value,
     type: nft.value.type,
   };
 
-  setClipboard(JSON.stringify(dataToShare));
+  return copyMetadata(dataToShare);
 };
 </script>
 

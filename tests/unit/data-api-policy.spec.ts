@@ -1,3 +1,4 @@
+import axios from 'axios';
 import { dataApiRequestConfig, getEthereumExplorerApiKey, oklinkApiHeaders } from '@/history/dataApiPolicy';
 import { computedSubqueryRequest, computedGiantSquidRequest, computedSubsquidRequest, computedSoraRequest } from '@/history/requests';
 
@@ -31,8 +32,30 @@ describe('data API credential boundaries', () => {
 
   it('uses the fetch redirect policy and omits ambient cookies', () => {
     expect(dataApiRequestConfig('https://api.example/api')).toEqual({
-      timeout: 10_000, adapter: 'fetch', fetchOptions: { redirect: 'error', credentials: 'omit' },
+      timeout: 10_000, adapter: 'fetch', withCredentials: false, withXSRFToken: false,
+      fetchOptions: { redirect: 'error', credentials: 'omit' },
     });
+  });
+
+  it('omits credentials at the Axios fetch boundary even if the client defaults opt in', async () => {
+    const url = 'https://api.example/history';
+    const config = dataApiRequestConfig(url);
+    expect(config.adapter).toBe('fetch');
+    const requests: Request[] = [];
+    const client = axios.create({ withCredentials: true, withXSRFToken: true });
+    await client.get(url, {
+      ...config,
+      env: {
+        fetch: async (input, init) => {
+          requests.push(new Request(input, init));
+          return new Response('[]');
+        },
+      },
+    });
+    expect(requests).toHaveLength(1);
+    expect(requests[0].credentials).toBe('omit');
+    expect(requests[0].redirect).toBe('error');
+    expect(requests[0].headers.has('X-XSRF-TOKEN')).toBe(false);
   });
 });
 

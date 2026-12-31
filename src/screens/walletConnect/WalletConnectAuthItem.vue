@@ -5,7 +5,10 @@
         <div class="row-content" @click="navigate">
           <div class="col">
             <Favicon :url="dAppUrl" />
-            <span class="auth-item-name">{{ stripedUrl }}</span>
+            <span class="auth-item-name">
+              {{ stripedUrl }}
+              <small v-if="request.requiresReconnect">{{ $t('access.reconnectLabel') }}</small>
+            </span>
           </div>
           <Icon icon="chevron-right" className="chevron-right" />
         </div>
@@ -31,7 +34,7 @@ type Props = {
 };
 
 const { request } = defineProps<Props>();
-const to = { name: Components.WalletConnectAuthDetails, params: { topic: request.topic } };
+const to = computed(() => ({ name: Components.WalletConnectAuthDetails, params: { topic: request.topic } }));
 const stripedUrl = computed(() => stripUrl(request.peer.metadata.url));
 const dAppUrl = computed(() => request.peer.metadata.url);
 </script>
@@ -56,6 +59,13 @@ const dAppUrl = computed(() => request.peer.metadata.url);
 }
 .auth-item-name {
   font-size: 1em;
+  overflow-wrap: anywhere;
+
+  small {
+    display: block;
+    margin-top: 4px;
+    color: var(--fw-warning, var(--fw-text-1));
+  }
 }
 
 .auth-content {

@@ -3,12 +3,14 @@ import { beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Keyring } from '@polkadot/keyring';
 import { WalletConnectClient as WalletConnect } from '@extension-base/services/wallet-connect-service/protocol/client';
 import { checkIfDenied } from '@polkadot/phishing';
+import { makeError } from 'ethers';
 import { WalletConnectService as LiveWalletConnectService } from '@extension-base/services/wallet-connect-service';
 import { cryptoWaitReady, decodeAddress, encodeAddress, signatureVerify } from '@polkadot/util-crypto';
 import { wrapBytes } from '@polkadot/extension-dapp/wrapBytes';
 import Extension from '@extension-base/background/handlers/Extension';
 import { PolkadotHandler } from '@extension-base/services/wallet-connect-service/requestHandlers/PolkadotHandler';
 import { SubstrateRequestHandler } from '@extension-base/services/request-service/handlers/SubstrateRequestHandler';
+import { captureConsole } from '../helpers/consoleOutput';
 import { sessionStorage } from '../helpers/session-storage';
 import type State from '@extension-base/background/handlers/State';
 import type { RequestService } from '@extension-base/services/request-service';
@@ -290,13 +292,13 @@ describe('incoming Polkadot request boundaries', () => {
     expect(pending()).toHaveLength(0);
   });
 
-  it('accepts a chain-scoped approved namespace and SS58 alias without any proposal grant', async () => {
+  it('accepts a matching chain-scoped proposal and approval with an SS58 alias', async () => {
     const session = sessions[topic];
     session.namespaces = {
-      [chainId]: { ...session.namespaces.polkadot, accounts: [`${chainId}:${encodeAddress(alice.publicKey, 2)}`] },
+      [chainId]: { methods: ['polkadot_signMessage'], events: [], accounts: [`${chainId}:${encodeAddress(alice.publicKey, 2)}`] },
     };
     session.requiredNamespaces = {};
-    session.optionalNamespaces = {};
+    session.optionalNamespaces = { [chainId]: { methods: ['polkadot_signMessage'], events: [] } };
     await dispatch(event({ address: encodeAddress(alice.publicKey, 42) }));
     expect(await approveOnly()).toBe(true);
     await vi.waitFor(() => expect(respond).toHaveBeenCalledOnce());
@@ -304,6 +306,16 @@ describe('incoming Polkadot request boundaries', () => {
       signatureVerify(wrapBytes('0x68656c6c6f'), respond.mock.calls[0][0].response.result.signature, alice.address)
         .isValid
     ).toBe(true);
+  });
+  it('refuses old grants that cannot demonstrate a matching original method', async () => {
+    sessions[topic].requiredNamespaces = {};
+    expect(() => handler.handleRequest(event())).toThrow(/Reconnect/);
+    expect(pending()).toHaveLength(0);
+  });
+  it('blocks even a requested message if another method in the same saved grant lacks history', () => {
+    sessions[topic].requiredNamespaces.polkadot.methods = ['polkadot_signMessage'];
+    expect(() => handler.handleRequest(event())).toThrow(/Reconnect/);
+    expect(pending()).toHaveLength(0);
   });
   it('signs an approved extrinsic with the matching reviewed genesis', async () => {
     await dispatch(event({ extrinsic: true }));
@@ -460,6 +472,43 @@ describe('live incoming WalletConnect lifecycle', () => {
     state.walletConnectService = live;
     return { live, listeners, client };
   }
+  it('prints nothing of a relay ping or event', () => {
+    const lines = captureConsole();
+    const { listeners } = liveService();
+
+    listeners.session_ping?.({ id: 7, topic } as never);
+    listeners.session_event?.({
+      id: 8,
+      topic,
+      params: { chainId: 'eip155:1', event: { name: 'accountsChanged', data: [`0x${'11'.repeat(20)}`] } },
+    } as never);
+    expect(lines).toEqual([]);
+  });
+
+  it('prints fixed lines about a request it could not handle, not the ethers error with its transaction', async () => {
+    const { live, listeners } = liveService();
+    // Public test values, standing for the account, the recipient and the amount of a refused send.
+    const transaction = { from: `0x${'11'.repeat(20)}`, to: `0x${'22'.repeat(20)}`, value: '0x115f0bbf9c1a5000' };
+    const error = makeError('could not coalesce error', 'UNKNOWN_ERROR', { transaction } as never);
+    const addNotSupportWCRequest = vi.fn();
+    Object.assign(live, { eip155RequestHandler: { handleRequest: () => { throw error; } }, requestService: { addNotSupportWCRequest } });
+    const lines = captureConsole();
+
+    listeners.session_request({
+      id: 11,
+      topic,
+      params: { chainId: 'eip155:1', request: { method: 'eth_sendTransaction', params: [transaction] } },
+    } as never);
+    await vi.waitFor(() => expect(respond).toHaveBeenCalled());
+
+    expect(respond.mock.calls.at(-1)?.[0]).toEqual({
+      topic,
+      response: { id: 11, jsonrpc: '2.0', error: { code: -32603, message: 'Internal JSON-RPC error' } },
+    });
+    expect(addNotSupportWCRequest).toHaveBeenCalledOnce();
+    expect(lines).toEqual([['info', 'A WalletConnect request could not be handled']]);
+  });
+
   it.each(['session_delete', 'session_expire', 'disconnect'])(
     'retires %s before a stale SDK session can authorize again',
     async (kind) => {
@@ -512,8 +561,8 @@ describe('live incoming WalletConnect lifecycle', () => {
   });
   it('dispatches approved chain-scoped grants without extending expiry on receipt', async () => {
     const { live, client } = liveService();
-    sessions[topic].requiredNamespaces = {};
-    sessions[topic].optionalNamespaces = {};
+    sessions[topic].requiredNamespaces = { [chainId]: { methods: ['polkadot_signMessage'], events: [] } };
+    sessions[topic].namespaces.polkadot.methods = ['polkadot_signMessage'];
     (live as unknown as { onSessionRequest(value: ReturnType<typeof event>): void }).onSessionRequest(event());
     expect(pending()).toHaveLength(1);
     expect(client.extend).not.toHaveBeenCalled();

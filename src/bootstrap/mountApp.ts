@@ -24,7 +24,7 @@ export async function mountApplication(): Promise<void> {
   // effect never stops the wallet from starting.
   try {
     startArrivalFeedback(app);
-  } catch (error) {
-    console.warn('Arrival feedback is unavailable', error);
+  } catch {
+    console.warn('Arrival feedback is unavailable');
   }
 }

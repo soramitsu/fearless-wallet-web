@@ -1,6 +1,6 @@
+import { readTokenRules, supportedTokenAccountExtensions } from './tokenRules';
 import type { SolanaParsedAccount, SolanaRpcClient } from '@extension-base/services/solana-rpc-service';
 import type { SolanaTokenPlan } from '@extension-base/background/types/types';
-import { TOKEN_2022_PROGRAM_ADDRESS } from '@/util/solanaAddress';
 
 // Sixteen TransferChecked instructions still fit a legacy packet with both
 // compute-budget instructions, one payer and one associated-account creation.
@@ -8,9 +8,6 @@ export const MAX_TOKEN_SOURCES = 16;
 // One confirmed getMultipleAccounts response, including the mint.
 const MAX_SOURCE_READS = 99;
 const MAX_U64 = 0xffffffffffffffffn;
-export const SOLANA_TOKEN_ACCOUNT_BYTES = 165;
-// Token-2022 associated accounts add one account type byte and an empty ImmutableOwner TLV.
-export const TOKEN_2022_ASSOCIATED_BYTES = 170;
 
 export type TokenDebit = { address: string; amount: bigint };
 
@@ -26,7 +23,6 @@ type ParsedTokenData = {
   parsed?: {
     info?: {
       decimals?: number;
-      extensions?: unknown;
       isInitialized?: boolean;
       mint?: string;
       owner?: string;
@@ -46,16 +42,8 @@ export function parseTokenAccount(account: SolanaParsedAccount) {
   return { ...info, mint: info.mint, owner: info.owner, state: info.state };
 }
 
-// Unknown TLVs, hooks and transfer taxes cannot be treated as plain checked transfers.
 export function supportedTokenAccountLayout(account: SolanaParsedAccount, decimals: number): boolean {
-  const info = parseTokenAccount(account);
-  if (!info || info.tokenAmount?.decimals !== decimals) return false;
-  const extensions = info.extensions ?? [];
-  if (!Array.isArray(extensions)) return false;
-  if (account.space === SOLANA_TOKEN_ACCOUNT_BYTES) return extensions.length === 0;
-
-  return account.owner === TOKEN_2022_PROGRAM_ADDRESS && account.space === TOKEN_2022_ASSOCIATED_BYTES &&
-    extensions.length === 1 && extensions[0]?.extension === 'immutableOwner';
+  return parseTokenAccount(account)?.tokenAmount?.decimals === decimals && supportedTokenAccountExtensions(account);
 }
 
 export async function readTokenSources(
@@ -66,12 +54,12 @@ export async function readTokenSources(
   const addresses = token.sourceTokenAccounts.slice(0, MAX_SOURCE_READS);
   const [mint, ...accounts] = await client.getMultipleAccounts([token.mint, ...addresses], 'confirmed');
   const parsed = (mint?.data as ParsedTokenData | undefined)?.parsed;
-  const extensions = parsed?.info?.extensions ?? [];
-  if (!mint || mint.executable || mint.owner !== token.tokenProgramId || mint.space !== 82 ||
+  if (!mint || mint.executable || mint.owner !== token.tokenProgramId ||
       parsed?.type !== 'mint' || parsed.info?.isInitialized !== true || parsed.info.decimals !== token.decimals ||
-      !Array.isArray(extensions) || extensions.length !== 0 || accounts.length !== addresses.length) {
+      accounts.length !== addresses.length) {
     throw new Error('unsupported_solana_asset');
   }
+  const rules = readTokenRules(mint);
 
   const available: TokenDebit[] = [];
   let total = 0n;
@@ -102,6 +90,7 @@ export async function readTokenSources(
   });
   const sources = available.slice(0, MAX_TOKEN_SOURCES);
   return {
+    rules,
     sources,
     maximum: sources.reduce((sum, source) => sum + source.amount, 0n),
     limited: token.sourceTokenAccounts.length > MAX_SOURCE_READS || available.length > MAX_TOKEN_SOURCES,

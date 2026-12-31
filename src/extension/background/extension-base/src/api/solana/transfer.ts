@@ -26,12 +26,11 @@ import {
   assertTokenPlan,
   parseTokenAccount,
   readTokenSources,
-  SOLANA_TOKEN_ACCOUNT_BYTES,
   supportedTokenAccountLayout,
-  TOKEN_2022_ASSOCIATED_BYTES,
   type SolanaTokenTransferMetadata,
   type TokenDebit,
 } from './tokenSources';
+import { incomingTransferRefusal } from './tokenRules';
 import type State from '@extension-base/background/handlers/State';
 import type { FWKeyringMeta, NetworkJson } from '@extension-base/types';
 import {
@@ -547,7 +546,6 @@ async function planSolanaTransfer(
     transferClient.getMinimumBalanceForRentExemption(0),
     transferClient.getLatestBlockhash('confirmed'),
   ]);
-  const token2022 = asset.kind === 'spl-token' && asset.token.tokenProgramId === TOKEN_2022_PROGRAM_ADDRESS;
   const funds = asset.kind === 'spl-token'
     ? await readTokenSources(transferClient, asset.token, source.solanaAddress)
     : undefined;
@@ -567,8 +565,10 @@ async function planSolanaTransfer(
     destination = { createTokenAccount: false, kind: 'wallet', recipientExists: true };
   }
 
-  const accountCreationLamports = destination.createTokenAccount
-    ? BigInt(await transferClient.getMinimumBalanceForRentExemption(token2022 ? TOKEN_2022_ASSOCIATED_BYTES : SOLANA_TOKEN_ACCOUNT_BYTES))
+  // An account the issuer has to thaw first cannot take this payment, and the sender would lose its deposit.
+  if (destination.createTokenAccount && funds?.rules.newAccountsFrozen) fail('solana_token_recipient_not_approved');
+  const accountCreationLamports = destination.createTokenAccount && funds
+    ? BigInt(await transferClient.getMinimumBalanceForRentExemption(funds.rules.accountBytes))
     : 0n;
   if (funds && asset.amountBaseUnits !== undefined && asset.amountBaseUnits > funds.maximum) {
     fail(funds.limited ? 'solana_token_source_limit' : 'solana_insufficient_token_balance');
@@ -734,6 +734,8 @@ async function resolveSolanaDestination({
     ) {
       throw new SolanaTransferError('solana_recipient_token_account');
     }
+    const refusal = incomingTransferRefusal(recipientAccount);
+    if (refusal) throw new SolanaTransferError(refusal);
 
     return { createTokenAccount: false, kind: 'token-account', tokenAccount: recipient };
   }
@@ -765,6 +767,8 @@ async function resolveSolanaDestination({
       throw new SolanaTransferError('solana_recipient_token_account');
     }
     if (tokenAccount.state !== 'initialized') throw new SolanaTransferError('solana_recipient_token_account_frozen');
+    const refusal = incomingTransferRefusal(existing);
+    if (refusal) throw new SolanaTransferError(refusal);
   }
 
   return { createTokenAccount: !existing, kind: 'wallet-token-account', tokenAccount: tokenAccountAddress };
@@ -1066,10 +1070,7 @@ function resolveStandardSplTokenTransferMetadata(
   const classic = balance.solanaTokenProgram === 'spl-token' && balance.solanaTokenProgramId === SPL_TOKEN_PROGRAM_ADDRESS;
   const token2022 = balance.solanaTokenProgram === 'token-2022' && balance.solanaTokenProgramId === TOKEN_2022_PROGRAM_ADDRESS;
   if (!classic && !token2022) throw new Error('unsupported_solana_asset');
-  if ((balance.solanaTokenExtensions ?? []).length > 0) throw new Error('unsupported_solana_asset');
-  if (balance.solanaTokenTransferFeeConfig != null || balance.solanaTokenTransferHook != null) {
-    throw new Error('unsupported_solana_asset');
-  }
+  // The mint's extensions, fee and hook are judged on the mint read for this payment, not on the cached row.
   if (balance.solanaTokenState && !isSameString(balance.solanaTokenState, 'initialized') &&
       !(balance.solanaTokenState === 'frozen' && (balance.solanaTokenAccountAddresses?.length ?? 0) > 1)) {
     throw new Error('unsupported_solana_asset');

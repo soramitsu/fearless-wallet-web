@@ -856,7 +856,6 @@
     "isSameAddress": "𒋗𒁍𒇻𒌝 𒀀𒈾 𒌅𒌒𒉿𒅗 𒊭 𒋗𒈪𒅎 𒆷 𒈾𒁲𒅔.",
     "bitcoinTransfersDisabled": "𒋗𒁍𒆷𒀜 Bitcoin 𒄿𒈾 𒊭𒉌𒄿𒅎 𒀭𒉌𒄿𒅎 𒆷 𒁉𒋾𒀀",
     "irohaTransfersDisabled": "𒋗𒁍𒆷𒀜 Iroha 𒄿𒈾 𒊭𒉌𒄿𒅎 𒀭𒉌𒄿𒅎 𒆷 𒁉𒋾𒀀",
-    "unsupportedSolanaTokenTransfer": "𒋗𒁍𒆷𒀜 𒈠𒀝𒆪𒊑 Solana 𒀀𒁲𒉌 𒆷 𒈾𒀸𒀪",
     "crossChainRuntimeUnavailable": "𒊑𒅅𒋢𒌝 𒅖𒁲𒅖 𒋼𒊑𒅖 𒆷 𒁀𒋗𒌑. 𒄩𒅈𒊏𒈾𒄠 𒀭𒈾𒀀𒄠 𒅈𒆠 𒊭𒉌𒅖 𒂊𒁍𒍑",
     "crossChainProviderDisabled": "𒈾𒁲𒉡𒌝 𒊭 𒁉𒊑𒀉 𒊑𒅅𒊓𒀜 𒌅𒌒𒉿 𒀀𒈾 𒌑𒈪𒅎 𒆷 𒁀𒋗𒌑",
     "crossChainSignableAccountRequired": "𒌅𒌒𒉺𒄠 𒊭 𒋗𒈪𒅎 𒊭 𒄩𒅈𒊏𒈾𒄠 𒀭𒈾𒀀𒄠 𒄿𒅗𒀭𒈾𒆪 𒇷𒆥",

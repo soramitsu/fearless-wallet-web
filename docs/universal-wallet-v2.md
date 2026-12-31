@@ -402,6 +402,18 @@ endpoints, never a public indexer endpoint.
 - Solana indexer base URL: `https://si.soramitsu.io`.
 - `si.soramitsu.io` is read-only. Transaction simulation and broadcast use the
   configured Solana RPC endpoint directly.
+- Many public nodes refuse `getTokenAccountsByOwner`. When the configured nodes
+  do, the wallet asks for the owner's token account addresses at SI discovery,
+  `moltnode.ag/solana`, `solana.api.pocket.network` and Jupiter's holdings route,
+  in that order. They supply addresses only: each owner, mint and amount is read
+  from a node that proved the mainnet genesis. If none can list the accounts, the
+  wallet reads the registry tokens and the tokens held before from their own
+  accounts, and marks the rest as not updated. It never shows an unread token as
+  zero.
+- Token-2022 sends follow the mint's extensions, read again for each payment
+  (`api/solana/tokenRules.ts`): a transfer fee, a hook program, paused transfers,
+  scaled amounts, non-transferable tokens and unknown extensions are refused with
+  the reason. All other listed extensions are sent with `TransferChecked`.
 - Taira testnet is enabled with I105 chain discriminant `369`, Torii root
   `https://taira.sora.org`, and chain id
   `fc56984b-2be7-431d-840e-21514d1883f0`. Transfers are signed for the pinned
